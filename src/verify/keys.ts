@@ -27,6 +27,8 @@ const exec = promisify(execFile);
  *   answer-key   steps: extra loop, extra allocation, quadratic helper; no-ops: rename, comments,
  *                reorder, formatting. With `--measure bytes`: an allocation the engine elides.
  *                With `--measure leaks`: a leak and its no-leak twin.
+ *   bytes-key    steps: an array a Map hands back, copied on every read; no-op: the stored array
+ *                is bigger (a built-in that hands back a value makes nothing new).
  *   engine-key   V8: shape order, int -> double, delete (deopts), megamorphic access, each with a
  *                twin that changes the same line without changing a shape; no-ops.
  *   growth-key   a linear -> quadratic class change; a constant-factor change that is not one.
@@ -56,8 +58,9 @@ interface StepsExpect {
 	leak?: { module: string; function: string; variable: string; line: number } | null;
 }
 
-function steps_check(name: string): Check {
-	const e = read_expect<StepsExpect>('answer-key', name);
+/** A planted change of a steps key (`answer-key`, `bytes-key`): what the diff must flag. */
+function steps_check(key: string, name: string): Check {
+	const e = read_expect<StepsExpect>(key, name);
 	const layer = e.leak !== undefined ? 'leak' : e.elided ? 'elision' : 'steps';
 	const planted = e.leak === null ? false : e.planted.length > 0;
 	const expect =
@@ -81,8 +84,8 @@ function steps_check(name: string): Check {
 		run: async () => {
 			const p = make_pair(
 				temp_dir('heisenbench-verify-'),
-				key_files('answer-key', 'base'),
-				key_files('answer-key', name)
+				key_files(key, 'base'),
+				key_files(key, name)
 			);
 			const flags = e.flags ?? [];
 			const base = await cli(p.base_dir, ['run', ...flags]);
@@ -371,7 +374,8 @@ function search_checks(): Check[] {
 
 export function key_checks(): Check[] {
 	return [
-		...variants('answer-key').map(steps_check),
+		...variants('answer-key').map((name) => steps_check('answer-key', name)),
+		...variants('bytes-key').map((name) => steps_check('bytes-key', name)),
 		...engine_checks(),
 		...growth_checks(),
 		...contract_checks(),

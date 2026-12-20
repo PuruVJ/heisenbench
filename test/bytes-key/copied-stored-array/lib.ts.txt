@@ -1,0 +1,8 @@
+// A table built once, when the module loads: the case only reads it.
+const index = new Map<number, number[]>([[1, new Array(16).fill(0)]]);
+
+export function lookup(times: number): number {
+	let n = 0;
+	for (let i = 0; i < times; i++) n += index.get(1)!.slice().length;
+	return n;
+}
