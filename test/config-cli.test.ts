@@ -1,7 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	symlinkSync
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Report } from '../src/report.ts';
@@ -710,4 +718,56 @@ test('config: an unknown key fails every command with exit 2, naming the key; --
 			/unknown key bencehs \(known: alias, benches, cache, conditions, define, import, importMetaEnv, isolate, limits, outDir\)/
 		);
 	}
+});
+
+test('Heisenbench installed at a path with a space: every process it starts loads, with or without a config, alias and conditions included', () => {
+	const pkg = fileURLToPath(new URL('..', import.meta.url));
+	const install = join(temp_dir('heisenbench-spaced-'), 'sp head', 'heisenbench');
+	mkdirSync(install, { recursive: true });
+	for (const e of readdirSync(pkg))
+		if (e === 'src' || e === 'calibration' || e.endsWith('.json'))
+			cpSync(join(pkg, e), join(install, e), { recursive: true });
+	symlinkSync(join(pkg, 'node_modules'), join(install, 'node_modules'), 'dir');
+	const cli = join(install, 'src', 'cli.ts');
+	const api = JSON.stringify(pathToFileURL(join(install, 'src', 'bench.ts')).href);
+	const dir = temp_dir('heisenbench-spaced-project-');
+	write_files(dir, {
+		'src/sum.ts': SUM,
+		'node_modules/cond-pkg/package.json': JSON.stringify({
+			name: 'cond-pkg',
+			type: 'module',
+			exports: { '.': { custom: './custom.js', default: './plain.js' } }
+		}),
+		'node_modules/cond-pkg/custom.js': "export const which = 'custom';\n",
+		'node_modules/cond-pkg/plain.js': "export const which = 'plain';\n",
+		'a.bench.ts':
+			`import { bench } from ${api};\nimport { sum } from './src/sum.ts';\n` +
+			`bench('a', ({ xs }) => sum(xs), { setup: () => ({ xs: [1, 2, 3] }) });\n`,
+		'b.bench.ts':
+			`import { bench } from ${api};\nimport { sum } from '@/sum';\nimport { which } from 'cond-pkg';\n` +
+			`bench('b', ({ xs }) => { if (which !== 'custom') throw new Error(which); return sum(xs); }, { setup: () => ({ xs: [1, 2, 3] }) });\n`
+	});
+	const run = (args: string[]) => {
+		const r = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: 'utf8' });
+		return { code: r.status, err: r.stderr + r.stdout };
+	};
+	// no config: the build settings still reach every child
+	const plain = run(['run', 'a.bench.ts', '--measure', 'time,bytes', '--out', 'a.json']);
+	assert.equal(plain.code, 0, plain.err);
+	const a = report(join(dir, 'a.json')).cases[0]!;
+	assert.equal(a.error, null);
+	assert.ok(a.measure?.time && a.measure.bytes, JSON.stringify(a.measure));
+	assert.equal(a.measure.errors, undefined, JSON.stringify(a.measure.errors));
+	// alias and conditions from the config, in this process and the bytes child
+	write_files(dir, {
+		[CONFIG_FILE]: config(`{ alias: { '@': './src' }, conditions: ['custom'] }`)
+	});
+	const configured = run(['run', 'b.bench.ts', '--measure', 'bytes', '--out', 'b.json']);
+	assert.equal(configured.code, 0, configured.err);
+	const b = report(join(dir, 'b.json')).cases[0]!;
+	assert.equal(b.error, null);
+	assert.ok(b.measure?.bytes, JSON.stringify(b.measure));
+	// --conditions too
+	const flag = run(['run', 'b.bench.ts', '--conditions', 'custom', '--out', 'c.json']);
+	assert.equal(flag.code, 0, flag.err);
 });
