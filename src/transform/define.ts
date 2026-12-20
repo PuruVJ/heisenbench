@@ -1,9 +1,13 @@
+import { parseSync } from 'oxc-parser';
 import type { EnvValue } from '../config.ts';
 
 /*
  * The config's `define`, the way a bundler's define works: a global name (`__DEV__`) or a dotted
  * name off a global (`process.env.NODE_ENV`, or `process.env['NODE_ENV']`) read by the code is
- * replaced by its literal, before anything counts it. Only a read of the global is replaced:
+ * replaced by its value, before anything counts it. A string value is JavaScript code, as in
+ * Vite and esbuild: `'"production"'` (or `JSON.stringify('production')`) is the string
+ * `production`, and `'production'` is a read of a global named `production`. Any other value is
+ * its JSON literal. Only a read of the global is replaced:
  *
  *   - a name the code declares itself (a parameter, a `let`, an import, a function) is left alone
  *     wherever that declaration is in scope;
@@ -151,8 +155,48 @@ function root_of(n: Node): Node {
 	return n.type === 'MemberExpression' ? root_of(n.object as Node) : n;
 }
 
+/** Expressions that stand where a name stood without parentheses: `a.b.c` reads the same in any place. */
+const BARE = new Set(['Identifier', 'ThisExpression', 'MemberExpression']);
+
+/**
+ * The code a `define` value puts in place of a read, or null when a string value is not one
+ * JavaScript expression. A string is code: as it is when it is a name, a property read or a
+ * string, boolean or null literal; otherwise in parentheses, so it is one value wherever it
+ * lands (`'1 + 2'` in `x * __N__` is `x * (1 + 2)`). Any other value is its JSON literal, a
+ * number in parentheses (`(1).toFixed()`, `(-1)`).
+ */
+export function define_text(v: EnvValue): string | null {
+	if (typeof v !== 'string')
+		return typeof v === 'number' ? `(${JSON.stringify(v)})` : JSON.stringify(v);
+	const code = v.trim();
+	if (code === '') return null;
+	const wrapped = `(${code})`;
+	const parsed = parseSync('define.js', wrapped, { sourceType: 'module', lang: 'js' });
+	if (parsed.errors.length > 0) return null;
+	const body = parsed.program.body as unknown as Node[];
+	const statement = body[0];
+	if (body.length !== 1 || statement?.type !== 'ExpressionStatement') return null;
+	const paren = statement.expression as Node;
+	// the parentheses hold all of it: `1) + (2` is not one expression
+	if (paren.type !== 'ParenthesizedExpression' || paren.start !== 0 || paren.end !== wrapped.length)
+		return null;
+	const inner = paren.expression as Node;
+	const bare =
+		BARE.has(inner.type) ||
+		(inner.type === 'Literal' &&
+			(typeof inner.value === 'string' ||
+				typeof inner.value === 'boolean' ||
+				inner.value === null) &&
+			inner.regex === undefined);
+	return bare ? code : wrapped;
+}
+
 function literal(v: EnvValue): string {
-	return typeof v === 'number' ? `(${JSON.stringify(v)})` : JSON.stringify(v);
+	const text = define_text(v);
+	// config.ts checks every value when it reads the config
+	if (text === null)
+		throw new Error(`heisenbench: define: ${JSON.stringify(v)} is not one expression`);
+	return text;
 }
 
 /** Children of `n` that are names, not reads: property keys, labels, export names. */

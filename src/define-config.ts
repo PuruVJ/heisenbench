@@ -4,7 +4,10 @@
  * this module has no imports and no side effects, and a config that imports it needs nothing more.
  */
 
-/** A value `import.meta.env` or `define` can put in the code: a literal. */
+/**
+ * A value `import.meta.env` or `define` can put in the code. In `import.meta.env` every value is
+ * a literal. In `define` a string is JavaScript code (see {@link HeisenbenchConfig.define}).
+ */
 export type EnvValue = string | number | boolean | null;
 /** Keys of `import.meta.env` and their values. */
 export type ImportMetaEnv = Readonly<Record<string, EnvValue>>;
@@ -71,8 +74,11 @@ export interface HeisenbenchConfig {
 	/** Export conditions the code under test resolves packages with. `--conditions` wins. */
 	readonly conditions?: readonly string[];
 	/**
-	 * Global names and dotted names replaced by a literal in the code under test, the way the
-	 * bundler's `define` does: `{ __DEV__: false, 'process.env.NODE_ENV': 'production' }`.
+	 * Global names and dotted names replaced in the code under test and its dependencies (ES
+	 * modules and CommonJS), the way the bundler's `define` does. As in Vite and esbuild, a string
+	 * value is JavaScript code: `'"production"'` or `JSON.stringify('production')` is the string
+	 * `production`, while `'production'` reads a global named `production`. A number, boolean or
+	 * null is its literal: `{ __DEV__: false, 'process.env.NODE_ENV': '"production"' }`.
 	 */
 	readonly define?: Readonly<Record<string, EnvValue>>;
 	/** Keys of `import.meta.env`, merged over the default (a production client build). */

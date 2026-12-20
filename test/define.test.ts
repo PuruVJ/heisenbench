@@ -2,13 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
 import { DEFAULT_ENV, define_env } from '../src/transform/env.ts';
+import { define_text } from '../src/transform/define.ts';
 
 /*
  * The config's `define` (transform/define.ts): a global read becomes its literal, nothing else
  * does. Each case is the code, the define, and what the code must become.
  */
 
-const D = { __DEV__: false, 'process.env.NODE_ENV': 'production', 'a.b': 1, a: 'whole' } as const;
+const D = {
+	__DEV__: false,
+	'process.env.NODE_ENV': '"production"',
+	'a.b': 1,
+	a: '"whole"'
+} as const;
 
 function defined(
 	code: string,
@@ -103,4 +109,33 @@ test('define and import.meta.env apply in one pass', () => {
 		defined('if (import.meta.env.DEV || __DEV__) f();'),
 		'if (false               || false  ) f();'
 	);
+});
+
+test('define: a string value is JavaScript code, as in a bundler; a name, a property read or a literal stays bare, anything else is one value in parentheses', () => {
+	const d = {
+		STR: '"production"',
+		SQ: "'x'",
+		NAME: 'production',
+		READ: 'globalThis.flag',
+		SUM: '1 + 2',
+		OBJ: '{ a: 1 }',
+		CALL: 'f()',
+		NUM: 7,
+		NEG: -1,
+		NUL: null
+	};
+	assert.equal(defined('m = STR;', d), 'm = "production";');
+	assert.equal(defined('m = SQ;', d), "m = 'x';");
+	// `'production'` is a read of the global `production`, as Vite and esbuild read it
+	assert.equal(defined('m = NAME;', d), 'm = production;');
+	assert.equal(defined('m = READ;', d), 'm = globalThis.flag;');
+	assert.equal(defined('m = 2 * SUM;', d), 'm = 2 * (1 + 2);');
+	assert.equal(defined('OBJ;', d), '({ a: 1 });');
+	assert.equal(defined('new CALL;', d), 'new (f());');
+	assert.equal(defined('m = NUM.toFixed();', d), 'm = (7).toFixed();');
+	assert.equal(defined('m = NEG;', d), 'm = (-1);');
+	assert.equal(defined('m = NUL;', d), 'm = null;');
+	// one expression or none: nothing can end the statement it lands in
+	for (const bad of ['', '  ', '1); f(', '1) + (2', 'a b', 'let x = 1', '"a" // c', '1;2'])
+		assert.equal(define_text(bad), null, JSON.stringify(bad));
 });

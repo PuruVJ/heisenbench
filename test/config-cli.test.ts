@@ -249,8 +249,9 @@ test('config define: a global read the config defines is its literal before coun
 		const lines = c.functions.flatMap((f) => f.lines.filter((l) => l.steps > 0).map((l) => l.line));
 		return { steps: c.totals.steps, lines: [...new Set(lines)].sort((a, b) => a - b) };
 	};
-	const off = steps(`{ __DEV__: false, 'process.env.NODE_ENV': 'production' }`);
-	const on = steps(`{ __DEV__: true, 'process.env.NODE_ENV': 'production' }`);
+	// a string value is code: the string "production" is written as a JSON string
+	const off = steps(`{ __DEV__: false, 'process.env.NODE_ENV': '"production"' }`);
+	const on = steps(`{ __DEV__: true, 'process.env.NODE_ENV': JSON.stringify('production') }`);
 	assert.ok(
 		on.steps > off.steps,
 		`the dev branch costs steps when on (${off.steps} -> ${on.steps})`

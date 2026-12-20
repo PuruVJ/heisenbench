@@ -1,0 +1,7 @@
+{
+	"what": "slowdown behind a config define whose string value is code: a loop that runs only when process.env.NODE_ENV is defined as the string development",
+	"planted": [
+		[11, 11],
+		[12, 13]
+	]
+}

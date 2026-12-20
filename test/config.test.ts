@@ -133,7 +133,7 @@ test('config: every key is read and checked; a bad value names its key', () => {
 	import: ['./setup.ts'],
 	alias: { '@': './src', '~lib/': '../lib/', vue: 'vue/dist/vue.esm.js' },
 	conditions: ['svelte', 'browser'],
-	define: { __DEV__: false, 'process.env.NODE_ENV': 'production', N: 1 },
+	define: { __DEV__: false, 'process.env.NODE_ENV': JSON.stringify('production'), A: '"a"', N: 1 },
 	importMetaEnv: { SSR: true },
 	cache: '.cache/heisenbench',
 	outDir: 'reports',
@@ -146,7 +146,8 @@ test('config: every key is read and checked; a bad value names its key', () => {
 		import: ['./setup.ts'],
 		alias: { '@': './src', '~lib/': '../lib/', vue: 'vue/dist/vue.esm.js' },
 		conditions: ['svelte', 'browser'],
-		define: { __DEV__: false, 'process.env.NODE_ENV': 'production', N: 1 },
+		// JSON.stringify of a literal is read as data: its JSON text
+		define: { __DEV__: false, 'process.env.NODE_ENV': '"production"', A: '"a"', N: 1 },
 		importMetaEnv: { SSR: true },
 		cache: '.cache/heisenbench',
 		outDir: 'reports',
@@ -177,6 +178,12 @@ test('config: every key is read and checked; a bad value names its key', () => {
 		[`{ define: { 'a-b': 1 } }`, /define\.a-b: a key is a name or dotted names/],
 		[`{ define: { 'import.meta.env.X': 1 } }`, /set import\.meta\.env with importMetaEnv/],
 		[`{ define: { X: [1] } }`, /define\.X must be a string, number, boolean or null/],
+		[
+			`{ define: { X: '1); f(' } }`,
+			/define\.X: a string value is JavaScript code, and "1\); f\(" is not one expression/
+		],
+		[`{ define: { X: '' } }`, /define\.X: a string value is JavaScript code/],
+		[`{ define: { X: JSON.stringify(a) } }`, /literal/],
 		[`{ cache: '' }`, /cache must be a path/],
 		[`{ outDir: 1 }`, /outDir must be a path/],
 		[`{ isolate: 'case' }`, /isolate takes 'file'/],

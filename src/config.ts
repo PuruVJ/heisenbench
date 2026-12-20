@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseSync } from 'oxc-parser';
+import { define_text } from './transform/define.ts';
+import { UsageError } from './usage.ts';
 import type {
 	Command,
 	EnvValue,
@@ -16,7 +18,8 @@ import type {
  *   export default defineConfig({ benches: ['bench/**\/*.bench.ts'], define: { __DEV__: false } });
  *
  * The file is read as data, never run: its default export (bare, through `defineConfig(...)`, or
- * with `satisfies` / `as`) must be an object literal of literals. So it needs nothing installed to
+ * with `satisfies` / `as`) must be an object literal of literals (`JSON.stringify(<literal>)`
+ * counts as one: the literal's JSON text). So it needs nothing installed to
  * read (its `import` is never resolved), it reads the same in a sandboxed child, and a config can
  * not do work that changes what a run counts. A config that is not plain data fails out loud, and
  * so does a key it does not know, by name.
@@ -125,7 +128,11 @@ const DEFINE_KEY = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 
 function check_define(value: unknown, where: string): Record<string, EnvValue> {
 	const out = check_env(value, where, 'define');
-	for (const k of Object.keys(out)) {
+	for (const [k, v] of Object.entries(out)) {
+		if (define_text(v) === null)
+			throw new UsageError(
+				`heisenbench: ${where}: define.${k}: a string value is JavaScript code, and ${JSON.stringify(v)} is not one expression (the string "production" is '"production"' or JSON.stringify('production'))`
+			);
 		if (!DEFINE_KEY.test(k))
 			throw new Error(
 				`heisenbench: ${where}: define.${k}: a key is a name or dotted names, like __DEV__ or process.env.NODE_ENV`
@@ -344,6 +351,25 @@ function data(n: Node, file: string): unknown {
 			return (n.elements as Array<Node | null>).map((e) =>
 				e === null || e.type === 'SpreadElement' ? not_data() : data(e, file)
 			);
+		case 'CallExpression': {
+			// `JSON.stringify(<literal>)`, the way a bundler config writes a string define: still
+			// data (the literal's JSON text), never run
+			const callee = n.callee as Node;
+			const args = n.arguments as Node[];
+			const object = callee.object as (Node & { name?: string }) | undefined;
+			const property = callee.property as (Node & { name?: string }) | undefined;
+			if (
+				callee.type === 'MemberExpression' &&
+				!callee.computed &&
+				object?.type === 'Identifier' &&
+				object.name === 'JSON' &&
+				property?.name === 'stringify' &&
+				args.length === 1 &&
+				args[0]!.type !== 'SpreadElement'
+			)
+				return JSON.stringify(data(args[0]!, file));
+			return not_data();
+		}
 		case 'ObjectExpression': {
 			const out: Record<string, unknown> = {};
 			for (const p of n.properties as Node[]) {
