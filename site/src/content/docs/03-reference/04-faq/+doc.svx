@@ -1,0 +1,54 @@
+---
+title: faq
+summary: The questions people ask most, answered as plainly as I can.
+---
+
+## is this a replacement for timing benchmarks?
+
+Not really. Counting tells you exactly what changed and on which line, every time, with no noise. Timing tells you how fast it actually runs on a real engine. Heisenbench does both. Its time layer uses tinybench, and the step table and the time table sit next to each other in the same comment. If you just want to know how fast something is, tinybench or mitata are the right tools.
+
+## why does my case show more steps but the same time?
+
+Because V8 is clever. In [getting started](/start/getting-started), a second loop added 58% more steps and no measurable time, because V8 made the loop almost free. Steps say what your code asks for. Time says what the engine actually did with it. A step change that never shows on a timer still means your code asks for more, it just isn't more than the machine can tell apart.
+
+## why does the count have a fraction in it?
+
+Prices are binary fractions, so a count can end in `.125` and show up as `.13`. It's still exact.
+
+## does it work on node 20, 22 or 24?
+
+Heisenbench itself needs Node 26.4 or newer. Node 22 doesn't work. But your library doesn't have to support 26 for this. Count your benches in a separate CI job on Node 26 and keep testing on whatever you support. A count depends on the code and the input, not on the Node version.
+
+## does it count my dependencies?
+
+Yes, by default, with their name and version in front. If a dependency does work because your code called it, that's your code's work. `--deps none` counts only your code, and `--deps a,b` counts only those packages. Node's own built-in modules are never counted.
+
+## what's the difference with codspeed, or cachegrind?
+
+CodSpeed runs benchmarks in CI under CPU simulation or on quiet machines, and reports per benchmark. Instruction counting with Cachegrind or `perf stat` is what the Rust compiler and SQLite use for performance work, and it works really well for compiled code, where instructions map back to your source.
+
+For JavaScript though, instruction counts include the engine. The JIT, the garbage collector and the interpreter all count, and they move even when your code doesn't. Heisenbench counts at the source level instead, your code's blocks and built-in calls, so the count maps to a line and doesn't move when V8 changes its mind. The cost is that it's a model, which is why there are [layers](/concepts/layers) that check it.
+
+## can i trust the numbers?
+
+The engine checks itself in a few ways, and you can run them. `heisenbench verify` runs 50 planted cases and all 50 pass. The fuzzer checks counts against V8's own coverage on random programs. And on 29 real ogygia commits (190 case measurements), when steps moved by 3% or more, time moved the same way in both cases, and steps never raised a false alarm. The history is short, though. Only 3 rows changed enough to matter. [What it can't see](/concepts/limits) lists where it's weak.
+
+## what does a run cost?
+
+On ogygia's 62 cases, on an M4 Max, counting all of them took 15.0 s, one bench file after another. With `--cache`, a run where nothing changed took 2.9 s, and a run after changing one router function took 4.0 s.
+
+## does it work with svelte?
+
+Yes. `.svelte` and `.svelte.ts` files compile with your project's own Svelte and the lines map back to your `.svelte` file. Server output by default, and `--svelte client` counts hydration and updates. [heisenbench run](/cli/run#svelte) has the details.
+
+## can i call it from code instead of the cli?
+
+There's a low-level `runBenches` export that runs benches in the same process, and the package exports its report types. A proper programmatic API, where each call runs in a child process Heisenbench manages and gives you typed results, is planned and not released yet. Same for a fuller config file. This site will document them when they ship.
+
+## why is it called heisenbench?
+
+It's a nod to Heisenberg and his uncertainty principle, and to the Heisenbug, a bug that changes when you try to look at it. The joke is that this is a benchmark with no uncertainty in it.
+
+## where's the source?
+
+[github.com/PuruVJ/heisenbench](https://github.com/PuruVJ/heisenbench). It's MIT licensed. It was built for [ogygia](https://github.com/ogygiajs/ogygia) and runs on every ogygia PR.

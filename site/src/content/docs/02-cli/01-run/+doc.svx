@@ -1,0 +1,78 @@
+---
+title: heisenbench run
+summary: Counts every case in your bench files and writes a report. Pretty much everything else reads that report, so this is where you start.
+---
+
+```bash
+heisenbench run <bench files...> [--out heisenbench-report.json]
+```
+
+It loads each bench file with your code rewritten for counting, runs every case three times (a warm-up, then two counted runs that have to match), and writes one JSON report. You get one line per case on the console:
+
+```text
+ok       rank: twenty rows  897 steps
+```
+
+## flags
+
+| Flag | What it does |
+| --- | --- |
+| `--out <file>` | Where the report goes. Default `heisenbench-report.json`. |
+| `--root <dir>` | The run root. Files in the report are named relative to it. |
+| `--filter <text>` | Only run cases whose name has this text in it. |
+| `--sha <sha>` | The commit to save in the report, if it isn't the checkout's `HEAD`. |
+| `--deps all\|none\|a,b` | Which dependencies get counted. Default `all`. |
+| `--state fresh\|shared` | `fresh` (the default) gives every run new modules. |
+| `--measure time,bytes,leaks\|all` | Also run the plain-build layers, into the same report. |
+| `--time-ms <n>` | How long the time layer spends on each case. Default 300. |
+| `--source-from <sha>` | Count these bench files on that commit's code. For a repo's first PR. |
+| `--cache <dir>` | Reuse the counts of cases whose code and inputs didn't change. |
+| `--cache-verify <n>` | Count n reused cases again, and fail the case if the count differs. |
+| `--svelte client` | Compile `.svelte` files as client code, with the `browser` condition. |
+| `--append` | Add these cases to the report already at `--out`, for the same commit. |
+
+It also takes the [three flags every bench command takes](/cli/overview#flags-every-bench-command-takes).
+
+## dependencies get counted too
+
+Your dependencies get counted just like your own code, with their name and version in front: `acorn@8.18.0/dist/acorn.mjs > Parser`. If a dependency does work because your code asked it to, that's your code's work.
+
+After a fix, ogygia's compiler benchmark said it was doing 33 times less work, but the real time only dropped 1.9 times. It turned out Svelte's template parser calls acorn once for every expression, with the whole file, and none of that was being counted. Once it was, and the input was grown to 100 times its size, acorn was 78% of the work.
+
+`--deps none` counts only your own code. `--deps devalue,svelte` counts only those two packages. CommonJS packages get counted the same way. Node's own built-in modules never do.
+
+## measure time, bytes and leaks
+
+`--measure` also runs your code as it ships, with nothing counted, and puts what it finds in the same report.
+
+`time` times each case with tinybench and gives you the median (p50), the p99, and calls per second. `bytes` measures what V8 really allocates in each function, next to the count's guess, and marks the functions where V8 allocated far less than the guess. `leaks` checks whether memory keeps growing every time the case runs, and what's holding on to it.
+
+```bash
+npx heisenbench run bench/*.bench.ts --measure all --out report.json
+```
+
+## only counting what changed
+
+A case gives the same count every time, so if nothing it runs or reads has changed, why count it again? With `--cache <dir>`, each case gets a key made from everything it ran and read: the functions it went into, the files it read, the prices, the version of Heisenbench and of Node. If the key is already in the cache, the old count gets reused.
+
+```text
+counting rank: twenty rows: src/rank.ts changed
+ok       rank: twenty rows  1081 steps
+reused   score: one row with three tags  31 steps
+cache    1 reused, 1 counted
+```
+
+On ogygia's 62 cases (on an M4 Max, the 12 bench files one after another), counting everything took 15.0 s. With a warm cache it took 2.9 s. After a change to the router's `match_one` it took 4.0 s, because only the 2 cases that run `match_one` got counted again. A change to a comment doesn't count anything again.
+
+If a comment pushes a function down a few lines, the reused count moves down with it, so the lines in the report still match your file. The cache is just a folder, and lots of checkouts and commits can share one. ogygia's 62 cases take up 1.7 MB.
+
+## svelte
+
+`.svelte` components and `.svelte.ts` modules get compiled with your project's own Svelte. By default that's the server output, and the lines map back to your `.svelte` file. With `--svelte client` they compile as client code instead, so `mount`, `hydrate` and `flushSync` work and you can count a component hydrating and updating. You bring the DOM yourself, from a preload.
+
+One process can only compile one way, so the server benches and the client benches are two separate runs. `--append` adds the second run to the first one's report:
+
+```bash
+npx heisenbench run bench/ssr.bench.ts --conditions svelte --out report.json
+npx heisenbench run bench/client.bench.ts --svelte client --import bench/dom.ts --out report.json --append
+```

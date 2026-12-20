@@ -1,0 +1,36 @@
+---
+title: heisenbench blame
+summary: When a PR makes a case slower, blame finds out which of the PR's hunks did it. It recounts the code with some hunks taken back out until it knows.
+---
+
+```bash
+heisenbench blame <base.json> <pr.json> --root <pr checkout>
+```
+
+The step table tells you which functions and lines do more work. But that's not always where the change is. A PR with ten hunks can slow a function down from somewhere else entirely, like a flag flipped in another file, a caller that now calls it twice, or a helper that lost its cache.
+
+So blame tries the PR with some of its hunks undone and counts again, until it finds the smallest set of hunks that still makes the case slower. This only works because a count doesn't wobble. With timings, a 2% change is lost in the noise, and you'd have to time every combination lots of times.
+
+## flags
+
+| Flag | What it does |
+| --- | --- |
+| `--root <dir>` | The PR's checkout. You have to pass this one. |
+| `--repo <dir>`, `--base <sha>`, `--head <sha>` | Where the git history is, and the two commits. |
+| `--filter <text>` | Only cases whose name has this text in it. |
+| `--paths <files.txt>` | Only try hunks in these files. |
+| `--min-ratio <n>` | Ignore cases that grew less than this. Default 0.02. |
+| `--max-recounts <n>` | Give up after this many recounts. Default 60. |
+| `--budget-ms <n>` | Give up after this long. Default 600000, which is 10 minutes. |
+| `--jobs <n>` | How many versions to count at once. |
+| `--work <dir>` | Where the versions get built. |
+| `--out <file>`, `--md <file>` | Write the result as JSON and as Markdown. |
+| `--weights <files>`, `--requests-per-day <n>` | Also price the change against real traffic. |
+
+## what it can't tell you
+
+It finds the smallest set of hunks that carries the extra steps. If some hunks only work together, like a renamed function and the places that call it, they come out as one set.
+
+If the slowdown came from a dependency or the lockfile, blame says it's outside the hunks, because every version it tries uses the PR's `node_modules`. [`heisenbench upgrade`](/cli/upgrades) is the one to use for that.
+
+In ogygia's CI, blame only runs when a case grew by at least 1% and 1,000 steps, and it stops after 60 recounts or 5 minutes.

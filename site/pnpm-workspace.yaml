@@ -1,0 +1,8 @@
+# The site is its own pnpm root, with its own lockfile, so the package's install and checks never
+# see it.
+packages: []
+allowBuilds:
+  esbuild: true
+  workerd: true
+minimumReleaseAgeExclude:
+  - svelte@5.62.0

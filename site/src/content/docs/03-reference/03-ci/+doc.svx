@@ -1,0 +1,127 @@
+---
+title: running it on every pr
+summary: One workflow file gets every PR a comment with exactly which functions and lines changed. It counts the PR and the commit it branched from, then posts the diff.
+---
+
+This is the whole thing. A workflow with two jobs, for a package at `packages/mylib` with its bench files in `bench/`, installed with pnpm. Change `PKG`, `BENCH` and the install lines to fit your repo.
+
+## the workflow
+
+`.github/workflows/heisenbench.yml`:
+
+```yaml
+name: Heisenbench
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heisenbench-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  PKG: packages/mylib # the package whose devDependencies have heisenbench
+  BENCH: bench/*.bench.ts # relative to PKG
+
+jobs:
+  count:
+    # Runs the PR's code, so it can write nothing: no token is left in the checkout.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Count the PR and its base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          out="$RUNNER_TEMP/heisenbench"
+          mkdir -p "$out"
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          cd "$PKG"
+          # A bench file that does not load, or a case that fails, is in the report: not fatal.
+          npx heisenbench run $BENCH --out "$out/head.json" || true
+          if git ls-tree -r --name-only "$base" -- bench | grep -q '\.bench\.'; then
+            # the base has bench files of its own: count it in its own checkout
+            git worktree add -q "$RUNNER_TEMP/base" "$base"
+            (cd "$RUNNER_TEMP/base" && pnpm install --frozen-lockfile &&
+              cd "$PKG" && npx heisenbench run $BENCH --out "$out/base.json") || true
+          else
+            # the first PR: this PR's bench files on the base's code
+            npx heisenbench run $BENCH --source-from "$base" --out "$out/base.json" || true
+          fi
+          npx heisenbench diff "$out/base.json" "$out/head.json" --repo "$GITHUB_WORKSPACE" \
+            --out "$out/section.md"
+          cat "$out/section.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heisenbench
+          path: ${{ runner.temp }}/heisenbench/section.md
+
+  comment:
+    # Holds the write token and runs nothing from the PR: it reads section.md as text.
+    needs: count
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: heisenbench
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- heisenbench-comment -->'
+          body="$(printf '%s\n\n%s' "$marker" "$(head -c 60000 section.md)")"
+          id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$id" -f body="$body" > /dev/null
+          else
+            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          fi
+```
+
+If your repo pins its other actions to commits (`actions/checkout@<sha> # v4.2.2`), pin these too.
+
+## why it's built like this
+
+It runs on Node 26 in its own job. Heisenbench needs 26.4 or newer, but your library's own tests can stay on whatever Node it supports. The counts are just as good.
+
+It compares against the merge base, the commit the PR branched from, not the tip of main. Otherwise commits that landed on main since would show up as if the PR made them.
+
+The first PR, the one that adds Heisenbench, has a base with no bench files. That's what `--source-from` is for. It counts this PR's bench files on the base's code, so the very first comment already compares two versions of your code. Once main has bench files of its own, the base gets its own checkout instead.
+
+If your benches need a build or some generated fixtures first, do that after the install and before counting, in each checkout:
+
+```bash
+pnpm install --frozen-lockfile && pnpm fixtures && pnpm build && npx heisenbench run ...
+```
+
+For a Svelte project built with Vite, count with `--conditions svelte` so packages resolve the way they do in your app.
+
+There are two jobs on purpose. The count job runs the PR's code (its install scripts and its bench files), so it holds no token at all. The comment job holds the write token and runs nothing from the PR, it only reads `section.md` as text. A PR from a fork gets the job summary but no comment, because GitHub's token can't write to your repo from a fork's PR.
+
+It keeps one comment and updates it. The marker on its first line is how it finds the comment again on the next push.
+
+## next to a timer
+
+A small real slowdown can show up in steps and not in time. I planted one extra pass in neotraverse's `forEach`, on an array of 256 objects. It counted 6.3% more steps (342,055 to 363,559). `heisenbench time` on the same two versions said 59.0 to 62.8 µs before and 59.8 to 64.0 µs after, which is within noise.
+
+They're both right. The count sees any change in the work the code asks for. The timer only sees a change bigger than its own wobble, which was about 6% for that case on that machine, and it's wider still on a shared CI runner.

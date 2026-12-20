@@ -1,0 +1,149 @@
+---
+title: getting started
+summary: You'll install Heisenbench, write one bench file, count it, change a line, and see exactly what moved. Everything on this page is from a real run.
+---
+
+I ran every command on this page with Heisenbench 0.4.4 on Node 26.4.0, and the output is copied straight from that run.
+
+## install it
+
+```bash
+npm init -y
+npm i -D heisenbench typescript@6
+```
+
+You need Node 26.4 or newer. Node 22 won't work. Its V8 can't parse `using` declarations, and engine health breaks.
+
+Don't worry if your library supports older Node though. That's only the Node that does the counting. You can test on Node 20 or 24 like you always do, and count your benches in a separate CI job on Node 26. The counts are just as good, because a count depends on the code and the input, not on the Node version. Two different Node 26 releases gave the same steps for every one of ogygia's cases.
+
+TypeScript is optional. You need it for `heisenbench dts`, and for TypeScript that Node can't strip on its own (`enum`, `namespace`, parameter properties). It has to be TypeScript 5 or 6. TypeScript 7 is the new native compiler, and it has no JavaScript API to call.
+
+There are two more optional ones, `svelte` for `.svelte` files and `playwright` for the app layer. If a command needs one you don't have, it tells you.
+
+## a function to count
+
+Put this in `src/rank.ts`:
+
+```ts
+export interface Row {
+	id: number;
+	tags: string[];
+}
+
+function score(row: Row): number {
+	let s = 0;
+	for (const t of row.tags) {
+		s += t.length;
+	}
+	return s;
+}
+
+export function rank(rows: Row[]): number[] {
+	const out: number[] = [];
+	for (const r of rows) {
+		out.push(score(r));
+	}
+	return out;
+}
+```
+
+## a bench file
+
+And this in `bench/rank.bench.ts`:
+
+```ts
+import { bench } from 'heisenbench/bench';
+import { rank } from '../src/rank.ts';
+
+bench('rank: twenty rows', ({ rows }) => rank(rows), {
+	setup: () => ({
+		rows: Array.from({ length: 20 }, (_, i) => ({ id: i, tags: ['a' + i, 'bb', 'c' + i] }))
+	})
+});
+```
+
+`setup` builds the input before counting starts, so making the twenty rows isn't counted. Only the `rank(rows)` call is. [The bench() API](/reference/bench) has the rest of the options.
+
+## count it
+
+Commit first. The report saves which commit it counted, and the diff uses that later on.
+
+```bash
+git init && echo node_modules > .gitignore
+git add . && git commit -m base
+npx heisenbench run bench/rank.bench.ts --out base.json
+```
+
+```text
+ok       rank: twenty rows  897 steps
+```
+
+Run it again and it says 897 again. I ran it twice while writing this and compared the two report files. They were the same, byte for byte.
+
+## now change something
+
+Add a second loop to `score`, right after the first one:
+
+```ts
+for (let i = 0; i < row.tags.length; i++) {
+	s += 0;
+}
+```
+
+Then commit, count again, and compare the two:
+
+```bash
+git commit -am pr
+npx heisenbench run bench/rank.bench.ts --out pr.json
+npx heisenbench diff base.json pr.json --repo .
+```
+
+```md
+### Heisenbench: steps per function
+
+**1** function changed in 1 case(s). Steps are exact counts, not timings.
+
+| Case | Steps | Δ | Odds it shows on the clock |
+| --- | ---: | ---: | ---: |
+| rank: twenty rows | 897 → 1,417 | +520 (+58.0%) | 73% |
+
+By function:
+
+| Case | Function | Self steps | Δ | Δ allocs | Δ bytes | Δ inclusive |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| rank: twenty rows | `src/rank.ts > score` | 620 → 1,140 | +520 (+83.9%) ≈ +21 ns; model +48 ns, likely +7.9 to +297 | 0 | 0 | +520 |
+
+Where:
+
+| Case | | Line | Δ steps | Δ allocs | Δ bytes |
+| --- | --- | --- | ---: | ---: | ---: |
+| rank: twenty rows | new code | `src/rank.ts:11` | +400 | 0 | 0 |
+| rank: twenty rows | new code | `src/rank.ts:12` | +120 | 0 | 0 |
+```
+
+I cut two small things out to keep it short. The real output has a footnote under the odds, and the last table sits inside a `details` block so it folds up on GitHub.
+
+## reading it
+
+The first table is the whole case, and it did 58% more work. The second one is per function, and `score` did 84% more on its own. The last one shows the lines, and both of the new lines are marked as new code.
+
+The `--repo .` bit lets the diff read `git diff` between the two commits. That's how it knows lines 11 and 12 are new, and it means lines that only moved don't show up as changed. If you leave it out, lines get compared by their number.
+
+The `≈ +21 ns`, the model range and the 73% are all guesses. None of them decide anything. [Reading the numbers](/start/reading-the-numbers) explains what each one is.
+
+If nothing changed, the diff says so, and then shows the PR's own counts instead: the ten heaviest cases, which function and line does the most work in each, and any case that grows faster than linear.
+
+## the first pr in a repo
+
+The PR that adds your bench files has nothing to compare against, because main has no bench files yet. For that one, count the PR's bench files on main's code:
+
+```bash
+npx heisenbench run bench/*.bench.ts --source-from "$(git merge-base origin/main HEAD)" --out base.json
+```
+
+Your source files are read from that commit, straight out of git, so your working tree isn't touched. Anything main doesn't have, like the bench files, comes from disk.
+
+## next
+
+- [Run it on every PR](/reference/ci), so each PR gets the table as a comment.
+- [heisenbench run](/cli/run), for everything else `run` can do.

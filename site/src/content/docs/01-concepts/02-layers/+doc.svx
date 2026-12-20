@@ -1,0 +1,44 @@
+---
+title: layers past the count
+summary: Steps tell you what your code asks for, but they can't tell you everything. The layers check the things counting can't see, like V8 giving up on a function or memory that never gets freed.
+---
+
+Steps are a model of the work your code does, and a model always misses something. Say V8 stops optimising a function, or a cache keeps growing forever, or a function goes quadratic once the input gets big. The count alone won't tell you any of that.
+
+So Heisenbench has layers. Engine health, time, real bytes and leaks run your code as it ships, with nothing counted (I call that the plain build). The rest work from the counts.
+
+## all of them
+
+| Layer | What it tells you | Command |
+| --- | --- | --- |
+| Steps | How much work each function and line does. Exact. | [`run`](/cli/run) |
+| Engine health | Whether V8 stopped optimising a function, threw away its optimised code, or started seeing more object shapes. | [`health`](/cli/layers#heisenbench-health) |
+| Time | How long it really takes, with the PR and main taking turns in one process. | [`time`](/cli/layers#heisenbench-time), `run --measure time` |
+| Real bytes | What V8 really allocates per function, next to the count's guess. | `run --measure bytes` |
+| Leaks | Whether memory keeps growing as the case runs again and again, and what's holding on to it. | `run --measure leaks` |
+| Growth | Whether the work is constant, linear, n log n, quadratic or worse as the input grows. | [`growth`](/cli/layers#heisenbench-growth) |
+| Recorded growth | Which functions grow quadratically on the real inputs your tests give them. | [`growth --recorded`](/cli/layers#growth-from-recorded-calls) |
+| Contracts | Whether each function grows no faster than its `@heisenbench` comment says it may. | [`contracts`](/cli/layers#heisenbench-contracts) |
+| Price audit | Whether steps grow with the input the way time does, and which price is wrong if not. | [`audit`](/cli/layers#heisenbench-audit) |
+| Worst-case search | Which input makes a function do the most work for its size. | [`search`](/cli/layers#heisenbench-search) |
+| Blame | Which parts of a PR made a case slower. | [`blame`](/cli/blame) |
+| Upgrades | What a dependency upgrade costs, and on which of the package's lines. | [`upgrade`](/cli/upgrades) |
+| Upstream draft | That upgrade's slowdown, written up as an issue for the package. | [`upstream draft`](/cli/upgrades#heisenbench-upstream-draft) |
+| Mutation score | Whether your benches would even notice a slowdown, found by planting some. | [`mutate`](/cli/mutate) |
+| History blame | Which commit last changed what each line costs, and by how much. | [`history`](/cli/history) |
+| Proof | Whether a faster version of a function does the same thing on every input, for less. | [`prove`](/cli/prove) |
+| Real-app weight | How often real apps call a function, so changes can be ranked by what they cost. | [`weights`](/cli/real-apps) |
+
+## which ones run on a pr
+
+In ogygia's CI, PRs get steps, engine health, growth and time. Real bytes, leaks and the price audit run on main and every night. The worst-case search runs on a PR only for changed cases that have a `setup`, for at most 4 minutes, and every night on every case. Blame only runs on a PR when a case grew by at least 1% and 1,000 steps, for at most 60 recounts and 5 minutes.
+
+That's just what ogygia picked. In your own CI you choose.
+
+## one file per commit
+
+`health`, `growth`, `search`, `audit` and `contracts` all write into the report you pass with `--out`. So you end up with one JSON file per commit, and `diff` reads everything it needs from it. [The report](/reference/report) shows what's in there.
+
+## more detail
+
+Every layer has a lot more going on, like the flags engine health gives V8, or how a leak gets told apart from normal noise, or how growth picks a curve. It's all in the engine's [layers.md](https://github.com/PuruVJ/heisenbench/blob/main/docs/layers.md), with real runs.

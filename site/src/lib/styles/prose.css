@@ -1,0 +1,220 @@
+/*
+ * Reading text on the ledger. The body is a quiet sans at a long-page size, headings are the
+ * condensed display face in lowercase, and each section is numbered by a tally mark in the margin
+ * (tallies.css): one stroke for the first, a struck gate for the fifth.
+ */
+@import './tallies.css';
+
+.og-body {
+	font-size: 1.0625rem;
+	line-height: 1.7;
+	color: var(--ink);
+}
+.og-body p,
+.og-body ul,
+.og-body ol {
+	margin: 0 0 1.2rem;
+	text-wrap: pretty;
+}
+.og-body li::marker {
+	color: var(--red);
+}
+.og-body strong {
+	font-weight: 650;
+}
+.og-body a {
+	color: var(--ink);
+	text-decoration: underline;
+	text-decoration-color: color-mix(in srgb, var(--red) 55%, transparent);
+	text-decoration-thickness: 1.5px;
+	text-underline-offset: 3px;
+}
+.og-body a:hover {
+	color: var(--red-ink);
+	text-decoration-color: currentColor;
+}
+
+/* section heads: a ruled line, the tally in the margin, a condensed title */
+.og-body h2 {
+	position: relative;
+	margin: 4rem 0 1.25rem;
+	padding-top: 1.6rem;
+	border-top: 1px solid var(--rule);
+	font: 800 clamp(2rem, 3.4vw, 2.6rem)/0.95 var(--display);
+	letter-spacing: -0.01em;
+	text-wrap: balance;
+}
+.og-body h2:first-child {
+	margin-top: 1rem;
+	padding-top: 1.6rem;
+	border-top: 1px solid var(--rule);
+}
+/* the tally: upright strokes in ink, the strike of each whole gate in red, inked on the ruled line
+   above the heading. The second section gets two strokes, the fifth gets a gate. */
+.og-body > h2 {
+	padding-top: 3.4rem;
+}
+.og-body > h2::before,
+.og-body > h2::after {
+	content: '';
+	position: absolute;
+	top: 0.95rem;
+	left: 0;
+	height: 1.6rem;
+	-webkit-mask: var(--tally-sprite) 0 0 / auto 100% no-repeat;
+	mask: var(--tally-sprite) 0 0 / auto 100% no-repeat;
+	pointer-events: none;
+}
+.og-body > h2::before {
+	width: calc(var(--tally-w, 0) * 1.6rem);
+	background: var(--ink);
+	opacity: 0.85;
+}
+.og-body > h2::after {
+	width: calc(var(--strike-w, 0) * 1.6rem);
+	background: var(--red);
+	-webkit-mask-image: var(--strike-sprite);
+	mask-image: var(--strike-sprite);
+}
+.og-body h3 {
+	margin: 2.5rem 0 0.75rem;
+	font: 700 1.45rem/1.05 var(--display);
+	letter-spacing: 0;
+}
+.og-body h4 {
+	margin: 1.75rem 0 0.5rem;
+	font: 600 0.8125rem/1.3 var(--mono);
+	color: var(--ink-2);
+}
+.og-body h3 code,
+.og-body h2 code {
+	font-size: 0.8em;
+	text-transform: none;
+	border: 0;
+	background: none;
+	padding: 0;
+}
+.og-body .og-heading-anchor {
+	color: var(--ink-3);
+}
+
+/* inline code: typed onto a strip of paper */
+.og-body :not(pre) > code {
+	padding: 0.08em 0.35em;
+	border: 1px solid var(--hair);
+	border-radius: 0;
+	background: var(--paper-2);
+	font: 0.86em/1.4 var(--mono);
+	color: var(--ink);
+	overflow-wrap: anywhere;
+}
+
+/* code blocks: a darker slip of paper with a rule all round */
+.og-body pre {
+	--og-code-pad: 1.15rem;
+	margin: 0 0 1.5rem;
+	padding: 1rem var(--og-code-pad);
+	border: 1px solid var(--rule);
+	border-radius: 0;
+	background: var(--paper-2) !important;
+	box-shadow: 4px 4px 0 var(--hair);
+	font: 0.8125rem/1.65 var(--mono);
+	overflow-x: auto;
+}
+.og-body pre code {
+	font: inherit;
+}
+.og-body pre:where([data-lang], [data-file]) {
+	padding-top: 2.6rem;
+}
+.og-code-name,
+.og-code-name:not([data-file]) {
+	font: 0.6875rem/1 var(--mono);
+	letter-spacing: 0.02em;
+	text-transform: lowercase;
+	color: var(--ink-3);
+}
+.og-body .og-code-actions {
+	border-bottom: 1px solid var(--hair);
+	background: transparent;
+}
+.og-code-actions :is(button, a) {
+	border-radius: 0;
+}
+
+/* tables: a ledger, ruled in ink, figures in mono */
+.og-body table {
+	display: block;
+	max-width: 100%;
+	overflow-x: auto;
+	margin: 0 0 1.6rem;
+	border-collapse: collapse;
+	font-size: 0.875rem;
+	line-height: 1.45;
+}
+.og-body :is(th, td) {
+	padding: 0.5rem 0.75rem;
+	border: 0;
+	border-bottom: 1px solid var(--hair);
+	vertical-align: top;
+}
+.og-body th {
+	border-bottom: 1px solid var(--rule);
+	background: transparent;
+	font: 500 0.6875rem/1.3 var(--mono);
+	letter-spacing: 0.02em;
+	text-transform: lowercase;
+	color: var(--ink-3);
+	white-space: nowrap;
+}
+.og-body td code {
+	white-space: nowrap;
+}
+.og-body tr:hover td {
+	background: var(--red-soft);
+}
+
+.og-body blockquote {
+	margin: 0 0 1.4rem;
+	padding: 0.25rem 0 0.25rem 1.1rem;
+	border-left: 3px solid var(--red);
+	color: var(--ink-2);
+}
+.og-body hr {
+	border: 0;
+	border-top: 1px solid var(--rule);
+	margin: 3rem 0;
+}
+
+/* notes: a slip pinned to the page, with a mono label */
+.og-body .og-admonition {
+	--og-adm-c: var(--red);
+	border: 1px solid var(--rule);
+	border-left: 4px solid var(--og-adm-c);
+	border-radius: 0;
+	background: var(--paper-2);
+	color: var(--ink);
+	padding: 1rem 1.2rem;
+}
+.og-body .og-admonition-tip,
+.og-body .og-admonition-info,
+.og-body .og-admonition-note {
+	--og-adm-c: var(--ink);
+}
+.og-body .og-admonition-title {
+	font: 600 0.6875rem/1.2 var(--mono);
+	letter-spacing: 0.02em;
+	text-transform: lowercase;
+	color: var(--ink-3);
+}
+.og-body .og-admonition > :last-child {
+	margin-bottom: 0;
+}
+
+/* a long name in a heading (a file name, a flag) wraps instead of pushing the page sideways */
+.og-title,
+.og-body h2,
+.og-body h3,
+.og-body h4 {
+	overflow-wrap: anywhere;
+}

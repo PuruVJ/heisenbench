@@ -1,0 +1,40 @@
+---
+title: heisenbench prove
+summary: You've written a faster version of a function. prove checks it does the same thing as the old one on every input it can find, and costs fewer steps. Only then does it say yes.
+---
+
+```bash
+heisenbench prove <module> <function> --candidate <file> --records dir[,dir]
+```
+
+It runs the old function and your candidate on every recorded input, on those inputs grown bigger, and on edge cases it makes up, and compares what they return. Then it compares their steps. You get one of three answers:
+
+| Answer | Exit code | What it means |
+| --- | ---: | --- |
+| proven | 0 | The same on every input, and no input costs more. |
+| proven at scale | 3 | The same on every input and cheaper at scale, but costlier on small inputs. |
+| rejected | 1 | Something returned differently, or it costs more. |
+
+The function can be top level or a class method, written like `'Cache > get'`.
+
+```bash
+heisenbench prove packages/core/src/insights/page-insights.ts lcp_rivals \
+  --candidate faster.ts --records .heisenbench/unmeasured/records
+```
+
+## flags
+
+| Flag | What it does |
+| --- | --- |
+| `--candidate <file>` | Your faster version. |
+| `--records <dirs>` | Recorded inputs, from the input recorder. |
+| `--bench <files>` | Bench cases to check too. |
+| `--root`, `--deps` | As in `run`. |
+| `--sizes 1,10,100`, `--cap <n>` | The sizes to grow the inputs to, and a step cap. |
+| `--variants <n>` | How many made-up inputs. Default 160. |
+| `--edge shapes\|all` | Which edge cases to make. |
+| `--seed <n>` | Default 1. |
+| `--tolerance <n>`, `--tolerance-steps <n>` | How much costlier an input may be and still pass. Defaults 5 and 256. |
+| `--setup-tolerance <pct>` | Opt in: proven at scale within this counts as proven. |
+| `--weights <files>` | Which sizes real apps call it at. |
+| `--out <file>`, `--md <file>` | Default `heisenbench-prove.json`. |

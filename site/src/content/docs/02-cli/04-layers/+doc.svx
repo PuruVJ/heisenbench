@@ -1,0 +1,171 @@
+---
+title: the layer commands
+summary: health, growth, contracts, search, audit and time. Each one checks something steps can't see on their own, and most of them write their findings into the same report.
+---
+
+`health`, `growth`, `search`, `audit` and `contracts` write their section into the report you pass with `--out` (default `heisenbench-report.json`). So you can run them one after another and end up with one file for `diff` to read.
+
+## heisenbench health
+
+```bash
+heisenbench health <bench files...>
+```
+
+This one asks what V8 did with your code. It runs each case in its own process, not counted, with V8's logs turned on and flags that make V8 optimise at the same points every time. Then it reports which functions got optimised, which got refused or thrown away (deopted), and which property reads saw more than one shape of object.
+
+```text
+ok       rank: twenty rows  2/2 optimized, 0 cold, 0 refused or deoptimized, 1 poly/megamorphic site(s)
+```
+
+In a diff, only new problems show up, on their line:
+
+```md
+- `packages/router/src/match.ts:140` new property read `charCodeAt` is polymorphic
+- `packages/router/src/match.ts:140` new property read `length` is polymorphic
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--warmup <n>` | Calls before looking. Default 20. |
+| `--runs <n>` | Rounds to run. Anything that differs between rounds is marked unstable, never a finding. Default 3. |
+| `--check on\|off` | Run each case twice and check both agree. Default `on`. |
+| `--root`, `--filter`, `--out` | As in `run`. |
+
+## heisenbench growth
+
+```bash
+heisenbench growth <bench files...>
+```
+
+How does the work grow when the input grows? `growth` counts each case at 1x, 10x and 100x its input and fits a curve: constant, log, linear, n log n, quadratic, cubic or quartic. Counts are exact, so three sizes are enough.
+
+```text
+ok       rank: twenty rows  linear (exponent 0.999; 897 / 8817 / 88017 steps)
+```
+
+It grows the input for you by making strings, arrays, maps and objects in the setup bigger. If your input can't be grown that way (say the size is just a number, or the input has to stay valid), give the case a `scale` function:
+
+```ts
+bench('match_path: every request against a 300-route table', ({ table, paths }) => match_all(table, paths), {
+	setup: () => ({ table: compile_all(patterns(30)), paths: requests(30) }),
+	scale: (_ctx, k) => ({ table: compile_all(patterns(30 * k)), paths: requests(30) })
+});
+```
+
+When a case grows faster than linear, it tells you where the work went at the biggest size. This is ogygia's compiler, and it's how I found out acorn was most of the cost:
+
+```text
+ok       transformHost: a route page as its island count grows  quadratic (exponent 1.921; 1903230 / 59631955 / 4976398602 steps)
+           at 100x: 78% acorn@8.18.0, 14% own code, 6% svelte@5.56.8
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--sizes 1,10,100` | The sizes to count at. |
+| `--scaled on\|off` | `on` grows only the cases that have a `scale`. That's what ogygia's CI does. |
+| `--cap <n>` | Stop growing a case past this many steps. Default 1e10. |
+| `--superlinear-odds <n>` | How sure it has to be before calling something faster than linear. Default 0.9. |
+| `--growth-prior <file>` | Your own starting odds for each curve. |
+| `--cache <dir>`, `--cache-verify <n>` | As in `run`. |
+| `--deps`, `--root`, `--filter`, `--out` | As in `run`. |
+
+When the two likeliest curves are close, it counts one more size to tell them apart.
+
+## growth from recorded calls
+
+```bash
+heisenbench growth --recorded <dir>
+```
+
+What about functions nobody wrote a growth case for? They still get called by your tests, at all sorts of sizes. With the input recorder on during a test run (see [the gate](/cli/real-apps#the-measurement-source-gate)), this grows every function your tests called, over the sizes they really used. No `scale` needed anywhere. It only reports a function when the odds of quadratic or worse are at least 0.9.
+
+Its flags are `--modules`, `--alias`, `--cap` (default 5e8), `--budget-steps`, `--root`, `--out`, `--md`, `--superlinear-odds` and `--growth-prior`.
+
+## heisenbench contracts
+
+```bash
+heisenbench contracts <source files...> --reports a.json[,b.json]
+```
+
+A contract is a speed limit you write on the function, in its doc comment:
+
+```ts
+/** @heisenbench linear in rows */
+export function rank(rows: Row[]): number[] {
+```
+
+`growth` keeps the curve of every function with a contract, and `contracts` checks each one against it. The class you wrote (or a cheaper one) needs 90% odds, or the check fails and tells you what it measured, the exponent, the sizes and the lines doing the most work at the biggest size. A contract that nothing measured fails too. It exits with 1 if any contract fails.
+
+```text
+BROKEN   packages/core/src/compiler/flags.ts > collect_flag_sites `@heisenbench linear in code` is broken in growth case flag inventory: ... measured quadratic (exponent 1.921), odds quadratic >99%; ... at the largest size most steps on packages/core/src/compiler/flags.ts:47 (97%)
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--reports <files>` | The reports whose growth to check against. |
+| `--list <files.txt>` | Read the source files from a list. |
+| `--contract-odds <n>` | How sure it has to be. Default 0.9. |
+| `--root`, `--out`, `--md` | As usual. |
+
+## heisenbench search
+
+```bash
+heisenbench search <bench files...>
+```
+
+Which input makes a function do the most work for its size? `search` hunts for slow parser paths, loops that go quadratic, and regexes that backtrack, before one of your users finds them. It edits the case's input over and over, keeps whatever makes it do the most work per character (or element, or key), shrinks the winner down, then grows it 1x to 8x and tells you which lines the extra work is on.
+
+```text
+- `groups` (planted.bench.ts): 4.403x the setup input's steps per unit of input, grows quadratic (exponent 1.974) when nested deeper, on `{"src":"(m)"}` (shrunk from 60 to 4); most extra steps at m1.ts:23
+```
+
+It's the only layer that counts regex backtracking. To keep the strings it makes valid, tell it what they are with the case's [`grammar`](/reference/bench#options) option.
+
+| Flag | What it does |
+| --- | --- |
+| `--evals <n>` | How many inputs to try. Default 300. |
+| `--budget-steps <n>`, `--budget-ms <n>` | Stop after this much work or time. Defaults 2e8 and 30000. |
+| `--seed <n>` | Which edits to try. Default 1. |
+| `--size-factor <n>` | How far past its starting size an input may grow. Default 1, so it never grows. |
+| `--shrink <n>` | At most this many tries to shrink the winner. Default 200. |
+| `--flag <n>` | How many times worse than the setup's input counts as worth a look. Default 4. |
+| `--guided on\|off`, `--regex on\|off`, `--schedule bandit\|fixed` | How it picks edits. |
+| `--root`, `--filter`, `--out`, `--md` | As usual. |
+
+## heisenbench audit
+
+```bash
+heisenbench audit <bench files...>
+```
+
+Steps are only as good as the prices behind them. `audit` times each case at every growth size and checks that steps and time grow the same way. If they don't, it names the price that's probably wrong.
+
+It found a real one. Joining strings used to be charged per character of the whole result, so three of ogygia's cases looked quadratic while V8 ran them in linear time. I'd only found that by reading code. The audit finds that kind of thing by itself:
+
+```text
+price suspect: dyn.string_char: steps grow quadratic in stitch_html: splice fifty rendered holes into the page (exponent 2.00), time grows linear (1.01) (and 2 more case(s)); the price likely charges work the engine does not do
+```
+
+Its flags are `--sizes`, `--scaled`, `--repeats` (default 5), `--time-ms` (default 200), `--root`, `--filter`, `--out` and `--md`.
+
+## heisenbench time
+
+```bash
+heisenbench time <bench files...> --base <dir> --pr <dir>
+```
+
+Times both versions of your code in one process, taking turns, with tinybench. A case only counts as changed when every PR timing is on the same side of every base timing (no overlap) and by more than a floor. Otherwise you get `≈`.
+
+```md
+| Case | p50 | p99 | ops/s | CPU/op |
+| --- | --- | --- | --- | --- |
+| `rank: twenty rows` | ≈ 83 to 84 ns → 84 ns | ≈ 125 to 167 ns → 125 to 167 ns | ≈ 10,425,649/s to 11,139,814/s → 10,093,572/s to 10,297,023/s | ≈ 88 to 91 ns → 89 to 92 ns |
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--base <dir>`, `--pr <dir>` | The two checkouts. |
+| `--repeats <n>` | Turns each. Default 5. |
+| `--time-ms <n>` | Time per turn. Default 300. |
+| `--filter <text>` | Only these cases. |
+| `--out <file>`, `--md <file>` | Default `heisenbench-time.json`. Pass it to `diff --time`. |

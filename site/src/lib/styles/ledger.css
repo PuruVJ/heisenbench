@@ -1,0 +1,430 @@
+/*
+ * The ledger: every page is a sheet of lab ledger paper. Ink on cream by day, chalk on blue-black
+ * at night. Blocks sit on a grid split by 1px ink rules, edge to edge. The one colour is ledger red:
+ * the margin rule, the strike through every fifth tally mark, and whatever is "here".
+ *
+ * ogygia's theme.css and shell.css live in `@layer ogygia`, so every unlayered rule here wins. The
+ * `--og-*` tokens the shell paints with are mapped from ours once, below.
+ */
+
+:root {
+	color-scheme: light;
+
+	--paper: #f2eee3;
+	--paper-2: #e8e3d4;
+	--paper-3: #ddd6c3;
+	--ink: #16181d;
+	--ink-2: #43464e;
+	--ink-3: #5b5e66;
+	--rule: #16181d;
+	--hair: rgb(22 24 29 / 0.13);
+	--red: #b8321c;
+	--red-ink: #a42b17;
+	--red-soft: rgb(184 50 28 / 0.1);
+	--line-blue: rgb(38 78 168 / 0.16);
+	--strike: var(--red);
+	--grain-a: 0.5;
+
+	--display: 'Archivo Condensed', 'Display Fallback', 'Arial Narrow', sans-serif;
+	--sans: 'Instrument Sans', 'Body Fallback', system-ui, sans-serif;
+	--mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+
+	--pad: 28px;
+	--top-h: 56px;
+	--side-w: 264px;
+	--rail-w: 232px;
+
+	/* the shell's tokens, from ours */
+	--og-font: var(--sans);
+	--og-mono: var(--mono);
+	--og-accent: var(--red);
+	--og-accent-hover: var(--red-ink);
+	--og-accent-contrast: var(--paper);
+	--og-accent-text: var(--red-ink);
+	--og-accent-soft: var(--red-soft);
+	--og-accent-line: color-mix(in srgb, var(--red) 45%, transparent);
+	--og-bg: var(--paper);
+	--og-bg-subtle: var(--paper);
+	--og-bg-raised: var(--paper-2);
+	--og-bg-inset: var(--paper-3);
+	--og-thumb: var(--paper);
+	--og-thumb-ring: var(--hair);
+	--og-thumb-shadow: none;
+	--og-thumb-shadow-soft: none;
+	--og-text: var(--ink);
+	--og-text-dim: var(--ink-2);
+	--og-text-faint: var(--ink-3);
+	--og-line: var(--hair);
+	--og-line-soft: var(--hair);
+	--og-shadow-sm: none;
+	--og-shadow-md: 4px 4px 0 var(--hair);
+	--og-shadow-lg: 6px 6px 0 var(--hair);
+	--og-ring: 0 0 0 2px var(--red);
+	--og-radius-sm: 0;
+	--og-radius: 0;
+	--og-radius-lg: 0;
+	--og-side-w: var(--side-w);
+	--og-toc-w: var(--rail-w);
+	--og-content-w: 46rem;
+	--og-tab-size: 2;
+}
+
+/* night: the same ledger under a desk lamp */
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']) {
+		color-scheme: dark;
+		--paper: #101215;
+		--paper-2: #171a1f;
+		--paper-3: #1f232a;
+		--ink: #ece6d6;
+		--ink-2: #c3bcab;
+		--ink-3: #9a9485;
+		--rule: #3b3f47;
+		--hair: rgb(236 230 214 / 0.11);
+		--red: #ff6a4d;
+		--red-ink: #ff8a70;
+		--red-soft: rgb(255 106 77 / 0.12);
+		--line-blue: rgb(130 165 255 / 0.11);
+		--grain-a: 0.32;
+	}
+}
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--paper: #101215;
+	--paper-2: #171a1f;
+	--paper-3: #1f232a;
+	--ink: #ece6d6;
+	--ink-2: #c3bcab;
+	--ink-3: #9a9485;
+	--rule: #3b3f47;
+	--hair: rgb(236 230 214 / 0.11);
+	--red: #ff6a4d;
+	--red-ink: #ff8a70;
+	--red-soft: rgb(255 106 77 / 0.12);
+	--line-blue: rgb(130 165 255 / 0.11);
+	--grain-a: 0.32;
+}
+
+/* ── base ── */
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+html {
+	background: var(--paper);
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
+	-webkit-tap-highlight-color: transparent;
+	scroll-padding-top: calc(var(--top-h) + 1rem);
+}
+body {
+	margin: 0;
+	position: relative;
+	background: var(--paper);
+	color: var(--ink);
+	font: 400 16px/1.6 var(--sans);
+	-webkit-font-smoothing: antialiased;
+	text-rendering: optimizeLegibility;
+}
+/* the paper itself: a fine tooth and a soft mottle, the way ledger stock is never flat. It covers
+   the whole page, scrolls with it and takes no clicks. One small SVG tile, drawn once. */
+body::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: 60;
+	pointer-events: none;
+	opacity: var(--grain-a);
+	mix-blend-mode: multiply;
+	background:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' seed='44'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .09 0 0 0 0 .07 0 0 0 .2 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640'%3E%3Cfilter id='m'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.006' numOctaves='3' seed='7'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .3 0 0 0 0 .2 0 0 0 .16 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3C/svg%3E");
+	background-size:
+		220px 220px,
+		640px 640px;
+}
+:root[data-theme='dark'] body::after {
+	mix-blend-mode: screen;
+}
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']) body::after {
+		mix-blend-mode: screen;
+	}
+}
+@media print {
+	body::after {
+		display: none;
+	}
+}
+a {
+	color: inherit;
+}
+::selection {
+	background: var(--ink);
+	color: var(--paper);
+}
+:focus-visible {
+	outline: 2px solid var(--red);
+	outline-offset: 2px;
+}
+ogygia-region {
+	display: contents;
+}
+.vh {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
+
+/* ── the header: one ruled row ── */
+.hb-header {
+	position: sticky;
+	top: 0;
+	z-index: 40;
+	display: grid;
+	grid-template-columns: var(--side-w) 1fr auto;
+	gap: 1px;
+	height: var(--top-h);
+	background: var(--rule);
+	border-bottom: 1px solid var(--rule);
+}
+.hb-header > * {
+	background: var(--paper);
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+.hb-brand {
+	gap: 0.6rem;
+	padding: 0 1.25rem;
+	text-decoration: none;
+	color: var(--ink);
+}
+.hb-word {
+	font: 800 1.6rem/1 var(--display);
+	letter-spacing: -0.01em;
+	padding-top: 0.08em;
+}
+.hb-ver {
+	font: 0.6875rem/1 var(--mono);
+	color: var(--ink-3);
+	margin-left: auto;
+}
+.hb-nav {
+	gap: 0;
+	padding: 0 0.5rem;
+}
+.hb-nav a {
+	position: relative;
+	padding: 0 0.85rem;
+	height: 100%;
+	display: flex;
+	align-items: center;
+	font: 500 0.875rem/1 var(--mono);
+	color: var(--ink-2);
+	text-decoration: none;
+}
+.hb-nav a:hover {
+	color: var(--ink);
+}
+.hb-nav a[aria-current='page'] {
+	color: var(--ink);
+}
+/* the current section is struck through in red, the way a ledger line is ticked off */
+.hb-nav a[aria-current='page']::after {
+	content: '';
+	position: absolute;
+	left: 0.6rem;
+	right: 0.6rem;
+	bottom: 14px;
+	height: 2px;
+	background: var(--red);
+	transform: rotate(-4deg);
+	border-radius: 2px;
+}
+.hb-tools {
+	gap: 1px;
+	background: var(--rule);
+	padding: 0;
+}
+.hb-tools > * {
+	background: var(--paper);
+	height: 100%;
+	display: flex;
+	align-items: center;
+}
+.hb-search {
+	width: 15rem;
+	padding: 0 0.75rem;
+}
+.hb-theme,
+.hb-gh {
+	width: var(--top-h);
+	justify-content: center;
+	color: var(--ink-2);
+}
+.hb-gh:hover {
+	color: var(--ink);
+}
+
+/* the search trigger, as a ledger field */
+.hb-header .og-search-trigger {
+	width: 100%;
+	height: 34px;
+	border: 1px solid var(--hair);
+	border-radius: 0;
+	background: var(--paper-2);
+	box-shadow: none;
+	font: 0.8125rem/1 var(--mono);
+	color: var(--ink-3);
+}
+.hb-header .og-search-trigger:hover {
+	border-color: var(--ink-3);
+	color: var(--ink-2);
+}
+.og-search-kbd {
+	font-family: var(--mono);
+	border-radius: 0;
+}
+.og-theme-toggle {
+	border-radius: 0;
+	color: var(--ink-2);
+}
+
+/* ── the foot ── */
+.hb-foot {
+	border-top: 1px solid var(--rule);
+	color: var(--ink-3);
+	font: 0.75rem/1.5 var(--mono);
+}
+.hb-foot-tally {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.75rem 1.5rem;
+	padding: 1.5rem var(--pad);
+	border-bottom: 1px solid var(--hair);
+	color: var(--ink);
+}
+.hb-foot-tally-note {
+	color: var(--ink-3);
+	max-width: 34ch;
+}
+.hb-foot-tally-note code {
+	font-family: var(--mono);
+	color: var(--ink-2);
+}
+.hb-foot-row {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 0.5rem 1.5rem;
+	padding: 1rem var(--pad) 1.25rem;
+}
+.hb-foot a {
+	color: var(--ink-2);
+	text-decoration: underline;
+	text-decoration-color: var(--hair);
+	text-underline-offset: 3px;
+}
+.hb-foot a:hover {
+	color: var(--ink);
+	text-decoration-color: currentColor;
+}
+.hb-foot-links {
+	display: flex;
+	gap: 1.25rem;
+}
+
+/* the home and search pages bring their own phone bar (the docs shell has its own) */
+.hb-bar {
+	display: none;
+}
+
+/* ── the shared blocks: a sheet of ruled cells with a mono label on top ── */
+.sheet {
+	display: grid;
+	gap: 1px;
+	background: var(--rule);
+	border-bottom: 1px solid var(--rule);
+}
+.b {
+	position: relative;
+	background: var(--paper);
+	padding: var(--pad);
+	min-width: 0;
+}
+.lbl {
+	display: flex;
+	justify-content: space-between;
+	gap: 1rem;
+	margin: 0 0 1.25rem;
+	font: 0.6875rem/1.3 var(--mono);
+	letter-spacing: 0.02em;
+	color: var(--ink-3);
+	white-space: nowrap;
+}
+.lbl > :first-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.lbl .n {
+	color: var(--red-ink);
+	margin-right: 0.75em;
+}
+.display {
+	font-family: var(--display);
+	font-weight: 800;
+	line-height: 0.88;
+	letter-spacing: -0.015em;
+	text-wrap: balance;
+	margin: 0;
+}
+.num {
+	font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1100px) {
+	:root {
+		--side-w: 232px;
+	}
+	.hb-search {
+		width: 11rem;
+	}
+}
+
+/* a phone: the header keeps the brand, the shell's bottom bar is the menu */
+@media (max-width: 900px) {
+	:root {
+		--pad: 20px;
+		--top-h: 52px;
+	}
+	.hb-header {
+		grid-template-columns: 1fr;
+	}
+	.hb-nav,
+	.hb-tools {
+		display: none;
+	}
+	.hb-bar {
+		display: block;
+	}
+	.hb-page {
+		padding-bottom: var(--og-bar-h, 3.5rem);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	::before,
+	::after {
+		animation-duration: 0s !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0s !important;
+		scroll-behavior: auto !important;
+	}
+}
