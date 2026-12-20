@@ -17,3 +17,5 @@ One line per event: agent started, review verdict, merge, decision. Newest last.
 - 2026-12-20: PR #23 round 3 (Sonnet) pass at fbfa6f1. Waiting on checks to merge.
 - 2026-12-20: started Opus implementer for #1 (alloc freshness).
 - 2026-12-20: PR #23 merged (8ce48eb).
+- 2026-12-20: #1 implementer done: PR #25 (Map#get/find/reduce/reduceRight no longer charged; Kyle fixture 100 allocs -> 0). Filed #26 (unsized fresh results reported as 0 B). Opus round 1 reviewer started.
+- 2026-12-20: PR #21 merged (c28cb5d). AGENTS.md, decisions, log and ws.mjs now on main.

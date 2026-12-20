@@ -79,6 +79,9 @@ run. Every rule below protects that promise, or protects the owner's time.
   use, and comes out when its work is done: `node .agents/ws.mjs add <path> "<issue>: <what>"`, then
   `node .agents/ws.mjs remove <path>`. The script only touches entries named `heisenbench: …`; never
   add, move or remove anyone else's entries in that file.
+- **Start agents with T3 `delegate_task` and `isolation: "worktree"`.** Right after launch, find
+  the child's worktree path (`git worktree list`) and add it to the workspace file. Remove it when
+  the agent's PR merges or the agent stops.
 - **Tiers:**
   - **Easy** (docs, wording): no reviewer.
   - **Medium** (tests, scripts, CI, small fixes): implementer, then one cheaper-model review.
@@ -113,6 +116,10 @@ run. Every rule below protects that promise, or protects the owner's time.
 - No customer, employer or vendor names anywhere, except in a field report someone shared on
   purpose.
 - Format before committing. Do not commit badly formatted code and fix it later.
+- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. PR bodies end with
+  `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+- Name the issue as `Issue: #N`. Never use a closing phrase ("fixes #N"): the coordinator closes
+  issues after the merge.
 
 ## Reporting to the owner
 
