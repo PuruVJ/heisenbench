@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { fn_of, load_module, measure, rt } from './helpers.ts';
 import { price_units } from '../src/units.ts';
-import { recount } from '../src/recount.ts';
+import { recount, recount_units } from '../src/recount.ts';
 import { diff_reports } from '../src/diff/index.ts';
 import { render_markdown } from '../src/diff/markdown.ts';
 import { SIZE_TERMS, load_prices } from '../src/prices.ts';
@@ -200,4 +200,31 @@ test('diff: different price files recount both sides; an unchanged case shows no
 	for (const f of old.cases[0].functions) delete f.units;
 	const d2 = diff_reports(old, pr, { prices: v2 });
 	assert.equal(d2.prices_match, false);
+});
+
+test('a report counted before splice and fill were sized by what they move is not recounted by that size', async () => {
+	const m = await load_module(`export function edit(xs: number[]) {
+	xs.splice(0, 0, 1);
+	return xs.fill(0, 0, 2);
+}
+export function plain(xs: number[]) {
+	return xs.length + 1;
+}
+`);
+	// prices v5 kept a splice's length after the call and a fill's whole length as their size
+	const v5 = (r: CaseReport): Report => ({ ...report_of(r), prices: { version: 5, hash: 'v5' } });
+	const edit = await measure(() => m.edit([1, 2, 3, 4] as never), true);
+	assert.throws(() => recount(v5(edit)), /no units to recount from/);
+	const line = fn_of(edit, 'edit').lines.find((l) => l.line === 2)!;
+	assert.equal(recount_units(line.units, load_prices().prices, [...SIZE_TERMS], 5), null);
+	assert.equal(
+		recount_units(line.units, load_prices().prices, [...SIZE_TERMS], load_prices().prices.version),
+		line.steps,
+		'a report counted with these prices prices its own units'
+	);
+	const d = diff_reports(v5(edit), report_of(edit));
+	assert.equal(d.prices_match, false, 'not comparable, rather than mispriced');
+	// code that calls neither recounts as before
+	const plain = await measure(() => m.plain([1] as never), true);
+	assert.equal(recount(v5(plain)).cases[0].totals.steps, plain.totals.steps);
 });

@@ -363,3 +363,103 @@ test('a require() is one op of its own, priced as the CommonJS loader takes', as
 	assert.equal(f.units?.require ?? 0, 1);
 	assert.ok(f.self_steps >= prices.ops.require);
 });
+
+test('a splice at the front costs more as the tail it moves grows; a same-size replacement does not', async () => {
+	const m = await load_module(`export function front(xs: number[]) {
+	xs.splice(0, 0, 42);
+	return xs;
+}
+export function drop_first(xs: number[]) {
+	return xs.splice(0, 1);
+}
+export function swap(xs: number[]) {
+	return xs.splice(xs.length >> 1, 1, 42);
+}
+export function append(xs: number[]) {
+	xs.splice(xs.length, 0, 42);
+	return xs;
+}
+export function truncate(xs: number[]) {
+	return xs.splice(4);
+}
+`);
+	const charged = async (
+		name: 'front' | 'drop_first' | 'swap' | 'append' | 'truncate',
+		n: number
+	) => {
+		const r = await measure(() => m[name](Array.from({ length: n }, (_, i) => i) as never), true);
+		return fn_of(r, name)
+			.builtins.filter((b) => b.name === 'splice')
+			.reduce((s, b) => s + b.steps, 0);
+	};
+	const sizes = [16, 10_000, 100_000];
+	for (const name of ['front', 'drop_first', 'truncate'] as const) {
+		// one at a time: a measure resets the one runtime every test shares
+		const small = await charged(name, sizes[0]);
+		const mid = await charged(name, sizes[1]);
+		const big = await charged(name, sizes[2]);
+		// ten times the tail, about ten times the steps
+		const ratio = big / mid;
+		assert.ok(small < mid && ratio > 9 && ratio < 11, `${name}: ${small}, ${mid}, ${big}`);
+	}
+	for (const n of sizes) {
+		// the n elements after the start move up one; one is inserted
+		assert.equal(await charged('front', n), cost('Array.prototype.splice', n + 1));
+		// the n - 1 after it move down one; one is deleted
+		assert.equal(await charged('drop_first', n), cost('Array.prototype.splice', n));
+		// the n - 4 past the start are deleted; nothing is left to move
+		assert.equal(await charged('truncate', n), cost('Array.prototype.splice', n - 4));
+		// one deleted, one inserted in its place: nothing moves, whatever the length
+		assert.equal(await charged('swap', n), cost('Array.prototype.splice', 2));
+		// nothing after the end to move
+		assert.equal(await charged('append', n), cost('Array.prototype.splice', 1));
+	}
+});
+
+test('shift, unshift and copyWithin are priced by the elements they move; a fill by the ones it fills', async () => {
+	const m = await load_module(`export function take(xs: number[]) {
+	return xs.shift();
+}
+export function put(xs: number[]) {
+	return xs.unshift(1, 2);
+}
+export function slide(xs: number[]) {
+	return xs.copyWithin(0, 1);
+}
+export function head(xs: number[]) {
+	return xs.fill(0, 0, 4);
+}
+`);
+	type Name = 'take' | 'put' | 'slide' | 'head';
+	const builtin: Record<Name, string> = {
+		take: 'shift',
+		put: 'unshift',
+		slide: 'copyWithin',
+		head: 'fill'
+	};
+	const charged = async (name: Name, n: number) => {
+		const r = await measure(() => m[name](Array.from({ length: n }, (_, i) => i) as never), true);
+		return fn_of(r, name)
+			.builtins.filter((b) => b.name === builtin[name])
+			.reduce((s, b) => s + b.steps, 0);
+	};
+	const sizes = [16, 10_000, 100_000];
+	for (const name of ['take', 'put', 'slide'] as const) {
+		// one at a time: a measure resets the one runtime every test shares
+		const small = await charged(name, sizes[0]);
+		const mid = await charged(name, sizes[1]);
+		const big = await charged(name, sizes[2]);
+		const ratio = big / mid;
+		assert.ok(small < mid && ratio > 9 && ratio < 11, `${name}: ${small}, ${mid}, ${big}`);
+	}
+	for (const n of sizes) {
+		// the n - 1 after the first move down; one is taken
+		assert.equal(await charged('take', n), cost('Array.prototype.shift', n));
+		// the n there move up two; two are inserted
+		assert.equal(await charged('put', n), cost('Array.prototype.unshift', n + 2));
+		// n - 1 copied one place down
+		assert.equal(await charged('slide', n), cost('Array.prototype.copyWithin', n - 1));
+		// four filled, whatever the length
+		assert.equal(await charged('head', n), cost('Array.prototype.fill', 4));
+	}
+});

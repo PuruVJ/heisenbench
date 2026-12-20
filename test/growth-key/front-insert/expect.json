@@ -1,0 +1,4 @@
+{
+	"what": "planted: rank() inserts each score at the front of its list, moving every score already there",
+	"flags": [{ "case": "rank", "base": "linear", "pr": "quadratic" }]
+}
