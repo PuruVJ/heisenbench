@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -46,7 +48,7 @@ export async function own(): Promise<void> {
 const SETUP = `import { bench } from '${BENCH_API}';
 import { readFile } from 'node:fs';
 import { readFile as read_file } from 'node:fs/promises';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setTimeout as sleep, setImmediate as next_turn } from 'node:timers/promises';
 import { work, block, own } from './lib.ts';
 
 bench('own work only', own);
@@ -85,6 +87,11 @@ bench('setup leaves an unawaited timers/promises sleep', own, {
 	setup() {
 		void sleep(1).then(() => work(5000));
 		block(30);
+	}
+});
+bench('setup leaves an unawaited timers/promises setImmediate', own, {
+	setup() {
+		void next_turn().then(() => work(5000));
 	}
 });
 `;
@@ -224,6 +231,10 @@ bench('awaits a timers/promises sleep setup started', after, {
 bench('awaits a promise a real setTimeout of setup resolves', after, {
 	setup: () => ({ p: new Promise((r) => setTimeout(r, 5)) })
 });
+// far more turns of an idle event loop than the never-finished rule allows: not stuck
+bench('awaits a setup timer that ends long after the window opens', after, {
+	setup: () => ({ p: new Promise((r) => setTimeout(r, 200)) })
+});
 bench('awaits a promise an fs.readFile callback of setup resolves', after, {
 	setup: () => ({ p: new Promise((r) => readFile(new URL(import.meta.url), () => r(0))) })
 });
@@ -237,6 +248,13 @@ bench('awaits a timer while a setup timer nobody awaits comes due', after, {
 		return { p: new Promise((r) => setTimeout(r, 6)) };
 	}
 });
+bench('awaits a timer while a setup timer nobody awaits starts another', after, {
+	setup() {
+		setTimeout(() => setTimeout(() => work(5000), 0), 1);
+		block(2);
+		return { p: new Promise((r) => setTimeout(r, 6)) };
+	}
+});
 `;
 
 test('a case that awaits a promise its setup started counts only its own work, the same in every fresh process', async () => {
@@ -246,10 +264,47 @@ test('a case that awaits a promise its setup started counts only its own work, t
 	const own = first.get('awaits a settled promise')!;
 	assert.equal(own.error, null, String(own.error));
 	assert.ok(own.totals.steps > 0);
+	const counts = (c: CaseReport) => ({ totals: c.totals, functions: c.functions, edges: c.edges });
 	for (const [name, c] of first) {
 		counts_own_work(c, own.totals.steps);
-		assert.equal(second.get(name)!.totals.steps, c.totals.steps, `${name}: a second fresh process`);
+		// every counter, not only steps: what ran uncounted left no call, edge or allocation behind
+		assert.deepEqual(counts(c), counts(own), `${name}: the same counts as its own work`);
+		assert.deepEqual(counts(second.get(name)!), counts(c), `${name}: a second fresh process`);
 	}
+});
+
+test('outside work that a held callback starts while the case waits on it is outside work too', async () => {
+	const root = project({
+		'released.bench.ts': `import { bench } from '${BENCH_API}';
+import { gzip } from 'node:zlib';
+import { work } from './lib.ts';
+const after_long = async (ctx: { p: Promise<unknown> }) => {
+	await ctx.p;
+	// many turns of the real event loop inside the window: the gzip ends long before them
+	for (let i = 0; i < 20000; i++) await new Promise((r) => setTimeout(r, 1));
+	work(10);
+};
+bench('own work only', after_long, { setup: () => ({ p: Promise.resolve() }) });
+bench('a held setup timer starts a gzip', after_long, {
+	setup: () => ({
+		p: new Promise((r) =>
+			setTimeout(() => {
+				gzip(Buffer.from('heisenbench'), () => work(5000));
+				r(0);
+			}, 1)
+		)
+	})
+});
+`
+	});
+	const cases = by_name(await heisenbench(root, ['run', 'released.bench.ts']));
+	assert.equal(cases.get('own work only')!.error, null);
+	const c = cases.get('a held setup timer starts a gzip')!;
+	assert.match(
+		c.error ?? '',
+		/outside the measuring window.*ran inside it/,
+		`got ${c.error} with ${c.totals.steps} steps`
+	);
 });
 
 test('a real timer that setup leaves due inside the window runs after it closes and before teardown', async () => {
@@ -278,4 +333,204 @@ bench('setup leaves a timer that teardown checks', own, {
 		cases.get('setup leaves a timer that teardown checks'),
 		cases.get('own work only')!.totals.steps
 	);
+});
+
+test('a fetch that setup leaves never runs its callback inside the measuring window', async () => {
+	const server = createServer((_req, res) => res.end('heisenbench'));
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+	try {
+		const root = project({
+			'fetch.bench.ts': `import { bench } from '${BENCH_API}';
+import { work } from './lib.ts';
+// many turns of the real event loop inside the window: a local fetch ends long before them
+async function own_long() {
+	for (let i = 0; i < 20000; i++) await new Promise((r) => setTimeout(r, 1));
+	work(10);
+}
+bench('own work only', own_long);
+bench('setup leaves an unawaited fetch', own_long, {
+	setup() {
+		void fetch('${url}').then(() => work(5000));
+	}
+});
+`
+		});
+		const cases = by_name(await heisenbench(root, ['run', 'fetch.bench.ts']));
+		counts_own_work(
+			cases.get('setup leaves an unawaited fetch'),
+			cases.get('own work only')!.totals.steps
+		);
+	} finally {
+		server.close();
+	}
+});
+
+test('a real interval that the first bench file of a process leaves at its top level never runs inside a measuring window', async () => {
+	// the guards go in before the first bench file loads: a timeout left before them would only
+	// reach the recording run, whose count is not reported, but an interval reaches every run
+	const root = project({
+		'first.bench.ts': `import { bench } from '${BENCH_API}';
+import { work, block, own } from './lib.ts';
+setInterval(() => work(500), 1).unref();
+block(5);
+bench('own work, after a top level that left an interval', own);
+`,
+		'own.bench.ts': `import { bench } from '${BENCH_API}';
+import { own } from './lib.ts';
+bench('own work only', own);
+`
+	});
+	const own = by_name(await heisenbench(root, ['run', 'own.bench.ts'])).get('own work only')!;
+	const first = by_name(await heisenbench(root, ['run', 'first.bench.ts']));
+	counts_own_work(first.get('own work, after a top level that left an interval'), own.totals.steps);
+});
+
+test('outside work counted only by the recording run does not fail the case: its count only sets the cap', async () => {
+	const root = project({
+		'record.bench.ts': `import { bench } from '${BENCH_API}';
+import { createServer, connect } from 'node:net';
+import type { Server, Socket } from 'node:net';
+import { writeFileSync } from 'node:fs';
+import { work } from './lib.ts';
+
+interface Ctx { server: Server; client: Socket; got: { data: boolean }; file: string }
+
+bench(
+	'a socket setup opened answers the recording run only',
+	async (ctx: Ctx) => {
+		// writes are real only while recording: a measured run never sends, so nothing answers it
+		let recording = true;
+		try {
+			writeFileSync(ctx.file, 'x');
+		} catch {
+			recording = false;
+		}
+		if (recording) {
+			ctx.client.write('x');
+			while (!ctx.got.data) await new Promise((r) => setTimeout(r, 1));
+		}
+		work(10);
+	},
+	{
+		async setup(): Promise<Ctx> {
+			const got = { data: false };
+			const server = createServer();
+			const accepted = new Promise<void>((resolve) =>
+				server.once('connection', (s) => {
+					s.on('data', () => {
+						work(5000);
+						got.data = true;
+					});
+					resolve();
+				})
+			);
+			await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+			const port = (server.address() as { port: number }).port;
+			const client = connect(port, '127.0.0.1');
+			await new Promise<void>((resolve) => client.once('connect', resolve));
+			await accepted;
+			return { server, client, got, file: new URL('./written.txt', import.meta.url).pathname };
+		},
+		teardown(ctx: Ctx) {
+			ctx.client.destroy();
+			ctx.server.close();
+		}
+	}
+);
+`
+	});
+	const c = by_name(await heisenbench(root, ['run', 'record.bench.ts'])).get(
+		'a socket setup opened answers the recording run only'
+	)!;
+	assert.equal(c.error, null, String(c.error));
+	assert.equal(c.stable, true);
+});
+
+test('growth fails a case whose setup leaves outside work that is counted, never a silent count', async () => {
+	const root = project({
+		'grow.bench.ts': `import { bench } from '${BENCH_API}';
+import { gzip } from 'node:zlib';
+import { work, block } from './lib.ts';
+const grows = async ({ xs }: { xs: number[] }) => {
+	for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 1));
+	work(xs.length);
+};
+bench('own work only', grows, { setup: () => ({ xs: [1, 2, 3] }) });
+bench('setup leaves an unawaited gzip', grows, {
+	setup() {
+		gzip(Buffer.from('heisenbench'), () => work(5000));
+		block(30);
+		return { xs: [1, 2, 3] };
+	}
+});
+`
+	});
+	await run(
+		process.execPath,
+		['--no-warnings', CLI, 'growth', 'grow.bench.ts', '--root', root, '--sizes', '1,2,4'],
+		{ cwd: root, maxBuffer: 1 << 26 }
+	).catch(() => {});
+	const report = JSON.parse(readFileSync(join(root, 'heisenbench-report.json'), 'utf8')) as Report;
+	const by = new Map(report.growth!.cases.map((c) => [c.name, c]));
+	assert.equal(by.get('own work only')!.error, null);
+	assert.match(
+		by.get('setup leaves an unawaited gzip')!.error ?? '',
+		/outside the measuring window.*ran inside it/,
+		JSON.stringify(by.get('setup leaves an unawaited gzip'))
+	);
+});
+
+const RACE = `import { bench } from '${BENCH_API}';
+import { readFile as read_file } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { work, block } from './lib.ts';
+
+// the case runs 50 fake timers of its own while it awaits outside work, and its count depends on
+// how many have run when it goes on: that must never be a point the real clock picks
+const races = async (ctx: { p: Promise<unknown> }) => {
+	let ticks = 0;
+	const own = (async () => {
+		for (let i = 0; i < 50; i++) {
+			await new Promise((r) => setTimeout(r, 1));
+			ticks++;
+		}
+	})();
+	await ctx.p;
+	work(ticks * 10);
+	await own;
+};
+bench('awaits a sleep that is due when the window opens', races, {
+	setup() {
+		const p = sleep(1);
+		block(30);
+		return { p };
+	}
+});
+bench('awaits a sleep that comes due inside the window', races, { setup: () => ({ p: sleep(2) }) });
+bench('awaits a read that ended before the window opened', races, {
+	setup() {
+		const p = read_file(new URL(import.meta.url));
+		block(30);
+		return { p };
+	}
+});
+bench('awaits a promise a due setup timer resolves', races, {
+	setup() {
+		const p = new Promise((r) => setTimeout(r, 1));
+		block(30);
+		return { p };
+	}
+});
+`;
+
+test('a case awaiting outside work goes on at the same point among its own fake timers in every run and process', async () => {
+	const root = project({ 'race.bench.ts': RACE });
+	const runs = [
+		by_name(await heisenbench(root, ['run', 'race.bench.ts'])),
+		by_name(await heisenbench(root, ['run', 'race.bench.ts'])),
+		by_name(await heisenbench(root, ['run', 'race.bench.ts']))
+	];
+	const first = runs[0].get('awaits a sleep that is due when the window opens')!;
+	for (const r of runs) for (const [name, c] of r) counts_own_work(c, first.totals.steps);
 });
