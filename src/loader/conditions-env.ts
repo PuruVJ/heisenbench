@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { own_file } from '../own.ts';
 import { CONDITIONS_ENV, has_internal_env, with_internal_env } from './internal-env.ts';
 
@@ -26,9 +27,12 @@ export function parse_conditions(list: string | undefined): string[] {
 	];
 }
 
-/** The loader as a Node flag. */
+/**
+ * The loader as a Node flag. A file URL: NODE_OPTIONS splits on spaces, and a URL has none, so
+ * the flag works wherever Heisenbench is installed.
+ */
 export function conditions_flag(): string {
-	return `--import=${own_file('loader/conditions')}`;
+	return `--import=${pathToFileURL(own_file('loader/conditions')).href}`;
 }
 
 /** NODE_OPTIONS without the loader: what the user set. */

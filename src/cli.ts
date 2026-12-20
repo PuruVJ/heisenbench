@@ -1313,8 +1313,6 @@ async function isolate_run(
  */
 function alias(map: AliasMap): void {
 	if (Object.keys(map).length === 0) return;
-	if (/\s/.test(own_file('loader/conditions')))
-		throw new UsageError('alias: Heisenbench is installed at a path with a space');
 	set_internal_env(ALIAS_ENV, JSON.stringify(map));
 	register_alias(map);
 }
@@ -1342,8 +1340,6 @@ function conditions(list: string | undefined, svelte: SvelteOutput | undefined):
 		[list ?? '', svelte === 'client' ? 'browser' : ''].filter(Boolean).join(',')
 	);
 	if (names.length === 0) return;
-	if (/\s/.test(own_file('loader/conditions')))
-		throw new UsageError('--conditions: Heisenbench is installed at a path with a space');
 	set_internal_env(CONDITIONS_ENV, names.join(','));
 	register_conditions(names);
 }
