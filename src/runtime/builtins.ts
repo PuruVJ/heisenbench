@@ -203,14 +203,109 @@ const SUBSTRINGS = new Set([
 ]);
 
 /**
+ * What a built-in's result is, decided per built-in and never from the result's shape (an array
+ * from `Map#get` looks like an array from `slice`):
+ *
+ *   new       the call makes it: charged by result_bytes
+ *   existing  a value the program already has (the receiver, an argument, a value stored in a
+ *             map, an element, what a callback returned): counted where it was made, not here
+ *   none      a number, a boolean or undefined: nothing to charge
+ */
+export type BuiltinResult = 'new' | 'existing' | 'none';
+
+/**
+ * The result of every priced built-in (prices.json). A built-in not listed (a price file under
+ * audit can add one) is charged nothing for its result, as if it returned an existing value.
+ * A `new` result that only repeats its input (`'abc'.slice(0)`, a `replace` that matched nothing)
+ * is the input itself, and charged nothing either (result_bytes).
+ */
+export const BUILTIN_RESULTS: Record<string, BuiltinResult> = {
+	'Array.prototype.sort': 'existing', // the receiver
+	'Array.prototype.toSorted': 'new',
+	'Array.prototype.slice': 'new',
+	'Array.prototype.splice': 'new', // the removed elements, in a new array (empty or not)
+	'Array.prototype.map': 'new',
+	'Array.prototype.filter': 'new',
+	// the accumulator: the initial value, an element, or what the callback returned
+	'Array.prototype.reduce': 'existing',
+	'Array.prototype.reduceRight': 'existing',
+	'Array.prototype.forEach': 'none',
+	'Array.prototype.some': 'none',
+	'Array.prototype.every': 'none',
+	'Array.prototype.find': 'existing', // an element
+	'Array.prototype.findIndex': 'none',
+	'Array.prototype.flatMap': 'new',
+	'Array.prototype.flat': 'new',
+	'Array.prototype.indexOf': 'none',
+	'Array.prototype.lastIndexOf': 'none',
+	'Array.prototype.includes': 'none',
+	'Array.prototype.join': 'new',
+	'Array.prototype.concat': 'new',
+	'Array.prototype.reverse': 'existing', // the receiver
+	'Array.prototype.fill': 'existing', // the receiver
+	'Array.from': 'new',
+	'String.prototype.split': 'new',
+	'String.prototype.slice': 'new',
+	'String.prototype.substring': 'new',
+	'String.prototype.replace': 'new',
+	'String.prototype.replaceAll': 'new',
+	'String.prototype.indexOf': 'none',
+	'String.prototype.includes': 'none',
+	'String.prototype.startsWith': 'none',
+	'String.prototype.endsWith': 'none',
+	'String.prototype.trim': 'new',
+	'String.prototype.toLowerCase': 'new',
+	'String.prototype.toUpperCase': 'new',
+	'String.prototype.repeat': 'new',
+	'String.prototype.padStart': 'new',
+	'String.prototype.padEnd': 'new',
+	'String.prototype.match': 'new',
+	'String.prototype.matchAll': 'new', // an iterator: result_bytes has no size for it
+	'RegExp.prototype.exec': 'new',
+	'RegExp.prototype.test': 'none',
+	'JSON.stringify': 'new',
+	'JSON.parse': 'new',
+	structuredClone: 'new',
+	'Object.keys': 'new',
+	'Object.values': 'new', // a new array of the values the object already holds
+	'Object.entries': 'new',
+	'Object.assign': 'existing', // the target
+	'Object.fromEntries': 'new',
+	'Map.prototype.get': 'existing', // the stored value
+	'Map.prototype.set': 'existing', // the receiver
+	'Map.prototype.has': 'none',
+	'Map.prototype.delete': 'none',
+	'Set.prototype.add': 'existing', // the receiver
+	'Set.prototype.has': 'none',
+	'Set.prototype.delete': 'none',
+	// objects and Buffers: result_bytes has no size for them
+	URL: 'new',
+	'node:crypto.createHmac': 'new',
+	'node:crypto.Hmac.prototype.update': 'existing', // the receiver
+	'node:crypto.Hmac.prototype.digest': 'new',
+	'node:crypto.createHash': 'new',
+	'node:crypto.Hash.prototype.update': 'existing', // the receiver
+	'node:crypto.Hash.prototype.digest': 'new',
+	'node:crypto.hash': 'new',
+	'node:crypto.timingSafeEqual': 'none',
+	'node:crypto.randomBytes': 'new',
+	'node:crypto.randomUUID': 'new',
+	'Crypto.prototype.getRandomValues': 'existing', // its argument, filled
+	'Crypto.prototype.randomUUID': 'new'
+};
+
+/**
  * Estimated bytes of what a priced built-in allocated for its result (layout.ts): a new array or
  * string, plus what is new inside it (the strings `split` cuts, the pairs of `Object.entries`, a
- * match's captures, what `JSON.parse` and `structuredClone` build). Nothing for a result the call
- * already had (`sort` returns its array, `Object.assign` its target, `Map#set` the map) or a
- * primitive. Elements an array gets from elsewhere (`map`'s callback results) are counted where
- * they are made.
+ * match's captures, what `JSON.parse` and `structuredClone` build). Nothing unless the built-in
+ * makes its result (BUILTIN_RESULTS): `Map#get` hands back what was stored, `sort` its array,
+ * `Object.assign` its target. Elements an array gets from elsewhere (`map`'s callback results)
+ * are counted where they are made.
  */
 export function result_bytes(key: string, self: unknown, args: unknown[], result: unknown): number {
+	// @why a stored array, string or element was counted where it was made (test:
+	// builtin-results.test.ts › a Map get hands back the stored value: no new allocation, no bytes)
+	if (BUILTIN_RESULTS[key] !== 'new') return 0;
 	if (result === self || result === args[0] || result == null) return 0;
 	if (typeof result === 'string') {
 		return SUBSTRINGS.has(key) ? substring_bytes(result.length) : string_bytes(result.length);

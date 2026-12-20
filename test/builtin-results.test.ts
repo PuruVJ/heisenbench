@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fn_of, load_module, measure } from './helpers.ts';
 import { array_bytes } from '../src/layout.ts';
 import { builtin_cost, load_prices } from '../src/prices.ts';
+import { BUILTIN_RESULTS, result_bytes } from '../src/runtime/builtins.ts';
 import type { CaseReport, FunctionReport } from '../src/report.ts';
 
 /*
@@ -111,6 +112,9 @@ test('a reduce accumulator is counted once, where it is made, not again by reduc
 export function text(xs: string[]): string {
 	return xs.reduce((s, x) => s + x, '');
 }
+export function backwards(xs: string[]): string {
+	return xs.reduceRight((s, x) => s + x, '');
+}
 `);
 	const xs = Array.from({ length: 50 }, (_, i) => i);
 	const r = await measure(() => m.collect(xs as never), true);
@@ -136,6 +140,11 @@ export function text(xs: string[]): string {
 		[['closure', 1]]
 	);
 	assert.equal(t.allocations, 1, 'every allocation is a site of the code');
+
+	const r3 = await measure(() => m.backwards(words as never), true);
+	const b = fn_of(r3, 'backwards');
+	assert.deepEqual(charged(b), [['reduceRight', 0, 0]], 'reduceRight made nothing');
+	assert.equal(b.allocations, 1, 'the callback, made by the code');
 });
 
 test('a built-in that makes a new value is still charged for it, after a get', async () => {
@@ -148,4 +157,20 @@ test('a built-in that makes a new value is still charged for it, after a get', a
 	const f = fn_of(r, 'copy');
 	const by = Object.fromEntries(f.builtins.map((b) => [b.name, [b.allocations, b.bytes]]));
 	assert.deepEqual(by, { get: [0, 0], slice: [1, array_bytes(16)] });
+});
+
+test('every priced built-in says whether it makes its result, and only priced ones do', () => {
+	const priced = Object.keys(prices.builtins).sort();
+	assert.deepEqual(Object.keys(BUILTIN_RESULTS).sort(), priced);
+});
+
+test('a built-in that hands back a value is charged nothing for it, whatever its shape', () => {
+	const stored = ['a stored string', [1, 2, 3], { a: 1 }, 'x'.repeat(4096)];
+	for (const [key, kind] of Object.entries(BUILTIN_RESULTS)) {
+		if (kind === 'new') continue;
+		for (const v of stored) assert.equal(result_bytes(key, {}, [0], v), 0, `${key} -> ${typeof v}`);
+	}
+	// the same shapes from a built-in that makes them are charged
+	assert.equal(result_bytes('Array.prototype.slice', [], [], [1, 2, 3]), array_bytes(3));
+	assert.ok(result_bytes('Array.prototype.join', [], [], 'a stored string') > 0);
 });
