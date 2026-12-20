@@ -19,7 +19,7 @@ import { input_size } from '../growth/scale.ts';
 import { package_of } from '../identity.ts';
 import { own_file, own_url } from '../own.ts';
 import { CONDITIONS_ENV } from '../loader/conditions-env.ts';
-import { ProcessError, run_process } from '../proc.ts';
+import { ProcessError, run_process, type ProcessOptions } from '../proc.ts';
 import { build_for, type BuildSettings } from '../transform/env.ts';
 import { one_line } from '../report.ts';
 import type { Report } from '../report.ts';
@@ -530,6 +530,18 @@ function plain_env(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	return out;
 }
 
+/**
+ * How the reproduction script and its own `heisenbench run` start, in `dir`: standalone, with
+ * none of the command's conditions, alias or build settings, and the project's preloads and flags
+ * left out of `env`. The run is a command of its own: it finds its own config, from its own folder.
+ */
+export function standalone_options(
+	dir: string,
+	env: NodeJS.ProcessEnv
+): ProcessOptions & { build: null; inherit: false } {
+	return { build: null, inherit: false, cwd: dir, env: plain_env(env), timeout_ms: 10 * 60_000 };
+}
+
 async function run_script(
 	dir: string,
 	script: string,
@@ -540,14 +552,11 @@ async function run_script(
 	let stdout: string;
 	try {
 		stdout = (
-			await run_process(process.execPath, ['--no-warnings', 'repro.ts'], {
-				// standalone: none of the command's conditions, alias or build settings
-				build: null,
-				inherit: false,
-				cwd: dir,
-				env: { ...plain_env(env), REPRO_TIME_MS: String(time_ms) },
-				timeout_ms: 10 * 60_000
-			})
+			await run_process(
+				process.execPath,
+				['--no-warnings', 'repro.ts'],
+				standalone_options(dir, { ...env, REPRO_TIME_MS: String(time_ms) })
+			)
 		).stdout;
 	} catch (e) {
 		const tail =
@@ -573,8 +582,7 @@ async function count_script(dir: string, bench: string, env: NodeJS.ProcessEnv):
 		await run_process(
 			process.execPath,
 			['--no-warnings', own_file('cli'), 'run', 'count.bench.ts', '--root', dir, '--out', out],
-			// a command of its own: it finds its own config, from its own folder
-			{ build: null, inherit: false, cwd: dir, env: plain_env(env), timeout_ms: 10 * 60_000 }
+			standalone_options(dir, env)
 		);
 	} catch (e) {
 		const tail =
