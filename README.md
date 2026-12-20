@@ -384,7 +384,7 @@ export default defineConfig({
 	import: ['./bench/setup.ts'],
 	alias: { '@': './src' },
 	conditions: ['svelte'],
-	define: { __DEV__: false, 'process.env.NODE_ENV': 'production' },
+	define: { __DEV__: false, 'process.env.NODE_ENV': '"production"' },
 	importMetaEnv: { SSR: true, VITE_API_URL: '/api' },
 	cache: '.heisenbench-cache',
 	outDir: 'reports',
@@ -395,24 +395,26 @@ export default defineConfig({
 
 With that file, `npx heisenbench run` needs no arguments. Each key has its own part below.
 
+- One config per run: the nearest `heisenbench.config.ts` at or above the run's root (`--root`,
+  or the directory the command runs in without it). The search goes up no further than the top
+  of the git repository (or the filesystem root outside git). That one config gives every setting
+  of the run, for every file it loads and every process it starts; a config nearer to some file
+  does not change how that file is built.
 - Paths in the file are relative to the file.
-- A flag on the command line wins over the key it matches: files given win over `benches`,
-  `--import` over `import`, `--conditions` over `conditions`, `--cache` over `cache`, `--out` over
-  `outDir`. A flag replaces the key's value; the two never merge.
+- A flag on the command line replaces the key it matches; the two never merge: files given
+  replace `benches`, `--import` replaces `import`, `--conditions` replaces `conditions`, `--cache`
+  replaces `cache`, `--out` replaces `outDir`.
 - No config file is fine: every setting has its default.
 - The file is read as data, never run. Its default export (bare, through `defineConfig(...)`, or
-  with `satisfies` / `as`) must be an object literal of literals. Its `import` is never resolved,
+  with `satisfies` / `as`) must be an object literal of literals (`JSON.stringify(<literal>)` is
+  read as the literal's JSON text). Its `import` is never resolved,
   so `heisenbench` need not be installed where the file sits; `defineConfig` is only there for
   editor types (`HeisenbenchConfig`). `defineConfig` is also exported from `heisenbench` itself.
-- A config that is not plain data, has an unknown key or a bad value is an error that names the
-  key, for every command, as is a package.json that still sets the old
-  `heisenbench.importMetaEnv` field.
-- Two keys say how the code is built: `define` and `importMetaEnv`. Each source file reads them
-  from the nearest `heisenbench.config.ts` in its own directory or above, in every process, so
-  each package of a monorepo keeps its own. The nearest one wins whole; configs higher up do not
-  merge into it.
-- The other keys say how a command runs. A command reads them from the nearest
-  `heisenbench.config.ts` at or above the directory it runs in.
+- A config that is not plain data, has an unknown key or a bad value is a usage error (exit 2)
+  that names the file and the key, for every command, as is a package.json that still sets the
+  old `heisenbench.importMetaEnv` field. `--help` works even then.
+- The nearest config wins whole; configs higher up do not merge into it. In a monorepo, run each
+  package from its own directory (or with `--root`) to use its own config.
 
 #### `benches`
 
@@ -432,9 +434,10 @@ wins over it.
 Import specifiers the code under test resolves to other ones, the way the bundler does:
 `{ '@': './src' }` sends `@/util/sum` to `./src/util/sum`. A key matches the specifier itself and
 anything below it (`@` matches `@` and `@/x`, never `@scope/pkg`); a key ending in `/` matches
-what starts with it. The longest key wins. A value starting with `.` or `/` is a path, resolved
-like a relative import of the file that imports it (so `@/util/sum` finds `src/util/sum.ts` or
-`src/util/sum/index.ts`, as `./util/sum` would); any other value is a package name. It applies
+what starts with it. The longest key wins. A value that is `.` or `..`, starts with `./` or `../`,
+or is an absolute path is a path, resolved like a relative import of the file that imports it (so
+`@/util/sum` finds `src/util/sum.ts` or `src/util/sum/index.ts`, as `./util/sum` would). Any other
+value is a package name (`vue/dist/vue.esm.js`, and `.hidden` too). It applies
 to the commands that load bench files and every process they start. Heisenbench's own imports
 are never aliased. There is no flag for it.
 
@@ -445,22 +448,30 @@ Export conditions the code under test resolves packages with, as `--conditions` 
 
 #### `define`
 
-Global names and dotted names replaced by a literal in the code under test, before it is
-counted, the way the bundler's `define` does it: with `{ __DEV__: false }`, `if (__DEV__)` is
-`if (false)` and the code inside it costs nothing. Values are strings, numbers, booleans or null.
-`process.env['NODE_ENV']` and `process?.env?.NODE_ENV` match `'process.env.NODE_ENV'` too, and the
-longest key wins. Only a read of the global is replaced: a name the code declares itself (a
-parameter, a `let`, an import) is left alone where that declaration is in scope, and so are
-writes, property names (`x.__DEV__`) and labels. `{ __DEV__ }` becomes `{ __DEV__: false }`. A
-literal shorter than what it replaces is padded with spaces, so no line or column moves. It
-applies in every build Heisenbench runs, to your code and to dependencies, like `importMetaEnv`.
-A global the code reads that nothing defines is still a `ReferenceError`, so the case fails; it
-is never counted as cheap. `import.meta.env` is set with `importMetaEnv`, not here.
+Global names and dotted names replaced in the code under test, before it is counted, the way the
+bundler's `define` does it: with `{ __DEV__: false }`, `if (__DEV__)` is `if (false)` and the code
+inside it costs nothing.
+
+- As in Vite and esbuild, a string value is JavaScript code. The string `production` is
+  `'"production"'` or `JSON.stringify('production')`; `'production'` alone reads a global named
+  `production`. A string must be one expression; anything more is an error that names the key.
+  A name, a property read or a literal goes in as it is; any other expression goes in
+  parentheses, so it stays one value (`'1 + 2'` in `x * __N__` is `x * (1 + 2)`).
+- A number, boolean or null is its literal.
+- `process.env['NODE_ENV']` and `process?.env?.NODE_ENV` match `'process.env.NODE_ENV'` too, and
+  the longest key wins.
+- Only a read of the global is replaced: a name the code declares itself (a parameter, a `let`,
+  an import) is left alone where that declaration is in scope, and so are writes, property names
+  (`x.__DEV__`) and labels. `{ __DEV__ }` becomes `{ __DEV__: false }`.
+- A replacement shorter than what it replaces is padded with spaces, so no line or column moves.
+- It applies in every build Heisenbench runs, to your code and to dependencies, ES modules and
+  CommonJS alike, like `importMetaEnv`.
+- A global the code reads that nothing defines is still a `ReferenceError`, so the case fails; it
+  is never counted as cheap. `import.meta.env` is set with `importMetaEnv`, not here.
 
 #### `importMetaEnv`
 
-`import.meta.env` for the code under the file, merged over the default (a production client
-build), see [What a bench file can load](#what-a-bench-file-can-load) and
+`import.meta.env` for the run's code, merged over the default (a production client build), see [What a bench file can load](#what-a-bench-file-can-load) and
 [how-counting-works.md](docs/how-counting-works.md#importmetaenv).
 
 #### `cache`
@@ -493,7 +504,10 @@ whatever process group each one is in (Heisenbench's own layer children run in g
 own), and it fails with a message that names the key. Each process is stopped first, so it
 cannot start another, and then killed. With `isolate: 'file'`, each bench file of `run` has the
 limit, and a file stopped at it is in the report as a load error that names the limit; the other
-files still count. On Windows, the tree is killed with `taskkill /T`. A process whose parent
+files still count. The same tree is killed when the command is stopped with Ctrl-C, and when the
+supervising command is killed outright (`kill -9`): the limited command watches it from a thread
+of its own, so a run that blocks its main thread still goes. On Windows, the tree is killed with
+`taskkill /T`. A process whose parent
 exited before the limit tripped no longer hangs from the tree, and is reached only through its
 process group.
 

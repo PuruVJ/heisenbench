@@ -113,9 +113,9 @@ change.
 
 The env models a production client build:
 `{ BASE_URL: '/', DEV: false, MODE: 'production', PROD: true, SSR: false }`. A package changes it
-with one key in its `heisenbench.config.ts` (next to its package.json), merged over that default;
-the nearest config above a file is the one the file reads (`SSR: true` for server code, `VITE_*`
-keys the code reads):
+with one key in its `heisenbench.config.ts` (next to its package.json), merged over that default
+(`SSR: true` for server code, `VITE_*` keys the code reads). One config per run: the nearest at
+or above the run's root, the same for every file the run loads and every process it starts:
 
 ```ts
 import { defineConfig } from 'heisenbench/config';
@@ -126,10 +126,12 @@ Values are strings, numbers, booleans or `null`. A module reads the env once, wh
 is one per project, not one per case. The env is part of a cached case's key.
 
 The same config's `define` is applied in the same pass (`src/transform/define.ts`): a read of a
-global name (`__DEV__`) or a dotted name off one (`process.env.NODE_ENV`) becomes its literal,
-with the same padding and map. Only a read of the global is replaced: a name the module declares
-itself is left alone where that declaration is in scope, and so are writes and property names.
-With no `define`, every module is left as it was. A `define` is part of a cached case's key.
+global name (`__DEV__`) or a dotted name off one (`process.env.NODE_ENV`) becomes its value, with
+the same padding and map. As in a bundler, a string value is JavaScript code (`'"production"'` is
+the string), and any other value is its literal. Only a read of the global is replaced: a name the
+module declares itself is left alone where that declaration is in scope, and so are writes and
+property names. CommonJS modules get `define` too (they have no `import.meta`). With no `define`,
+every module is left as it was. A `define` is part of a cached case's key.
 
 ## Prices
 
