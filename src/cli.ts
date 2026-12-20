@@ -12,7 +12,7 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { exit_on_signals, exit_when_idle, supervise, watch_supervisor } from './proc.ts';
 import { find_config } from './config.ts';
@@ -931,13 +931,8 @@ async function main(argv: string[]): Promise<number> {
 		svelte
 	);
 	if (loads_code && config?.alias !== undefined) alias(config.alias);
-	await preload(
-		flags.has('import')
-			? flags.get('import')!.split(',').filter(Boolean)
-			: loads_code
-				? (config?.import ?? [])
-				: []
-	);
+	if (flags.has('import')) await preload(flags.get('import')!.split(',').filter(Boolean), null);
+	else if (loads_code && config !== null) await preload(config.import ?? [], config);
 	if (cmd === 'run') {
 		const deps = deps_of(flags.get('deps'), true);
 		const source_from = flags.get('source-from');
@@ -1145,14 +1140,22 @@ async function main(argv: string[]): Promise<number> {
  * NODE_OPTIONS as `--import=<absolute path>`, so every process this one starts (health, time,
  * bytes and leak children, blame recounts) loads it first too. The same as setting
  * `NODE_OPTIONS=--import=./a.ts` by hand.
+ *
+ * `config`: the files are the config's `import` (absolute), and an error names the config file
+ * and the key, like every other config error; null: they came with `--import`.
  */
-async function preload(files: readonly string[]): Promise<void> {
+async function preload(files: readonly string[], config: FoundConfig | null): Promise<void> {
+	const named = (f: string): string => {
+		if (config === null) return `--import ${f}`;
+		const rel = relative(config.dir, f).split(sep).join('/');
+		return `heisenbench: ${config.file}: import: ${rel.startsWith('..') || isAbsolute(rel) ? rel : `./${rel}`}`;
+	};
 	for (const f of files) {
 		const abs = resolve(f);
 		if (!existsSync(abs) || !statSync(abs).isFile())
-			throw new UsageError(`--import ${f}: no such file`);
+			throw new UsageError(`${named(f)}: no such file`);
 		if (/\s/.test(abs))
-			throw new UsageError(`--import ${f}: a path with a space cannot go in NODE_OPTIONS`);
+			throw new UsageError(`${named(f)}: a path with a space cannot go in NODE_OPTIONS`);
 		await import(pathToFileURL(abs).href);
 		const opts = process.env.NODE_OPTIONS ?? '';
 		process.env.NODE_OPTIONS = `${opts} --import=${abs}`.trim();
