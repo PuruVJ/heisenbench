@@ -50,3 +50,44 @@ export function claim_root(root: string, o: { thread?: 'hooks' } = {}): string {
 	}
 	return real;
 }
+
+/*
+ * One process measures one call at a time. The case list (bench.ts), the current bench file, the
+ * generation counter (fresh.ts), the runtime counters, the patched globals and the IO replay
+ * window (runtime/determinism.ts) belong to the whole process: two calls at once would mix their
+ * cases, and one call's window would catch the other's own reads and child processes. So every
+ * entry that measures in the calling process holds this guard for the whole call (the children
+ * it starts after measuring included), and a second call while one holds it is refused at once: runBenches (runner.ts), runGrowth (growth/index.ts),
+ * runSearch (search/index.ts), runRecordedGrowth (growth/recorded.ts), replayRecords
+ * (coverage/replay-run.ts), runAudit (audit/index.ts), the calibration entries
+ * (calibrate/index.ts, calibrate/points.ts), `heisenbench record` (coverage/record-benches.ts)
+ * and `heisenbench prove` (prove/run.ts). An entry that calls another holds the guard once and
+ * calls the other's `_held` form. A call that measures nothing here (runAudit given a growth
+ * report, calibratePrices given step_ns, calibrateWeights given points) does not take it.
+ * Bound: an entry that only starts children (measureLayers, engineHealth, ...) does not take it
+ * either, so it can start them while another call's window is open.
+ */
+
+const BUSY = Symbol.for('heisenbench.measuring');
+
+/** The refusal of a second call while one measures, the same from every entry. */
+export const ONE_AT_A_TIME = 'heisenbench: one process measures one call at a time';
+
+/**
+ * Run `fn` as the one call measuring in this process. `root` is claimed first ({@link claim_root}),
+ * so another root is refused as before. While `fn` runs, another call throws
+ * {@link ONE_AT_A_TIME}; the guard is released however `fn` ends.
+ */
+export async function measuring<T>(root: string, fn: () => Promise<T>): Promise<T> {
+	claim_root(root);
+	const g = globalThis as unknown as Record<symbol, boolean | undefined>;
+	if (g[BUSY]) throw new Error(ONE_AT_A_TIME);
+	g[BUSY] = true;
+	try {
+		return await fn();
+	} finally {
+		// @why a call that throws or rejects must not hold the process (test: one-at-a-time.test.ts
+		// › a call after a failed call runs)
+		g[BUSY] = undefined;
+	}
+}

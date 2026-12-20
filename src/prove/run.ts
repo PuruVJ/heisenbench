@@ -26,6 +26,7 @@ import type {
 	Side
 } from './types.ts';
 import { input_key, reductions, variants_of } from './variants.ts';
+import { measuring } from '../loader/one-root.ts';
 
 /*
  * The proving child's work (child.ts runs it). The original module and the candidate module are
@@ -269,7 +270,15 @@ function curve(ks: number[], sizes: number[], steps: number[], capped_at: number
 	};
 }
 
-export async function run_prove(job: ProveJob): Promise<ProveChildResult> {
+/**
+ * Prove one function on its recorded inputs, in this process. One call at a time: while another
+ * measures in this process, it is refused at once (loader/one-root.ts).
+ */
+export function run_prove(job: ProveJob): Promise<ProveChildResult> {
+	return measuring(job.root, () => prove_held(job));
+}
+
+async function prove_held(job: ProveJob): Promise<ProveChildResult> {
 	const core = register_heisenbench({ root: job.root, deps: job.deps });
 	const errors: string[] = [];
 	const result: ProveChildResult = {

@@ -212,3 +212,49 @@ test('one at a time: every entry that measures in the calling process shares one
 	}
 	assert.deepEqual(wrong, []);
 });
+
+test('one at a time: a call after a failed call runs, whether the failed call threw before its first await or rejected after it', async () => {
+	const out = await in_process(
+		'after-failed',
+		`${ENTRIES.runBenches.imports}\n${ENTRIES.prove.imports}`,
+		`const steps = (r) => r.cases.map((c) => [c.name, c.error]);
+	// throws before its first await: no such commit to count
+	const threw = await s(run_benches({ files: [root + '/a.bench.ts'], root, sha: null, source_from: 'no-such-ref' }));
+	const after_threw = await run_benches({ files: [root + '/a.bench.ts'], root, sha: null }).then(steps, (e) => String(e.message));
+	// rejects after an await: the module loads, and has no function of that name
+	const rejected = await s(${ENTRIES.prove.call.replace("path: 'sum'", "path: 'nope'")});
+	const after_rejected = await s(${ENTRIES.prove.call});
+	return { threw, after_threw, rejected, after_rejected };`
+	);
+	const o = out as Record<string, unknown>;
+	assert.equal((o.threw as unknown[])[0], 'refused', JSON.stringify(out));
+	assert.notEqual((o.threw as unknown[])[1], ONE_AT_A_TIME, JSON.stringify(out));
+	assert.deepEqual(o.after_threw, [['a: sum 10', null]], JSON.stringify(out));
+	assert.deepEqual(
+		o.rejected,
+		['refused', 'heisenbench: src/lib.ts has no top-level function nope'],
+		JSON.stringify(out)
+	);
+	assert.equal(o.after_rejected, 'ok', JSON.stringify(out));
+});
+
+test('one at a time: runAudit and calibrateWeights hold the process while their timing children run, after their counting is done, so a call started then is refused', async () => {
+	const out = await in_process(
+		'timing-phase',
+		`${ENTRIES.runBenches.imports}\n${ENTRIES.runAudit.imports}\n${ENTRIES.calibrateWeights.imports}`,
+		`const seen = { audit: [], weights: [] };
+	const during = (k) => (line) => {
+		// each line below is logged after the counting is done, before or after a timing child
+		if (seen[k].length === 0 && /^audit {3}timing round|steps, \\d+ ns$/.test(line))
+			seen[k].push(s(${ENTRIES.runBenches.call}));
+	};
+	await run_audit({ files: [root + '/a.bench.ts'], root, sizes: [1, 2], repeats: 1, log: during('audit') });
+	await calibrate_weights({ root, files: [root + '/a.bench.ts'], time_ms: 5, repeats: 1, log: during('weights') });
+	return { audit: await Promise.all(seen.audit), weights: await Promise.all(seen.weights) };`
+	);
+	assert.deepEqual(
+		out,
+		{ audit: [['refused', ONE_AT_A_TIME]], weights: [['refused', ONE_AT_A_TIME]] },
+		JSON.stringify(out)
+	);
+});

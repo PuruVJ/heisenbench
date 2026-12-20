@@ -9,6 +9,7 @@ import { recorder } from './recorder.ts';
 import { register_record_hooks } from './replay-run.ts';
 import { build_for } from '../transform/env.ts';
 import { canonical_path } from '../canonical.ts';
+import { measuring } from '../loader/one-root.ts';
 
 /*
  * Bench cases as a source of recorded calls (`heisenbench record`). A test run is not the only
@@ -43,8 +44,15 @@ export interface Recorded {
 	unloaded: LoadError[];
 }
 
-/** Run every case of `files` once with the recorder on. */
-export async function record_benches(o: RecordBenchesOptions): Promise<Recorded> {
+/**
+ * Run every case of `files` once with the recorder on. One call at a time: while another measures
+ * in this process, it is refused at once (loader/one-root.ts).
+ */
+export function record_benches(o: RecordBenchesOptions): Promise<Recorded> {
+	return measuring(o.root, () => record_held(o));
+}
+
+async function record_held(o: RecordBenchesOptions): Promise<Recorded> {
 	const root = canonical_path(o.root);
 	const log = o.log ?? (() => {});
 	register_record_hooks(

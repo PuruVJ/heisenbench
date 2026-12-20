@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { relative, sep } from 'node:path';
-import { run_benches } from '../runner.ts';
+import { run_benches_held } from '../runner.ts';
 import { OP_KINDS, load_prices } from '../prices.ts';
 import type { Prices } from '../prices.ts';
 import { add_units, price_units } from '../units.ts';
@@ -172,12 +172,15 @@ export interface MeasureCorpusOptions {
 	log?: (line: string) => void;
 }
 
-/** Count every corpus case here and time it in a plain child. */
+/**
+ * Count every corpus case here and time it in a plain child. The caller holds the measuring guard
+ * (loader/one-root.ts): calibrate_weights and calibrate_prices (calibrate/index.ts).
+ */
 export async function measure_corpus(o: MeasureCorpusOptions): Promise<CorpusPoint[]> {
 	const root = canonical_path(o.root);
 	// the root's build settings, read once: every timing child gets them (transform/env.ts)
 	const build = build_for(root);
-	const report = await run_benches({ files: o.files, root, filter: o.filter, sha: null });
+	const report = await run_benches_held({ files: o.files, root, filter: o.filter, sha: null });
 	const files = o.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 	const times = new Map<string, number[]>();
 	for (let r = 0; r < (o.repeats ?? 3); r++) {

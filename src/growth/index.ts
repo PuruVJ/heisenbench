@@ -30,6 +30,7 @@ import type { Units } from '../units.ts';
 import { ContractBook } from '../contracts/declare.ts';
 import { svelte_output } from '../loader/svelte.ts';
 import { canonical_path } from '../canonical.ts';
+import { measuring } from '../loader/one-root.ts';
 
 /*
  * Growth (spec 9): a case's input scaled to several sizes (1x / 10x / 100x by default), steps
@@ -636,7 +637,16 @@ export function verdict_note(
 	return '';
 }
 
-export async function run_growth(opts: GrowthOptions): Promise<GrowthReport> {
+/**
+ * Grow every case of `opts.files` in this process. One call at a time: while another measures in
+ * this process, it is refused at once (loader/one-root.ts).
+ */
+export function run_growth(opts: GrowthOptions): Promise<GrowthReport> {
+	return measuring(opts.root ?? process.cwd(), () => run_growth_held(opts));
+}
+
+/** {@link run_growth}, for an entry that already holds the measuring guard. */
+export async function run_growth_held(opts: GrowthOptions): Promise<GrowthReport> {
 	const sizes = opts.sizes ?? DEFAULT_SIZES;
 	const log = opts.log ?? (() => {});
 	const root = register_loader(opts);

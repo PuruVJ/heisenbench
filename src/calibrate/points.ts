@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg, platform, release } from 'node:os';
 import { relative, resolve, sep } from 'node:path';
-import { run_benches } from '../runner.ts';
+import { run_benches_held } from '../runner.ts';
 import { load_prices } from '../prices.ts';
 import { run_child } from '../measure/spawn.ts';
 import { build_for } from '../transform/env.ts';
@@ -10,6 +10,7 @@ import type { TimeStats } from '../measure/time.ts';
 import { case_units, family_key } from './weights.ts';
 import type { CorpusPoint } from './weights.ts';
 import { canonical_path } from '../canonical.ts';
+import { measuring } from '../loader/one-root.ts';
 
 /*
  * Calibration points kept on disk, so measuring (slow, needs a quiet machine) and fitting (exact,
@@ -81,15 +82,23 @@ export interface MeasurePointsOptions {
 	log?: (line: string) => void;
 }
 
-/** Count every case of `files` (in this process) and time it `repeats` times in plain children. */
-export async function measure_points(o: MeasurePointsOptions): Promise<PointSet> {
+/**
+ * Count every case of `files` (in this process) and time it `repeats` times in plain children.
+ * One call at a time: while another measures in this process, it is refused at once
+ * (loader/one-root.ts).
+ */
+export function measure_points(o: MeasurePointsOptions): Promise<PointSet> {
+	return measuring(o.root, () => points_held(o));
+}
+
+async function points_held(o: MeasurePointsOptions): Promise<PointSet> {
 	const load0 = loadavg()[0];
 	const root = canonical_path(o.root);
 	const repeats = o.repeats ?? 3;
 	const time_ms = o.time_ms ?? 150;
 	// the root's build settings, read once: every timing child gets them (transform/env.ts)
 	const build = build_for(root);
-	const report = await run_benches({ files: o.files, root, filter: o.filter, sha: null });
+	const report = await run_benches_held({ files: o.files, root, filter: o.filter, sha: null });
 	const files = o.files.map((f) =>
 		relative(root, canonical_path(resolve(root, f)))
 			.split(sep)

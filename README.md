@@ -408,7 +408,12 @@ With that file, `npx heisenbench run` needs no arguments. Each key has its own p
   the calling process, so one process measures one root: whichever of them comes first holds the
   process, and a second root is refused. `runRecordedGrowth` and `runAudit` (unless given a
   growth report) load through `runGrowth`'s loader, and `calibrateWeights` (unless given points) through `runBenches`,
-  so they hold the process too. Two cases the guard cannot see: a `heisenbench/hooks` thread
+  so they hold the process too. One process also measures one call at a time: while one of
+  `runBenches`, `runGrowth`, `runSearch`, `replayRecords`, `runRecordedGrowth`, `runAudit`,
+  `calibrateWeights` or `calibratePrices` measures (with its timing children), a second of them,
+  on any root, is refused at once; once the first ends, the next call runs as it would alone.
+  `runAudit` given a growth report and `calibratePrices` given `step_ns` only start children, so
+  they do not hold the process. Two cases the guard cannot see: a `heisenbench/hooks` thread
   started before another entry claimed a root (an earlier `module.register` of any loader) does
   not know that claim; and CommonJS code counted through the hooks never claims its root on the
   main thread (only counted ES modules do). `define_env` from
