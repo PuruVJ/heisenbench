@@ -1,4 +1,5 @@
-import { relative, resolve, sep } from 'node:path';
+import { relative, sep } from 'node:path';
+import { canonical_path } from '../canonical.ts';
 import { one_line } from '../report.ts';
 import type { CaseReport, Report } from '../report.ts';
 import { with_measured } from '../calibrate/estimate.ts';
@@ -7,7 +8,7 @@ import type { CaseResult } from './child.ts';
 import type { TimeOptions, TimeStats } from './time.ts';
 import type { BytesOptions, BytesResult } from './alloc.ts';
 import type { LeakOptions, LeakResult } from './leak.ts';
-import { compare_bytes } from './elision.ts';
+import { compare_bytes, unknown_bytes } from './elision.ts';
 
 /*
  * The plain-build layers over a counted report: each layer runs its own child (spawn.ts) over the
@@ -29,7 +30,7 @@ export interface MeasureOptions {
 }
 
 function rel_files(root: string, files: string[]): string[] {
-	return files.map((f) => relative(root, resolve(f)).split(sep).join('/'));
+	return files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 }
 
 /**
@@ -42,7 +43,7 @@ async function layer<T>(
 	options: object | undefined,
 	report: Report
 ): Promise<Map<string, CaseResult<T>>> {
-	const root = resolve(o.root);
+	const root = canonical_path(o.root);
 	try {
 		const res = await run_child<Array<CaseResult<T>>>({
 			kind,
@@ -62,6 +63,11 @@ async function layer<T>(
 
 function fail(c: CaseReport, layer: Layer, error: string): void {
 	c.measure = { ...c.measure, errors: { ...c.measure?.errors, [layer]: error } };
+}
+
+/** The layer ran but cannot give this case a result: why, in `measure.notes` (not a failure). */
+function note(c: CaseReport, layer: Layer, why: string): void {
+	c.measure = { ...c.measure, notes: { ...c.measure?.notes, [layer]: why } };
 }
 
 /** Run the plain-build layers and add what they found to the report's cases (in place). */
@@ -94,6 +100,12 @@ export async function measure_layers(report: Report, o: MeasureOptions): Promise
 				fail(c, 'bytes', b.error ?? 'failed');
 				continue;
 			}
+			const unknown = unknown_bytes(c, b.result);
+			if (unknown) {
+				note(c, 'bytes', unknown);
+				o.log?.(`bytes   ${c.name}  unknown (${unknown})`);
+				continue;
+			}
 			const m = compare_bytes(c, b.result);
 			c.measure = { ...c.measure, bytes: m };
 			const elided = m.functions.filter((f) => f.elided).length;
@@ -107,6 +119,11 @@ export async function measure_layers(report: Report, o: MeasureOptions): Promise
 		for (const c of report.cases) {
 			const l = r.get(key(c));
 			if (!l) continue;
+			if (l.note) {
+				note(c, 'leaks', l.note);
+				o.log?.(`leaks   ${c.name}  unknown (${l.note})`);
+				continue;
+			}
 			if (!l.result) {
 				fail(c, 'leaks', l.error ?? 'failed');
 				continue;

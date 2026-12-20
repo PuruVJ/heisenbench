@@ -16,6 +16,7 @@ import type { RangeValue } from '../ranges/text.ts';
  *   but it is not a memory regression and the comment lists it apart.
  * - Leaks: a case that leaks on the PR and not on the base.
  * - Time-led cases: the steps -> ns estimate does not hold for them; read the time layer.
+ * - Unknown results: a PR case a layer could not measure (its `measure.notes`), shown as unknown.
  * - Estimated ns per changed function, from the weights (next to the step delta), and the range
  *   model's estimate with its 10-90% range (ranges/).
  */
@@ -36,6 +37,11 @@ export interface MeasureDiff {
 	/** The range model's estimate of the same changes, with its 10-90% range (ranges/). */
 	ranges?: Record<string, RangeValue>;
 	ranges_version?: number;
+	/**
+	 * PR cases whose result a layer could not give (the case's `measure.notes`), by case and layer:
+	 * unknown, never a measured 0, an elided allocation or "no leak". Absent when there are none.
+	 */
+	notes?: Array<{ case: string; layer: string; note: string }>;
 }
 
 /** Real bytes grew by less than this share of the estimated growth: the engine elided it. */
@@ -74,15 +80,21 @@ export function measure_diff(
 		const id = `${ch.module} > ${ch.function}`;
 		const pr_real = real_bytes(pr_cases.get(ch.case), id);
 		if (pr_real === null) continue;
+		const base_case = base_cases.get(ch.case);
+		// the base's real bytes are unknown: there is nothing to tell an elided allocation from
+		if (base_case?.measure?.notes?.bytes !== undefined) continue;
 		const base_id = ch.base ? ch.base.id : id;
-		const base_real = real_bytes(base_cases.get(ch.case), base_id) ?? 0;
+		const base_real = real_bytes(base_case, base_id) ?? 0;
 		const real_delta = pr_real - base_real;
 		if (real_delta >= ch.delta.bytes * ELIDED_SHARE + REAL_NOISE) continue;
 		for (const f of ch.findings) if (f.delta.allocations > 0 || f.delta.bytes > 0) f.elided = true;
 	}
 	const leaks: LeakFinding[] = [];
 	const time_led: string[] = [];
+	const notes: NonNullable<MeasureDiff['notes']> = [];
 	for (const c of pr.cases) {
+		for (const [layer, note] of Object.entries(c.measure?.notes ?? {}))
+			notes.push({ case: c.name, layer, note });
 		const l = c.measure?.leak;
 		if (l?.leaked) {
 			const b = base_cases.get(c.name)?.measure?.leak;
@@ -103,6 +115,7 @@ export function measure_diff(
 	// the range model's estimate of the same changes, next to the weights' (ranges/)
 	const m = ranges === undefined ? load_ranges() : ranges;
 	const out: MeasureDiff = { leaks, time_led, ns, weights_version: w?.version ?? null };
+	if (notes.length > 0) out.notes = notes;
 	if (usable(m, hash)) {
 		const r: Record<string, RangeValue> = {};
 		for (const ch of d.changes) {

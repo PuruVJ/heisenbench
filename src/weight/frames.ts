@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -20,6 +20,7 @@ import {
 import { load_prices } from '../prices.ts';
 import type { FunctionMeta } from '../meta.ts';
 import { canonical_function } from './weights.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * A profiler's frame -> the function Heisenbench counts (its canonical id, weights.ts).
@@ -71,9 +72,10 @@ export class FrameMapper {
 	#maps = new Map<string, { map: TraceMap; dir: string } | null>();
 	#tables = new Map<string, Table | string>();
 	#prices = load_prices();
+	#real = new Map<string, string>();
 
 	constructor(o: FrameMapperOptions) {
-		this.#root = resolve(o.root);
+		this.#root = canonical_path(o.root);
 		this.#path_map = o.path_map ?? [];
 	}
 
@@ -100,7 +102,18 @@ export class FrameMapper {
 				break;
 			}
 		}
-		return path;
+		// named as the counting build names its modules: by the real path (canonical.ts)
+		let real = this.#real.get(path);
+		if (real === undefined) {
+			try {
+				real = realpathSync(path);
+			} catch {
+				// a production path that is not on this machine stays as it was given
+				real = path;
+			}
+			this.#real.set(path, real);
+		}
+		return real;
 	}
 
 	/** The source map of a built file, or null when it has none. */

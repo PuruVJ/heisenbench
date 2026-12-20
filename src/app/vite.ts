@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { sep } from 'node:path';
 import { heisenbench_plugin } from '../plugin.ts';
 import { OWN_DIR, own_file } from '../own.ts';
 import { module_id } from '../transform/index.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * The plugins of a counted app build (spec 8): the counting transform on the app's dependencies
@@ -89,7 +90,7 @@ function is_client(ctx: EnvironmentContext, options: ResolveOptions | undefined)
 
 /** The plugins to add to an app's Vite config for a counted build. */
 export function counted_plugins(o: CountedPluginOptions) {
-	const root = resolve(o.root ?? process.cwd());
+	const root = canonical_path(o.root ?? process.cwd());
 	const overlay = new Map(Object.entries(o.overlay ?? {}));
 	const helper = {
 		name: 'heisenbench:app',
@@ -111,7 +112,7 @@ export function counted_plugins(o: CountedPluginOptions) {
 			if (overlay.size === 0 || id.startsWith('\0')) return null;
 			const q = id.indexOf('?');
 			const file = q === -1 ? id : id.slice(0, q);
-			const replacement = overlay.get(module_id(file, root));
+			const replacement = overlay.get(module_id(canonical_path(file), root));
 			return replacement === undefined ? null : readFileSync(replacement, 'utf8');
 		}
 	};

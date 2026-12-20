@@ -12,6 +12,7 @@ import { fetch_tarball, npm_dist } from './tarball.ts';
 import type { Tarball } from './tarball.ts';
 import { install, locked_packages, make_root, new_root, safe_path, write_files } from './tree.ts';
 import type { Lockfile } from './tree.ts';
+import { canonical_path } from '../canonical.ts';
 
 export type { ReceiptCase, ReceiptFunction, ReceiptGrowth } from './count.ts';
 
@@ -161,8 +162,9 @@ export interface ReceiptOptions {
 /** Count the package's tarball with the bench files and write it all down. */
 export async function make_receipt(o: ReceiptOptions): Promise<Receipt> {
 	const log = o.log ?? (() => {});
-	const base = resolve(o.root ?? process.cwd());
-	const tree_path = (f: string) => safe_path(relative(base, resolve(f)).split(sep).join('/'));
+	const base = canonical_path(o.root ?? process.cwd());
+	const tree_path = (f: string) =>
+		safe_path(relative(base, canonical_path(f)).split(sep).join('/'));
 	const seen = new Set<string>();
 	const files = [...o.bench, ...(o.include ?? []), ...(o.preload ?? [])].flatMap((f) => {
 		const path = tree_path(f);

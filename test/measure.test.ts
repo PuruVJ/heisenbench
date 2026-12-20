@@ -447,7 +447,10 @@ test('CLI: heisenbench run --measure all, heisenbench time, heisenbench diff --t
 	);
 	const report = JSON.parse(readFileSync(join(base, 'r.json'), 'utf8')) as Report;
 	const alloc = report.cases.find((c) => c.name === 'alloc')!;
-	assert.ok(alloc.measure?.time && alloc.measure.time.p50_ns > 0);
+	// @why a short call can read p50 0 on a coarse clock (macOS): samples cannot be zeroed
+	assert.ok(
+		alloc.measure?.time && alloc.measure.time.samples > 0 && alloc.measure.time.p50_ns >= 0
+	);
 	assert.ok(
 		alloc.measure?.bytes && alloc.measure.bytes.functions.some((f) => f.id === 'lib.ts > makes')
 	);
