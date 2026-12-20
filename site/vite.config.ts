@@ -52,7 +52,9 @@ export default defineConfig({
 	plugins: [
 		// before the content layer, so it reads each page already cut into words and code
 		pairs(),
-		ogygia(),
+		// page changes swap at once: the animated swap flashes the "skip to content" button on the left
+		// while it runs (same on neosanitize, which turned it off for the same reason)
+		ogygia({ router: { viewTransitions: false } }),
 		markdown,
 		sveltekit({
 			adapter: adapter(),
