@@ -203,3 +203,79 @@ bench('setup leaves an unawaited gzip', own, {
 		`got ${c.error} with ${c.totals.steps} steps`
 	);
 });
+
+const AWAITS = `import { bench } from '${BENCH_API}';
+import { readFile } from 'node:fs';
+import { readFile as read_file } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { work, block } from './lib.ts';
+
+const after = async (ctx: { p: Promise<unknown> }) => {
+	await ctx.p;
+	work(500);
+};
+bench('awaits a settled promise', after, { setup: () => ({ p: Promise.resolve() }) });
+bench('awaits an fs.promises.readFile setup started', after, {
+	setup: () => ({ p: read_file(new URL(import.meta.url)) })
+});
+bench('awaits a timers/promises sleep setup started', after, {
+	setup: () => ({ p: sleep(5) })
+});
+bench('awaits a promise a real setTimeout of setup resolves', after, {
+	setup: () => ({ p: new Promise((r) => setTimeout(r, 5)) })
+});
+bench('awaits a promise an fs.readFile callback of setup resolves', after, {
+	setup: () => ({ p: new Promise((r) => readFile(new URL(import.meta.url), () => r(0))) })
+});
+bench('awaits work setup chained on a read, which is not counted', after, {
+	setup: () => ({ p: read_file(new URL(import.meta.url)).then(() => work(5000)) })
+});
+bench('awaits a timer while a setup timer nobody awaits comes due', after, {
+	setup() {
+		setTimeout(() => work(5000), 1);
+		block(2);
+		return { p: new Promise((r) => setTimeout(r, 6)) };
+	}
+});
+`;
+
+test('a case that awaits a promise its setup started counts only its own work, the same in every fresh process', async () => {
+	const root = project({ 'awaits.bench.ts': AWAITS });
+	const first = by_name(await heisenbench(root, ['run', 'awaits.bench.ts']));
+	const second = by_name(await heisenbench(root, ['run', 'awaits.bench.ts']));
+	const own = first.get('awaits a settled promise')!;
+	assert.equal(own.error, null, String(own.error));
+	assert.ok(own.totals.steps > 0);
+	for (const [name, c] of first) {
+		counts_own_work(c, own.totals.steps);
+		assert.equal(second.get(name)!.totals.steps, c.totals.steps, `${name}: a second fresh process`);
+	}
+});
+
+test('a real timer that setup leaves due inside the window runs after it closes and before teardown', async () => {
+	const root = project({
+		'flush.bench.ts': `import { bench } from '${BENCH_API}';
+import { work, block, own } from './lib.ts';
+bench('own work only', own);
+bench('setup leaves a timer that teardown checks', own, {
+	setup() {
+		const seen = { fired: false };
+		setTimeout(() => {
+			work(5000);
+			seen.fired = true;
+		}, 1);
+		block(30);
+		return seen;
+	},
+	teardown(seen) {
+		if (!seen.fired) throw new Error('teardown ran before the setup timer');
+	}
+});
+`
+	});
+	const cases = by_name(await heisenbench(root, ['run', 'flush.bench.ts']));
+	counts_own_work(
+		cases.get('setup leaves a timer that teardown checks'),
+		cases.get('own work only')!.totals.steps
+	);
+});
