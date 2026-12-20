@@ -18,6 +18,10 @@
 	import '#lib/styles/ledger.css';
 	import '#lib/styles/shell.css';
 	import '#lib/styles/prose.css';
+	import '@shikijs/twoslash/style-rich.css';
+	import '#lib/styles/pairs.css';
+	import '#lib/styles/twoslash.css';
+	import TypeHover from '#lib/chrome/TypeHover.svelte' with { wake: 'idle' };
 	import display from '#lib/fonts/archivo-condensed.woff2?url';
 	import body from '#lib/fonts/instrument-sans.woff2?url';
 	import SiteHeader from '#lib/chrome/SiteHeader.svelte';
@@ -70,6 +74,7 @@
 				<ShellBar nav={tree} {base} home="/" brand="heisenbench" links={LINKS} />
 			{/snippet}
 			{@render children()}
+			<TypeHover />
 			<SiteFoot />
 		</DocsShell>
 	</div>

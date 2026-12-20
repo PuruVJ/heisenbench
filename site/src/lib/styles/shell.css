@@ -89,25 +89,11 @@
 	position: relative;
 	max-width: none;
 	margin: 0;
-	padding: 0 clamp(1.5rem, 4vw, 4rem) 4rem clamp(3rem, 6vw, 5.5rem);
+	padding: 0 clamp(1.5rem, 3vw, 2.5rem) 4rem;
 }
 .og-shell .og-article > * {
-	max-width: 44rem;
+	max-width: 50rem;
 }
-/* the ledger's red margin rule, a pair of thin lines as on real ruled stock */
-.og-shell .og-article::before {
-	content: '';
-	position: absolute;
-	top: 0;
-	bottom: 0;
-	left: clamp(1.6rem, 3.6vw, 3.2rem);
-	width: 3px;
-	border-left: 1px solid var(--red);
-	border-right: 1px solid var(--red);
-	opacity: 0.45;
-	pointer-events: none;
-}
-
 /* the page's head: section, title and summary written on ruled lines */
 .og-shell .og-eyebrow {
 	margin: 0;
@@ -277,23 +263,21 @@
 	backdrop-filter: none;
 }
 .og-cbar-brand {
-	font: 800 1.35rem/1 var(--display);
-	text-transform: lowercase;
+	font: 800 21px/1 var(--display);
 }
 .og-cbar-btn {
 	border-radius: 0;
 	color: var(--ink-2);
 }
+.og-sheet,
 .og-sheet-panel {
 	border-radius: 0;
 	border-top: 1px solid var(--rule);
 	background: var(--paper);
 	box-shadow: none;
 }
-.og-sheet-item,
-.og-sheet-links a {
-	font-family: var(--mono);
-	text-transform: lowercase;
+.og-sheet-item {
+	border-radius: 0;
 }
 
 /* the search palette and the search page */
@@ -336,10 +320,7 @@
 		display: none;
 	}
 	.og-shell .og-article {
-		padding: 0 var(--pad) 3rem calc(var(--pad) + 1.1rem);
-	}
-	.og-shell .og-article::before {
-		left: 0.7rem;
+		padding: 0 var(--pad) 3rem;
 	}
 	.og-shell .og-title {
 		font-size: clamp(2.6rem, 12vw, 3.6rem);

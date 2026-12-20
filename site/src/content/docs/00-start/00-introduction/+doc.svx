@@ -15,9 +15,9 @@ It needs Node 26.4 or newer. That's only the Node it runs on, your library can s
 
 The name is a joke about Heisenberg, and the Heisenbug (a bug that goes away when you try to look at it). This is a benchmark with no uncertainty in it.
 
-## why not just time it?
+## timing
 
-Because timings move around even when nothing changed.
+**Why not just time it?** Because timings move around even when nothing changed.
 
 I built Heisenbench for [ogygia](https://github.com/ogygiajs/ogygia), my framework. On my laptop, in one process, with nothing changed between runs, one of the router's benchmarks took anywhere from 1.13 ms to 1.21 ms. That's 7% of wobble. If someone's change makes it 1% slower, how would you ever see that?
 
@@ -25,9 +25,9 @@ CI machines are worse. There was an ogygia PR that only touched CI files. No cod
 
 And when a timing really does move, it tells you which benchmark moved. It doesn't tell you which line did it.
 
-## what it does instead
+## counting
 
-It makes a copy of your code just for benchmarking, where every function counts its own work as it runs.
+Here's what it does instead. It makes a copy of your code just for benchmarking, where every function counts its own work as it runs.
 
 The code gets cut into blocks. A block is a bit of code with no branches in the middle, so when it starts, all of it runs. Each block knows its price, which is how much work is in it: property reads, comparisons, calls, allocations. Every time a block runs, its price gets added to a counter.
 
@@ -56,9 +56,9 @@ It put 55,962 of those 56,592 extra steps on line 140, the loop, and marked the 
 
 The timing layer measured both versions in the same job and called it a tie for both cases. The `match_path` case grew by 1.1%, and its timings wobble by 7% on their own, so of course it couldn't tell.
 
-## it looks at more than steps
+## layers
 
-Counting can't see everything. V8 might stop optimising a function, or something might leak memory. So Heisenbench also runs your code as it ships, with nothing counted, and checks things like engine health, real time, real memory, leaks and how the work grows with bigger inputs. [Layers past the count](/concepts/layers) goes through each one.
+It looks at more than steps. Counting can't see everything. V8 might stop optimising a function, or something might leak memory. So Heisenbench also runs your code as it ships, with nothing counted, and checks things like engine health, real time, real memory, leaks and how the work grows with bigger inputs. [Layers past the count](/concepts/layers) goes through each one.
 
 ## where next
 

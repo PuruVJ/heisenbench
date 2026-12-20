@@ -1,7 +1,7 @@
 import { sequence } from '@sveltejs/kit/hooks';
 import * as ogygia from 'ogygia/server';
 
-// @why ogygia writes every doc title as "page — site" with the dash fixed in its source, and the
+// @why ogygia writes every doc title as the page, an em dash, then the site, with the dash fixed in its source, and the
 // owner's writing rule has no em dashes, so the dash becomes a middle dot on the way out. Only the
 // <title> element is touched, never page text.
 const noDash: Parameters<typeof sequence>[0] = ({ event, resolve }) =>

@@ -1,5 +1,5 @@
 ---
-title: the same count every time
+title: same count
 summary: A count is only worth something if the same code with the same input always gives the same number. This page is everything Heisenbench holds still to make that true, and how I check it.
 ---
 
@@ -21,9 +21,9 @@ Files and the network get recorded and played back. The first run is a warm-up, 
 
 And every run gets fresh modules. Your bench file and everything it imports get loaded again from scratch, so if one run fills a cache in module scope, the next run starts with it empty. You can turn that off with `--state shared`.
 
-## the folder your code is in
+## the folder
 
-This one surprised me. Code that splits or slices a path does a bit of work for every character. So if your code could see its real path, it'd do more work in a checkout with a longer path. An early version of Heisenbench's own rewrite did 1,496 more steps in a 182-character folder than in a 46-character one.
+The folder your code is in counts. This one surprised me. Code that splits or slices a path does a bit of work for every character. So if your code could see its real path, it'd do more work in a checkout with a longer path. An early version of Heisenbench's own rewrite did 1,496 more steps in a 182-character folder than in a 46-character one.
 
 So your code thinks it lives at `/heisenbench/root`, wherever it really is:
 
@@ -37,17 +37,17 @@ So your code thinks it lives at `/heisenbench/root`, wherever it really is:
 
 Environment variables that mention the real folder get the same treatment. A package that checked `process.env.NODE_OPTIONS?.includes(...)` used to count 150 more steps in a checkout with a longer path, because `NODE_OPTIONS` had the path to the preload in it.
 
-## before and after each case
+## outside the count
 
 Your bench file's top level, `setup`, `scale` and `teardown` run outside the counting, but they get the same fake clock and the same random numbers, starting from the same place every time. Timers, files and paths are real there, so your setup can still wait on a server or read a fixture.
 
 That used to be a real bug. One of ogygia's benches signs some data in `setup`, with an expiry 30 minutes after `Date.now()`. With the real clock, the signatures changed every run, and so did the steps it took to check them. Now setup reads the same starting time the counting does, and the data is still valid when the counting starts.
 
-## three runs, and the last two have to match
+## three runs
 
 Each case runs three times. A warm-up that records the files, then two counted runs. If those two disagree in any function, the case gets reported as **unstable**. That's always worth looking at, because it means your code read something Heisenbench doesn't control.
 
-## changes you haven't committed
+## uncommitted
 
 A count is of the files on disk. So two checkouts of the same commit count the same, unless one has changes in it. When you count with uncommitted changes, `heisenbench run` lists the changed files in the report (under `git.changed`) and warns you:
 
@@ -55,7 +55,7 @@ A count is of the files on disk. So two checkouts of the same commit count the s
 NOTE counted with uncommitted changes to ...
 ```
 
-## how I check all this
+## checking it
 
 In the engine's own repo, `heisenbench verify` runs 50 planted cases. Some are slowdowns that have to get flagged on the right line. Others are changes that shouldn't matter at all (renames, comments, reordering, formatting) and have to stay quiet. All 50 pass today.
 

@@ -1,5 +1,5 @@
 ---
-title: what it can't see
+title: limits
 summary: Heisenbench is a model, so there are things it misses. These are the ones I know about, and the real cases where they showed up.
 ---
 
@@ -9,48 +9,48 @@ Most of the layers exist because of something on this page, so it's worth knowin
 
 In [getting started](/start/getting-started), a second loop added 58% more steps. The timer said it went from 83 to 84 ns before to 84 ns after, which is no change at all. V8 made that loop almost free. Steps tell you what the code asks for, and how cheap V8 makes it is the time layer's job.
 
-## some slowdowns only the clock sees
+## clock only
 
-ogygia commit `a99a49a` replaced a `console.warn` on a path that never even runs. Steps didn't change, and engine health looked the same on both sides. But the case it touched got 11% slower, probably because the modules loaded a bit differently. Counting can't see that.
+Some slowdowns only the clock sees. ogygia commit `a99a49a` replaced a `console.warn` on a path that never even runs. Steps didn't change, and engine health looked the same on both sides. But the case it touched got 11% slower, probably because the modules loaded a bit differently. Counting can't see that.
 
-## the prices come from one machine
+## one machine
 
-Built-in prices were fitted on an M4 Max with Node 26.4. On ogygia commit `a217b913` they made new `replace`, `JSON` and regex work look more expensive than it was: +134% steps, when time only went up 69%. The older prices got the same change wrong the other way (+31%).
+The prices come from one machine. Built-in prices were fitted on an M4 Max with Node 26.4. On ogygia commit `a217b913` they made new `replace`, `JSON` and regex work look more expensive than it was: +134% steps, when time only went up 69%. The older prices got the same change wrong the other way (+31%).
 
-## some built-ins cost one call
+## built-ins
 
 A built-in without a price costs the same as any call. `Array.prototype.push` is 4 steps, however much it does.
 
 A priced built-in only gets its price when your code calls it by name, like `xs.slice(1)`, `structuredClone(v)` or `Array.prototype.map.call(xs, f)`. If it's called through a computed name like `xs['slice']()`, or through a variable holding the function, it costs one call.
 
-## regexes are priced by length
+## regexes
 
-A regex that backtracks badly costs the same steps as one that doesn't, in `heisenbench run`. Only the [worst-case search](/cli/layers#heisenbench-search) counts backtracking.
+Regexes are priced by length. A regex that backtracks badly costs the same steps as one that doesn't, in `heisenbench run`. Only the [worst-case search](/cli/layers#heisenbench-search) counts backtracking.
 
-## memory that grows in place is missed
+## growing memory
 
-The byte guess covers things your code creates and what priced built-ins return. It doesn't cover an array's storage growing when you `push`. In getting started, `rank` gets a guess of 16 B, and V8 really allocates 907.66 B, mostly the `out` array growing. Also, real bytes are per function, not per line.
+Memory that grows in place is missed. The byte guess covers things your code creates and what priced built-ins return. It doesn't cover an array's storage growing when you `push`. In getting started, `rank` gets a guess of 16 B, and V8 really allocates 907.66 B, mostly the `out` array growing. Also, real bytes are per function, not per line.
 
-## some paths stay real
+## real paths
 
 Paths that don't come from the module's own location stay real. That's things like `process.argv`, `os.tmpdir()`, `module.filename`, or a stack trace your own `prepareStackTrace` formats. Work done on those can still depend on where your checkout lives.
 
-## engine health is only as steady as v8
+## engine health
 
-On ogygia's 57 cases, three rounds of `heisenbench health` gave the same report every time. Anything that does differ between runs is marked unstable and never reported as a finding. But a PR that only moves allocations around can still shift when V8 collects garbage, and that can show up.
+Engine health is only as steady as V8. On ogygia's 57 cases, three rounds of `heisenbench health` gave the same report every time. Anything that does differ between runs is marked unstable and never reported as a finding. But a PR that only moves allocations around can still shift when V8 collects garbage, and that can show up.
 
-## not much is measured yet
+## coverage
 
-On ogygia, for PR #180, 1,524 of 8,234 functions (18.5%) had something measuring them. 555 through a bench, and 969 through inputs recorded from unit tests.
+Not much is measured yet. On ogygia, for PR #180, 1,524 of 8,234 functions (18.5%) had something measuring them. 555 through a bench, and 969 through inputs recorded from unit tests.
 
-## real costs need real-looking input
+## real input
 
-I planted an O(n) loop in a function that should be O(1), and priced it from a sampled production profile alone. It came out 43 times bigger than what the planted code really cost. When I added the app scenarios' call counts as a second opinion, the two disagreed by 1,756 times, and the report said so. The real cost was inside their range.
+Real costs need real-looking input. I planted an O(n) loop in a function that should be O(1), and priced it from a sampled production profile alone. It came out 43 times bigger than what the planted code really cost. When I added the app scenarios' call counts as a second opinion, the two disagreed by 1,756 times, and the report said so. The real cost was inside their range.
 
-## mutate only plants four kinds of slowdown
+## mutate
 
-Twice the steps, one extra pass over a loop's collection, one extra allocation, and a cache that stops working. Slowdowns of any other kind aren't planted. Compiled Svelte modules aren't mutated, and async functions don't get the twice-the-steps one.
+`mutate` only plants four kinds of slowdown. Twice the steps, one extra pass over a loop's collection, one extra allocation, and a cache that stops working. Slowdowns of any other kind aren't planted. Compiled Svelte modules aren't mutated, and async functions don't get the twice-the-steps one.
 
-## blame sees hunks, not what they mean
+## hunks
 
-It finds the smallest set of hunks that carries the extra steps. Hunks that only work together, like a renamed function and its callers, come out as one set. And if the slowdown came from a dependency or the lockfile, it says it's outside the hunks. [`heisenbench upgrade`](/cli/upgrades) is for that one.
+`blame` sees hunks, not what they mean. It finds the smallest set of hunks that carries the extra steps. Hunks that only work together, like a renamed function and its callers, come out as one set. And if the slowdown came from a dependency or the lockfile, it says it's outside the hunks. [`heisenbench upgrade`](/cli/upgrades) is for that one.

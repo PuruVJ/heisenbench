@@ -133,9 +133,9 @@ The rewrite also finds every place your code makes something new. Object and arr
 
 When a priced built-in returns something new, that counts too, on the line that called it. When it hands back something that already existed, it doesn't. `sort` gives you back the same array, and `Map#get` gives you back what you stored, so neither of those is a new allocation.
 
-This is what your code asks for, and V8 might give it something different. It can skip objects that never leave an optimised function, so less. Or it can grow an array's storage when you `push`, which isn't in the guess, so more. The [real bytes layer](/cli/run#measure-time-bytes-and-leaks) measures what V8 really allocates.
+This is what your code asks for, and V8 might give it something different. It can skip objects that never leave an optimised function, so less. Or it can grow an array's storage when you `push`, which isn't in the guess, so more. The [real bytes layer](/cli/run#measure) measures what V8 really allocates.
 
-## lines and source maps
+## source maps
 
 Every block in a report points at a line in your real source file, even when your code went through a compiler first.
 
