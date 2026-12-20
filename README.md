@@ -336,10 +336,11 @@ too. [layers.md](docs/layers.md#complexity-contracts) has the details.
   costs what a constant costs, in your code and in dependencies, in every build Heisenbench runs.
   The env is a production client build (`DEV: false`, `PROD: true`, `MODE: 'production'`,
   `SSR: false`, `BASE_URL: '/'`); `importMetaEnv` in the package's
-  [`heisenbench.config.ts`](#per-package-config-heisenbenchconfigts) changes it
+  [`heisenbench.config.ts`](#importmetaenv) changes it
   ([how-counting-works.md](docs/how-counting-works.md#importmetaenv)).
-- Anything else Node cannot load by itself (path aliases, modules only a bundler serves, globals
-  the code expects) through a preload: `--import <file>` (below).
+- Path aliases, through the config's [`alias`](#alias). Anything else Node cannot load by itself
+  (modules only a bundler serves, globals the code expects) through a preload: `--import <file>`
+  (below), or the config's [`import`](#import).
 - A bench file that throws, does not parse or defines no cases is reported on its own; the other
   files still run.
 - `.svelte` components and `.svelte.ts` modules, compiled with the project's own Svelte (server
@@ -369,34 +370,132 @@ too. [layers.md](docs/layers.md#complexity-contracts) has the details.
   > built-in modules are never counted: the built-ins they reach are priced where counted code
   > calls them.
 
-### Per-package config: `heisenbench.config.ts`
+### Config: `heisenbench.config.ts`
 
 A package keeps its Heisenbench settings in `heisenbench.config.ts`, next to its package.json.
 It is the only place they live; package.json holds none, so nothing about benches ships to npm
 with the package (leave the file out of `files`).
 
 ```ts
-import { defineConfig } from 'heisenbench';
+import { defineConfig } from 'heisenbench/config';
 
 export default defineConfig({
-	// the import.meta.env this package's code reads, merged over the default
-	importMetaEnv: { SSR: true, VITE_API_URL: '/api' }
+	benches: ['bench/**/*.bench.ts'],
+	import: ['./bench/setup.ts'],
+	alias: { '@': './src' },
+	conditions: ['svelte'],
+	define: { __DEV__: false, 'process.env.NODE_ENV': 'production' },
+	importMetaEnv: { SSR: true, VITE_API_URL: '/api' },
+	cache: '.heisenbench-cache',
+	outDir: 'reports',
+	isolate: 'file',
+	limits: { run: { timeoutMs: 600_000 } }
 });
 ```
 
-| Key             | What it sets                                                                                                      |
-| --------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `importMetaEnv` | `import.meta.env` for the code under the file ([how-counting-works.md](docs/how-counting-works.md#importmetaenv)) |
+With that file, `npx heisenbench run` needs no arguments. Each key has its own part below.
 
-- A file reads the nearest `heisenbench.config.ts` in its own directory or above. The nearest one
-  wins whole; configs higher up do not merge into it.
+- Paths in the file are relative to the file.
+- A flag on the command line wins over the key it matches: files given win over `benches`,
+  `--import` over `import`, `--conditions` over `conditions`, `--cache` over `cache`, `--out` over
+  `outDir`. A flag replaces the key's value; the two never merge.
 - No config file is fine: every setting has its default.
 - The file is read as data, never run. Its default export (bare, through `defineConfig(...)`, or
   with `satisfies` / `as`) must be an object literal of literals. Its `import` is never resolved,
   so `heisenbench` need not be installed where the file sits; `defineConfig` is only there for
-  editor types (`HeisenbenchConfig`).
-- A config that is not plain data, has an unknown key or a bad value is an error, as is a
-  package.json that still sets the old `heisenbench.importMetaEnv` field.
+  editor types (`HeisenbenchConfig`). `defineConfig` is also exported from `heisenbench` itself.
+- A config that is not plain data, has an unknown key or a bad value is an error that names the
+  key, for every command, as is a package.json that still sets the old
+  `heisenbench.importMetaEnv` field.
+- Two keys say how the code is built: `define` and `importMetaEnv`. Each source file reads them
+  from the nearest `heisenbench.config.ts` in its own directory or above, in every process, so
+  each package of a monorepo keeps its own. The nearest one wins whole; configs higher up do not
+  merge into it.
+- The other keys say how a command runs. A command reads them from the nearest
+  `heisenbench.config.ts` at or above the directory it runs in.
+
+#### `benches`
+
+Globs of the bench files. `run`, `health`, `growth`, `search`, `audit`, `record` and `mutate`
+count them when no files are given. Every file a glob matches is counted once, in the order of
+its path from the config's directory, so every machine counts the cases in the same order.
+Nothing inside `node_modules` matches. A glob that matches no file is an error that names it.
+
+#### `import`
+
+Files imported first, before any bench file, by every command that loads bench files (those
+that take `--import`), and by every process those commands start. The same as `--import`, which
+wins over it.
+
+#### `alias`
+
+Import specifiers the code under test resolves to other ones, the way the bundler does:
+`{ '@': './src' }` sends `@/util/sum` to `./src/util/sum`. A key matches the specifier itself and
+anything below it (`@` matches `@` and `@/x`, never `@scope/pkg`); a key ending in `/` matches
+what starts with it. The longest key wins. A value starting with `.` or `/` is a path, resolved
+like a relative import of the file that imports it (so `@/util/sum` finds `src/util/sum.ts` or
+`src/util/sum/index.ts`, as `./util/sum` would); any other value is a package name. It applies
+to the commands that load bench files and every process they start. Heisenbench's own imports
+are never aliased. There is no flag for it.
+
+#### `conditions`
+
+Export conditions the code under test resolves packages with, as `--conditions` sets them (see
+[What a bench file can load](#what-a-bench-file-can-load)). `--conditions` wins over it.
+
+#### `define`
+
+Global names and dotted names replaced by a literal in the code under test, before it is
+counted, the way the bundler's `define` does it: with `{ __DEV__: false }`, `if (__DEV__)` is
+`if (false)` and the code inside it costs nothing. Values are strings, numbers, booleans or null.
+`process.env['NODE_ENV']` and `process?.env?.NODE_ENV` match `'process.env.NODE_ENV'` too, and the
+longest key wins. Only a read of the global is replaced: a name the code declares itself (a
+parameter, a `let`, an import) is left alone where that declaration is in scope, and so are
+writes, property names (`x.__DEV__`) and labels. `{ __DEV__ }` becomes `{ __DEV__: false }`. A
+literal shorter than what it replaces is padded with spaces, so no line or column moves. It
+applies in every build Heisenbench runs, to your code and to dependencies, like `importMetaEnv`.
+A global the code reads that nothing defines is still a `ReferenceError`, so the case fails; it
+is never counted as cheap. `import.meta.env` is set with `importMetaEnv`, not here.
+
+#### `importMetaEnv`
+
+`import.meta.env` for the code under the file, merged over the default (a production client
+build), see [What a bench file can load](#what-a-bench-file-can-load) and
+[how-counting-works.md](docs/how-counting-works.md#importmetaenv).
+
+#### `cache`
+
+The directory `run` and `growth` keep their cache in, as `--cache` sets it (see
+[Counting only what changed](#counting-only-what-changed)). `--cache` wins over it. There is no
+flag that turns a configured cache off for one run.
+
+#### `outDir`
+
+The directory reports go to when no `--out` is given, made if it is missing: the report of `run`,
+`health`, `growth`, `search`, `audit` and `contracts` (`heisenbench-report.json`, so the layers
+still write into one report), `time` (`heisenbench-time.json`), `prove`
+(`heisenbench-prove.json`) and `receipt` (`heisenbench-receipt.json`). `--out` wins over it.
+
+#### `isolate`
+
+`'file'`: `run` counts each bench file in a process of its own, one file after another, so
+nothing one file leaves behind (a global, a patched built-in, a heap that grew) reaches the next.
+The report is the one `run <file> --append` per file writes, byte for byte. It is built in a
+scratch directory beside `--out` and moved into place at the end, so a file that stops early
+never leaves an older report behind as if it were this run's. The run fails when any file has a
+case that failed or did not load. Only `run` isolates; there is no flag for it.
+
+#### `limits`
+
+How long a command may run, per command: `{ run: { timeoutMs: 600_000 } }`. A command with a
+limit runs in a child process. Past the limit it is stopped with every process it started,
+whatever process group each one is in (Heisenbench's own layer children run in groups of their
+own), and it fails with a message that names the key. Each process is stopped first, so it
+cannot start another, and then killed. With `isolate: 'file'`, each bench file of `run` has the
+limit, and a file stopped at it is in the report as a load error that names the limit; the other
+files still count. On Windows, the tree is killed with `taskkill /T`. A process whose parent
+exited before the limit tripped no longer hangs from the tree, and is reached only through its
+process group.
 
 ## CLI
 
