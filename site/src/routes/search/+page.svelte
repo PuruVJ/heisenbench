@@ -4,4 +4,4 @@
 	let { data } = $props();
 </script>
 
-<SearchPage q={data.q} hits={data.hits} title="Search the docs" />
+<SearchPage q={data.q} hits={data.hits} title="search the docs" />

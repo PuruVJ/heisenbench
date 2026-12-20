@@ -12,7 +12,7 @@ npm init -y
 npm i -D heisenbench typescript@6
 ```
 
-You need Node 26.4 or newer. Node 22 won't work. On 22.18, 6 of the 166 tests fail, because its V8 can't parse `using` declarations and engine health breaks.
+You need Node 26.4 or newer. Node 22 won't work. Its V8 can't parse `using` declarations, and engine health breaks.
 
 Don't worry if your library supports older Node though. That's only the Node that does the counting. You can test on Node 20 or 24 like you always do, and count your benches in a separate CI job on Node 26. The counts are just as good, because a count depends on the code and the input, not on the Node version. Two different Node 26 releases gave the same steps for every one of ogygia's cases.
 

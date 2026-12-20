@@ -159,7 +159,7 @@ Times both versions of your code in one process, taking turns, with tinybench. A
 ```md
 | Case | p50 | p99 | ops/s | CPU/op |
 | --- | --- | --- | --- | --- |
-| `rank: twenty rows` | ≈ 83–84 ns → 84 ns | ≈ 125–167 ns → 125–167 ns | ≈ 10,425,649/s–11,139,814/s → 10,093,572/s–10,297,023/s | ≈ 88–91 ns → 89–92 ns |
+| `rank: twenty rows` | ≈ 83 to 84 ns → 84 ns | ≈ 125 to 167 ns → 125 to 167 ns | ≈ 10,425,649/s to 11,139,814/s → 10,093,572/s to 10,297,023/s | ≈ 88 to 91 ns → 89 to 92 ns |
 ```
 
 | Flag | What it does |

@@ -7,7 +7,7 @@ The report is versioned. Its `schema` field says `heisenbench-report/1`, and the
 
 ## a real one
 
-This is `base.json` from [getting started](/start/getting-started), cut down to one function and a couple of its blocks and lines:
+This is `base.json` from [getting started](/start/getting-started), cut down to one function and a couple of its blocks and lines. The `measure` part is what a plain `run` writes, and it is whole:
 
 ```json
 {
@@ -67,7 +67,17 @@ This is `base.json` from [getting started](/start/getting-started), cut down to 
 			"edges": [
 				{ "from": "<root>", "to": "src/rank.ts > rank", "count": 1 },
 				{ "from": "src/rank.ts > rank", "to": "src/rank.ts > score", "count": 20 }
-			]
+			],
+			"measure": {
+				"estimate": {
+					"ns": 186.9,
+					"weights_version": 2,
+					"r2": null,
+					"ratio": null,
+					"time_led": false,
+					"model": { "ns": 130.3, "range": [87.75, 142.6], "version": 3 }
+				}
+			}
 		}
 	],
 	"unit_terms": ["..."]
@@ -100,7 +110,7 @@ This is `base.json` from [getting started](/start/getting-started), cut down to 
 | `totals` | `steps`, `allocations`, `bytes` and `calls` for the whole case. |
 | `functions` | Every function the case ran. |
 | `edges` | How many times each function called each other function. `<root>` is the bench itself. |
-| `measure` | What the plain-build layers found, with `--measure`: `time`, `bytes`, `leak`, and the `estimate` behind the ns guesses. |
+| `measure` | The time guess and what the plain-build layers found. A plain `run` writes `measure.estimate`: the steps turned into `ns`, with the `weights_version` it came from, a `model` range, and `time_led` when the steps don't predict the time well for this case. `--measure` adds `time`, `bytes` and `leak` next to it. A layer that couldn't place what it sampled leaves a reason under `notes`, and a layer that failed leaves one under `errors`. |
 | `reused` | `true` when the counts came from the cache. |
 
 ## a function

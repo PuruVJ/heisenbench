@@ -84,7 +84,7 @@
 			moves to a new line, so the count lands on your real line.
 		</p>
 		<pre class="snip"><code
-				>for (const t of row.tags) {'{'}<mark>$a$c[2]++,$a$s[0]+=7;</mark>
+				>for (const t of row.tags) {'{'}<mark>$a$s[0]>$a$R.cap&&$a$R.over();$a$c[2]++,$a$s[0]+=7;</mark>
   s += t.length;
 {'}'}</code
 			></pre>

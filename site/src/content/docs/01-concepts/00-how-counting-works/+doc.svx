@@ -23,19 +23,19 @@ function score(row: Row): number {
 }
 ```
 
-After the rewrite it looks like this. The types are still there because the rewrite happens before Node strips them.
+After the rewrite it looks like this. This is the real output for that function. The types are still there because the rewrite happens before Node strips them.
 
 ```js
-function score(row: Row): number {const $a$r=$a$R.enter($a$f+1);try{$a$c[1]++,$a$s[0]+=10;
+import{c as $a$c,d as $a$d,f as $a$f,b as $a$b,s as $a$s,r as $a$R}from"heisenbench:module/efd86b1dcacaa1b1";$a$c[0]++,$a$s[0]+=12;function score(row: Row): number {const $a$r=$a$R.enter($a$f+1);try{$a$c[1]++,$a$s[0]+=10;
 	let s = 0;
-	for (const t of row.tags) {$a$c[2]++,$a$s[0]+=7;
+	for (const t of row.tags) {$a$s[0]>$a$R.cap&&$a$R.over();$a$c[2]++,$a$s[0]+=7;
 		s += t.length;
 	}
 	$a$c[3]++;return s;
 }finally{$a$R.exit($a$r)}}
 ```
 
-`$a$c` is a list of counters, one per block, and `$a$c[2]++` bumps the loop body's counter every time round. `$a$s[0] += 7` adds that block's price to a running total. `R.enter` and `R.exit` keep track of which function is running, on a call stack of Heisenbench's own.
+The `import` line at the top brings in the counters. The name after `heisenbench:module/` comes from the file's path, so yours will differ. `$a$c[0]++,$a$s[0]+=12;` is the file's top level. Inside the loop, `$a$s[0]>$a$R.cap&&$a$R.over();` checks the step cap before each turn, so an endless loop stops at the cap instead of hanging.
 
 None of it goes on a new line, so every line number stays where it was.
 

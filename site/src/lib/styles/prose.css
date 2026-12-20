@@ -210,3 +210,11 @@
 .og-body .og-admonition > :last-child {
 	margin-bottom: 0;
 }
+
+/* a long name in a heading (a file name, a flag) wraps instead of pushing the page sideways */
+.og-title,
+.og-body h2,
+.og-body h3,
+.og-body h4 {
+	overflow-wrap: anywhere;
+}
