@@ -40,7 +40,7 @@ import type { RawSnapshot, Step } from './snapshot.ts';
  *
  * A leak held only by a global property (`globalThis.x`) has no owner variable, so it is not
  * reported. One held by a variable of the project's code outside the root, which the layer cannot
- * name, is unknown (the case's `measure.errors.leaks`), never "no leak".
+ * name, is unknown (the case's `measure.notes.leaks`), never "no leak".
  */
 
 export interface LeakOptions {
@@ -304,11 +304,25 @@ function unknown_holder(
 		const m = owners.outside_module(outside[n])!;
 		held.set(m, (held.get(m) ?? 0) + 1);
 	}
+	const why = unknown_leak(held, confirm_calls);
+	if (why) throw new Unknown(why);
+}
+
+/**
+ * Why a case's leak verdict is unknown, or null: `held` counts, by module of the project's code
+ * outside the root, the new objects only a variable of that module holds. The module holding the
+ * most makes it unknown when it holds as many as a leak needs: at least 1 object per 4 confirm
+ * calls, the leak bar of `find_leaks` (`count * 4 >= confirm_calls`).
+ */
+export function unknown_leak(
+	held: ReadonlyMap<string, number>,
+	confirm_calls: number
+): string | null {
 	const top = [...held].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1))[0];
-	if (!top || top[1] * 4 < confirm_calls) return;
-	throw new Unknown(
-		`leak unknown: ${top[1]} objects the confirm calls made are held by a variable of ${top[0]}, outside the root, which the leaks layer cannot name`
-	);
+	// @why the same bar as a leak, edge included (test: measure-unknown.test.ts › a leak held
+	// outside the root is unknown from exactly 1 object per 4 confirm calls, and not below)
+	if (!top || top[1] * 4 < confirm_calls) return null;
+	return `leak unknown: ${top[1]} objects the confirm calls made are held by a variable of ${top[0]}, outside the root, which the leaks layer cannot name`;
 }
 
 /**

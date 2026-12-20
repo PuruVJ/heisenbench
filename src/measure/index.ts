@@ -65,6 +65,11 @@ function fail(c: CaseReport, layer: Layer, error: string): void {
 	c.measure = { ...c.measure, errors: { ...c.measure?.errors, [layer]: error } };
 }
 
+/** The layer ran but cannot give this case a result: why, in `measure.notes` (not a failure). */
+function note(c: CaseReport, layer: Layer, why: string): void {
+	c.measure = { ...c.measure, notes: { ...c.measure?.notes, [layer]: why } };
+}
+
 /** Run the plain-build layers and add what they found to the report's cases (in place). */
 export async function measure_layers(report: Report, o: MeasureOptions): Promise<Report> {
 	const key = (c: CaseReport) => `${c.file} > ${c.name}`;
@@ -97,8 +102,8 @@ export async function measure_layers(report: Report, o: MeasureOptions): Promise
 			}
 			const unknown = unknown_bytes(c, b.result);
 			if (unknown) {
-				fail(c, 'bytes', unknown);
-				o.log?.(`bytes   ${c.name}  ${unknown}`);
+				note(c, 'bytes', unknown);
+				o.log?.(`bytes   ${c.name}  unknown (${unknown})`);
 				continue;
 			}
 			const m = compare_bytes(c, b.result);
@@ -114,6 +119,11 @@ export async function measure_layers(report: Report, o: MeasureOptions): Promise
 		for (const c of report.cases) {
 			const l = r.get(key(c));
 			if (!l) continue;
+			if (l.note) {
+				note(c, 'leaks', l.note);
+				o.log?.(`leaks   ${c.name}  unknown (${l.note})`);
+				continue;
+			}
 			if (!l.result) {
 				fail(c, 'leaks', l.error ?? 'failed');
 				continue;

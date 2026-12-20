@@ -17,17 +17,32 @@ import type { BytesMeasure, FunctionBytesMeasure } from './types.ts';
 export const ELIDED_MIN = 32;
 
 /**
+ * The share of a case's sampled bytes that may go unplaced before its real bytes are unknown.
+ * Owner's decision (2026-12-20): real bytes are unknown only when the bytes sampled in the counted
+ * code that no function could be charged with are more than 1% of all the bytes sampled for the
+ * case; at 1% or less the result stands as measured.
+ */
+export const UNKNOWN_SHARE = 0.01;
+
+/**
  * Why the real bytes of a case are unknown, or null when they are not: bytes were sampled in a
  * module the count has functions of, but the bytes layer could not charge them to any function
- * (code outside the root, a module it could not read). Compared as they are, those functions
- * would read as real 0 B and be called elided; the layer says it cannot tell instead.
+ * (code outside the root, a module it could not read), and they are more than UNKNOWN_SHARE of
+ * every byte sampled for the case. Compared as they are, those functions would read as real 0 B
+ * and be called elided; the layer says it cannot tell instead (the case's `measure.notes.bytes`).
  */
 export function unknown_bytes(c: CaseReport, real: BytesResult): string | null {
 	const counted = new Set(c.functions.map((f) => f.module));
-	const missed = (real.unmatched ?? []).filter((u) => counted.has(u.module));
-	if (missed.length === 0) return null;
+	const unmatched = real.unmatched ?? [];
+	const missed = unmatched.filter((u) => counted.has(u.module));
+	const unplaced = missed.reduce((s, u) => s + u.bytes, 0);
+	const sampled = real.bytes + real.other + unmatched.reduce((s, u) => s + u.bytes, 0);
+	// @why at exactly UNKNOWN_SHARE the result stands (test: measure-unknown.test.ts › real bytes
+	// stand as measured when exactly 1% of the sampled bytes are unplaced)
+	if (unplaced <= sampled * UNKNOWN_SHARE) return null;
+	const share = Math.round((unplaced / sampled) * 10000) / 100;
 	const where = missed.map((u) => `${u.module} (${u.bytes} B per call, ${u.why})`).join(', ');
-	return `real bytes unknown: the bytes layer sampled allocations in ${where} and cannot charge them to its functions`;
+	return `real bytes unknown: the bytes layer sampled allocations in ${where} and cannot charge them to its functions (${share}% of the bytes it sampled)`;
 }
 
 export function compare_bytes(c: CaseReport, real: BytesResult): BytesMeasure {

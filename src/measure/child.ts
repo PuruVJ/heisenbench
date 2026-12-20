@@ -35,11 +35,14 @@ export interface CaseResult<T> {
 	file: string;
 	result: T | null;
 	error: string | null;
+	/**
+	 * The layer could not place what it sampled (`Unknown`): why its result is unknown. Not an
+	 * error: it goes to the case's `measure.notes`. Absent otherwise.
+	 */
+	note?: string;
 }
 
 function message(e: unknown): string {
-	// a layer that could not see what it measures says so in a sentence, not a stack
-	if (e instanceof Unknown) return e.message;
 	return e instanceof Error ? (e.stack ?? e.message) : String(e);
 }
 
@@ -53,7 +56,10 @@ async function each<T>(
 		try {
 			out.push({ name: c.name, file: c.file, result: await fn(c), error: null });
 		} catch (e) {
-			out.push({ name: c.name, file: c.file, result: null, error: message(e) });
+			// a layer that could not see what it measures notes it in a sentence, not a stack
+			if (e instanceof Unknown)
+				out.push({ name: c.name, file: c.file, result: null, error: null, note: e.message });
+			else out.push({ name: c.name, file: c.file, result: null, error: message(e) });
 		}
 	}
 	return out;

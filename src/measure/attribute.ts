@@ -25,7 +25,7 @@ import {
 
 /**
  * A layer could not see what it measures (code outside the root holds it): the case's result is
- * unknown, and the layer says so in the case's `measure.errors`, never as a measured zero.
+ * unknown, and the layer says why in the case's `measure.notes`, never as a measured zero.
  */
 export class Unknown extends Error {}
 
