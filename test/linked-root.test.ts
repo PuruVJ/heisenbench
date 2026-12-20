@@ -15,7 +15,8 @@ import { temp_dir, write_files } from './helpers.ts';
  * leaks layer found growth held by no variable, and counted ids came out as `../real/lib.ts`.
  *
  * And code the plain-build layers cannot see (a source file outside the root, which the counting
- * build still counts) is unknown to them, never a measured 0 and never elided.
+ * build still counts) is unknown to them, never a measured 0 and never elided: a note in the case's
+ * `measure.notes`, and the run still exits 0 (owner's decision, 2026-12-20).
  */
 
 const run = promisify(execFile);
@@ -118,7 +119,8 @@ test('a root given through a symbolic link is measured as its real path: ids, re
 		// the plain build exposes the private bindings of the modules under the root
 		const time = by(r.report, 'private').measure;
 		assert.equal(time?.errors, undefined, JSON.stringify(time?.errors));
-		assert.ok(time?.time && time.time.p50_ns > 0);
+		// @why a ~20 ns call can read p50 0 on a coarse clock (macOS): samples cannot be zeroed
+		assert.ok(time?.time && time.time.samples > 0 && time.time.p50_ns >= 0);
 	}
 });
 
@@ -156,11 +158,12 @@ test('real bytes of code outside the root are unknown to the bytes layer: never 
 	// the count sees the function (outside the root, it is named from the root)
 	const counted = c.functions.find((f) => f.id === '../shared/lib.ts > make');
 	assert.ok(counted && counted.bytes > 1000, JSON.stringify(c.functions.map((f) => f.id)));
-	// the bytes layer cannot charge its allocations to it: unknown, and the run says so
+	// the bytes layer cannot charge its allocations to it: unknown, noted, not a failure
 	assert.equal(c.measure?.bytes ?? null, null, JSON.stringify(c.measure?.bytes));
-	assert.match(c.measure?.errors?.bytes ?? '', /\.\.\/shared\/lib\.ts/);
-	assert.match(c.measure?.errors?.bytes ?? '', /unknown/);
-	assert.equal(code, 1);
+	assert.match(c.measure?.notes?.bytes ?? '', /\.\.\/shared\/lib\.ts/);
+	assert.match(c.measure?.notes?.bytes ?? '', /unknown/);
+	assert.equal(c.measure?.errors, undefined);
+	assert.equal(code, 0);
 });
 
 test('a leak held by code outside the root is unknown to the leaks layer, not "no leak"', async () => {
@@ -168,7 +171,29 @@ test('a leak held by code outside the root is unknown to the leaks layer, not "n
 	const { report, code } = await heisenbench(root, root, ['--measure', 'leaks']);
 	const c = report.cases[0];
 	assert.equal(c.measure?.leak ?? null, null, JSON.stringify(c.measure?.leak));
-	assert.match(c.measure?.errors?.leaks ?? '', /\.\.\/shared\/lib\.ts/);
-	assert.match(c.measure?.errors?.leaks ?? '', /unknown/);
-	assert.equal(code, 1);
+	assert.match(c.measure?.notes?.leaks ?? '', /\.\.\/shared\/lib\.ts/);
+	assert.match(c.measure?.notes?.leaks ?? '', /unknown/);
+	assert.equal(c.measure?.errors, undefined);
+	assert.equal(code, 0);
+});
+
+test('a leak held by code outside the root is unknown even when a variable under the root holds a few new objects', async () => {
+	const root = outside(`import * as own from './own.ts';
+bench('leak', () => { own.keep_last(); lib.remember(1); });`);
+	// one new object stays held by `last` under the root: too few for a leak of its own
+	write_files(root, {
+		'own.ts': `let n = 0;
+let last: { at: number } | null = null;
+export function keep_last(): number {
+	last = { at: n++ };
+	return last.at;
+}
+`
+	});
+	const { report, code } = await heisenbench(root, root, ['--measure', 'leaks']);
+	const c = report.cases[0];
+	assert.equal(c.measure?.leak ?? null, null, JSON.stringify(c.measure?.leak));
+	assert.match(c.measure?.notes?.leaks ?? '', /\.\.\/shared\/lib\.ts/);
+	assert.equal(c.measure?.errors, undefined);
+	assert.equal(code, 0);
 });
