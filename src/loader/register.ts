@@ -38,7 +38,7 @@ export function register_heisenbench(config: LoaderConfig): LoaderCore {
 				if (core.is_plain_typescript(url))
 					return { format: 'module', source: core.plain_typescript(url), shortCircuit: true };
 				const r = next(url, context);
-				if (r.source == null || r.format !== 'module') return r;
+				if (r.source == null || (r.format !== 'module' && r.format !== 'commonjs')) return r;
 				const src =
 					typeof r.source === 'string'
 						? r.source

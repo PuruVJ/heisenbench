@@ -6,6 +6,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import {
 	VIRTUAL_PREFIX,
 	compile_svelte,
+	define_commonjs,
 	define_env,
 	inline_map,
 	is_svelte_module,
@@ -313,15 +314,20 @@ export class LoaderCore {
 	}
 
 	/**
-	 * An ES module that is not counted (a bench file in JavaScript, a dependency left out of
-	 * `deps`) as it loads: `import.meta.env` defined, and `import.meta` virtual for a module of the
-	 * root (`meta_only`). Null when it loads as it is: CommonJS, Heisenbench's own files, or
-	 * nothing to change.
+	 * A module that is not counted (a bench file in JavaScript, a dependency left out of `deps`)
+	 * as it loads: `import.meta.env` and `define` defined (CommonJS: `define`), and `import.meta`
+	 * virtual for an ES module of the root (`meta_only`). Null when it loads as it is:
+	 * Heisenbench's own files, another format, or nothing to change.
 	 */
 	uncounted(url: string, source: string, format: string | null | undefined): string | null {
-		if (format !== 'module' || !url.startsWith('file:')) return null;
+		if ((format !== 'module' && format !== 'commonjs') || !url.startsWith('file:')) return null;
 		const file = fileURLToPath(url);
 		if (this.is_own(file)) return null;
+		if (format === 'commonjs') {
+			const out = define_commonjs(source, file);
+			if (out.code === source) return null;
+			return out.map === null ? out.code : out.code + inline_map(out.map as object);
+		}
 		const out = define_env(source, file);
 		const code = this.meta_only(url, format) ? virtualize_meta(out.code, file) : out.code;
 		if (code === source) return null;
@@ -370,8 +376,10 @@ export class LoaderCore {
 		} else if (format !== 'module' && !(format == null && guess_format(filename) === 'module')) {
 			return null;
 		}
-		// `import.meta` is a syntax error in CommonJS
-		if (!commonjs) ({ code, map: input_map } = define_env(code, filename, input_map));
+		// CommonJS gets `define` only: `import.meta` is a syntax error in it
+		({ code, map: input_map } = commonjs
+			? define_commonjs(code, filename, input_map)
+			: define_env(code, filename, input_map));
 		let r: ReturnType<typeof transform>;
 		try {
 			r = transform(code, {

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseSync } from 'oxc-parser';
 import {
 	compile_svelte,
+	define_commonjs,
 	define_env,
 	inline_map,
 	is_svelte_module,
@@ -101,12 +102,17 @@ export function executed_code(
 	return { code: defined.code, map: defined.map as object | null };
 }
 
-/** A loaded ES module with `import.meta.env` defined (as executed_code does), or `r` as it is. */
+/**
+ * A loaded module with `import.meta.env` and `define` defined (as executed_code does; CommonJS:
+ * `define`), or `r` as it is.
+ */
 function with_env<R extends { format?: string | null; source?: unknown }>(r: R, path: string): R {
-	if (r.source == null || r.format !== 'module' || path.startsWith(HEISENBENCH_DIR)) return r;
+	const commonjs = r.format === 'commonjs';
+	if (r.source == null || (r.format !== 'module' && !commonjs) || path.startsWith(HEISENBENCH_DIR))
+		return r;
 	const src =
 		typeof r.source === 'string' ? r.source : Buffer.from(r.source as Uint8Array).toString('utf8');
-	const { code, map } = define_env(src, path);
+	const { code, map } = commonjs ? define_commonjs(src, path) : define_env(src, path);
 	if (code === src) return r;
 	return {
 		...r,
@@ -177,6 +183,8 @@ export function register_plain(config: PlainConfig): void {
 			}
 			const r = next(url, context);
 			if (r.source == null) return r;
+			// CommonJS of the project: `define` too, nothing exposed
+			if (r.format === 'commonjs') return with_env(r, path);
 			if (r.format !== 'module') return r;
 			const { code: src, map } = define_env(
 				typeof r.source === 'string'

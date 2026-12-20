@@ -184,18 +184,31 @@ function object_literal(env: ImportMetaEnv): string {
  * `import.meta.env` replaced by `env` and the reads `define` names by its literals, and the map
  * from it back to the source: `map` (the map `code` already has, or null) chained with the
  * rewrite's own when a replacement changed a length. Unchanged, the same `code` and `map` come back.
+ *
+ * `commonjs`: the code is a CommonJS module. It has no `import.meta`, and `define` applies to it
+ * as it does to an ES module (a bundler defines every module it bundles). Code whose format the
+ * caller does not know is read as an ES module, and as CommonJS when it does not parse as one.
  */
 export function define_env(
 	code: string,
 	filename: string,
 	map: SourceMapInput | null = null,
 	env: ImportMetaEnv = env_for(filename),
-	define: Readonly<Record<string, EnvValue>> = define_for(filename)
+	define: Readonly<Record<string, EnvValue>> = define_for(filename),
+	commonjs = false
 ): { code: string; map: SourceMapInput | null } {
-	const reads_env = MAY_READ.test(code);
 	const reads_define = [...define_roots(define)].some((r) => code.includes(r));
+	let reads_env = !commonjs && MAY_READ.test(code);
 	if (!reads_env && !reads_define) return { code, map };
-	const parsed = parseSync(filename, code, { sourceType: 'module', lang: 'js' });
+	let parsed = parseSync(filename, code, {
+		sourceType: commonjs ? 'commonjs' : 'module',
+		lang: 'js'
+	});
+	if (parsed.errors.length > 0 && !commonjs && reads_define) {
+		// CommonJS (`return` at the top, `with`, an octal literal): no `import.meta` in it
+		parsed = parseSync(filename, code, { sourceType: 'commonjs', lang: 'js' });
+		reads_env = false;
+	}
 	if (parsed.errors.length > 0) return { code, map };
 	const edits: Array<[number, number, string]> = [];
 	// `parent_written`: the parent is itself a write target (`import.meta.env.X = 1`)
@@ -253,4 +266,13 @@ export function define_env(
 	if (map === null) return { code: out, map: own };
 	const chained = remapping([own, map] as Parameters<typeof remapping>[0], () => null);
 	return { code: out, map: chained as unknown as SourceMapInput };
+}
+
+/** {@link define_env} for a CommonJS module: `define` only (it has no `import.meta`). */
+export function define_commonjs(
+	code: string,
+	filename: string,
+	map: SourceMapInput | null = null
+): { code: string; map: SourceMapInput | null } {
+	return define_env(code, filename, map, env_for(filename), define_for(filename), true);
 }

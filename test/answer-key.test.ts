@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -40,12 +40,16 @@ function files_of(dir: string): Record<string, string> {
 		'HEISENBENCH_BENCH',
 		BENCH_API
 	);
-	// a variant may bring its heisenbench.config.ts (a `define` the PR adds)
-	const config = join(dir, 'heisenbench.config.ts.txt');
+	// a variant may bring more files: its heisenbench.config.ts (a `define` the PR adds), a `.cjs`
+	// module lib.ts imports
+	const more: Record<string, string> = {};
+	for (const f of readdirSync(dir).sort())
+		if (f.endsWith('.txt') && f !== 'lib.ts.txt' && f !== 'lib.bench.ts.txt')
+			more[f.slice(0, -'.txt'.length)] = readFileSync(join(dir, f), 'utf8');
 	return {
 		'lib.ts': readFileSync(join(dir, 'lib.ts.txt'), 'utf8'),
 		'lib.bench.ts': bench,
-		...(existsSync(config) && { 'heisenbench.config.ts': readFileSync(config, 'utf8') })
+		...more
 	};
 }
 

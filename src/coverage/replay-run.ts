@@ -7,6 +7,7 @@ import { serialize } from 'node:v8';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	compile_svelte,
+	define_commonjs,
 	define_env,
 	is_svelte_module,
 	is_ts,
@@ -194,12 +195,14 @@ export function register_record_hooks(
 				// a component of a package is compiled like the project's own (Node cannot load one)
 				if (!is_svelte_module(file)) {
 					const r = next(url, context);
-					if (r.source == null || r.format !== 'module' || file.startsWith(OWN_DIR)) return r;
+					const commonjs = r.format === 'commonjs';
+					if (r.source == null || (r.format !== 'module' && !commonjs) || file.startsWith(OWN_DIR))
+						return r;
 					const src =
 						typeof r.source === 'string'
 							? r.source
 							: Buffer.from(r.source as Uint8Array).toString('utf8');
-					const code = define_env(src, file).code;
+					const code = (commonjs ? define_commonjs(src, file) : define_env(src, file)).code;
 					return code === src ? r : { ...r, source: code, shortCircuit: true };
 				}
 				const out = compile_svelte(readFileSync(file, 'utf8'), file, 'server');

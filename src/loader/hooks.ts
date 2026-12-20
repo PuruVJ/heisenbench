@@ -59,11 +59,15 @@ export async function load(url: string, context: object, next: NextLoad): Promis
 		if (c.is_plain_typescript(url))
 			return { format: 'module', source: c.plain_typescript(url), shortCircuit: true };
 		const r = await next(url, context);
-		if (r.source == null || r.format !== 'module') return r;
+		if (r.format !== 'module' && r.format !== 'commonjs') return r;
+		// off-thread, CommonJS may come without its source: `define` applies to it too
+		if (r.source == null && r.format !== 'commonjs') return r;
 		const src =
-			typeof r.source === 'string'
-				? r.source
-				: Buffer.from(r.source as Uint8Array).toString('utf8');
+			r.source == null
+				? c.read(url)
+				: typeof r.source === 'string'
+					? r.source
+					: Buffer.from(r.source as Uint8Array).toString('utf8');
 		const source = c.uncounted(url, src, r.format);
 		return source === null ? r : { ...r, source, shortCircuit: true };
 	}

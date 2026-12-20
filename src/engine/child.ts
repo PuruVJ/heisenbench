@@ -118,7 +118,7 @@ function register(config: ChildConfig, modules: ChildModule[]): void {
 				if (core.is_plain_typescript(url))
 					return { format: 'module', source: core.plain_typescript(url), shortCircuit: true };
 				const r = next(url, context);
-				if (r.source == null || r.format !== 'module') return r;
+				if (r.source == null || (r.format !== 'module' && r.format !== 'commonjs')) return r;
 				const src =
 					typeof r.source === 'string'
 						? r.source
@@ -140,7 +140,11 @@ function register(config: ChildConfig, modules: ChildModule[]): void {
 					? r.source
 					: Buffer.from(r.source as Uint8Array).toString('utf8');
 			const code = plain(url, src, r.format);
-			if (code === null) return r;
+			if (code === null) {
+				// CommonJS is not counted here, but is built as everywhere else: with `define`
+				const cjs = r.format === 'commonjs' ? core.uncounted(url, src, r.format) : null;
+				return cjs === null ? r : { ...r, source: cjs, shortCircuit: true };
+			}
 			return { format: 'module', source: code, shortCircuit: true };
 		}
 	});
