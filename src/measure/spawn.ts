@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run_process } from '../proc.ts';
 import { own_file } from '../own.ts';
+import type { BuildSettings } from '../transform/env.ts';
 import type { ProcessError } from '../proc.ts';
 
 /**
@@ -41,9 +42,14 @@ const FLAGS: Record<string, string[]> = {
 	calibrate_time: []
 };
 
+/**
+ * Run one job in a layer child. `build`: the settings the child builds code with, those of the
+ * caller's root as its entry read them when it started (transform/env.ts build_for), or null for
+ * a job on no root.
+ */
 export async function run_child<T>(
 	job: { kind: string } & Record<string, unknown>,
-	opts: { cwd?: string; timeout_ms?: number } = {}
+	opts: { build: BuildSettings | null; cwd?: string; timeout_ms?: number }
 ): Promise<T> {
 	const dir = mkdtempSync(join(tmpdir(), 'heisenbench-job-'));
 	const job_file = join(dir, 'job.json');
@@ -54,7 +60,11 @@ export async function run_child<T>(
 			await run_process(
 				process.execPath,
 				['--no-warnings', ...(FLAGS[job.kind] ?? []), CHILD, job_file],
-				{ cwd: opts.cwd ?? process.cwd(), timeout_ms: opts.timeout_ms ?? CHILD_LIMIT_MS }
+				{
+					build: opts.build,
+					cwd: opts.cwd ?? process.cwd(),
+					timeout_ms: opts.timeout_ms ?? CHILD_LIMIT_MS
+				}
 			);
 		} catch (e) {
 			const err = e as ProcessError;

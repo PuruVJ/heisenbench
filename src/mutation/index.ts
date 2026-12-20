@@ -44,6 +44,7 @@ import type { ModulePlan, Mutant, Operator, PlannedFunction } from './operators.
 import { twin_difference } from './twin.ts';
 import type { TwinSummary } from './twin.ts';
 import { suggest } from './suggest.ts';
+import { build_for } from '../transform/env.ts';
 
 /*
  * The benchmarks tested by mutants (spec: mutation score). Mutation testing asks whether the tests
@@ -497,6 +498,9 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 	const log = o.log ?? (() => {});
 	const given_root = resolve(o.root);
 	const root = realpathSync(given_root);
+	// one config per run, found from the root wherever this process runs, read once: every
+	// recount gets the same (transform/env.ts)
+	const build = build_for(root);
 	const operators = o.operators ?? OPERATORS;
 	const seed = o.seed ?? 1;
 	const sample = o.sample ?? DEFAULT_SAMPLE;
@@ -584,6 +588,7 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 					job_file: join(work, 'counts', `${key}.job.json`),
 					node_args,
 					env,
+					build,
 					timeout_ms: limit,
 					job: {
 						twin: job.twin ? twin_out : null,

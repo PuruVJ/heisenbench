@@ -7,6 +7,7 @@ import { add_units, price_units } from '../units.ts';
 import type { Units } from '../units.ts';
 import type { CaseReport } from '../report.ts';
 import { run_child } from '../measure/spawn.ts';
+import { build_for } from '../transform/env.ts';
 import type { CaseResult } from '../measure/child.ts';
 import type { TimeStats } from '../measure/time.ts';
 import { nnls, r_squared } from './nnls.ts';
@@ -174,17 +175,22 @@ export interface MeasureCorpusOptions {
 /** Count every corpus case here and time it in a plain child. */
 export async function measure_corpus(o: MeasureCorpusOptions): Promise<CorpusPoint[]> {
 	const root = canonical_path(o.root);
+	// the root's build settings, read once: every timing child gets them (transform/env.ts)
+	const build = build_for(root);
 	const report = await run_benches({ files: o.files, root, filter: o.filter, sha: null });
 	const files = o.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 	const times = new Map<string, number[]>();
 	for (let r = 0; r < (o.repeats ?? 3); r++) {
-		const res = await run_child<Array<CaseResult<TimeStats>>>({
-			kind: 'time',
-			roots: [root],
-			files: [files],
-			filter: o.filter ?? null,
-			options: { time_ms: o.time_ms ?? 150, warmup_ms: o.warmup_ms ?? 50 }
-		});
+		const res = await run_child<Array<CaseResult<TimeStats>>>(
+			{
+				kind: 'time',
+				roots: [root],
+				files: [files],
+				filter: o.filter ?? null,
+				options: { time_ms: o.time_ms ?? 150, warmup_ms: o.warmup_ms ?? 50 }
+			},
+			{ build }
+		);
 		for (const c of res) {
 			if (!c.result) throw new Error(`heisenbench: timing ${c.name} failed: ${c.error}`);
 			const key = `${c.file} > ${c.name}`;

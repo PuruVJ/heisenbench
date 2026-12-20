@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { cpSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { run_child } from '../src/measure/spawn.ts';
+import { build_for } from '../src/transform/env.ts';
 import { TIME_METRICS, judge_time } from '../src/measure/time.ts';
 import type { TimeComparison, TimeStats } from '../src/measure/time.ts';
 import { temp_dir, write_files } from './helpers.ts';
@@ -137,12 +138,15 @@ test('A/A on two copies of a tree: no case is judged changed', async () => {
 	});
 	const pr = temp_dir('heisenbench-aa-pr-');
 	cpSync(base, pr, { recursive: true });
-	const t = await run_child<TimeComparison>({
-		kind: 'time_ab',
-		roots: [base, pr],
-		files: [['lib.bench.ts'], ['lib.bench.ts']],
-		options: { repeats: 5, time_ms: 40, warmup_ms: 15 }
-	});
+	const t = await run_child<TimeComparison>(
+		{
+			kind: 'time_ab',
+			roots: [base, pr],
+			files: [['lib.bench.ts'], ['lib.bench.ts']],
+			options: { repeats: 5, time_ms: 40, warmup_ms: 15 }
+		},
+		{ build: build_for(base) }
+	);
 	assert.equal(t.cases.length, 6);
 	const flagged = t.cases.filter((c) =>
 		TIME_METRICS.some((m) => c.verdicts[m].regressed || c.verdicts[m].improved)

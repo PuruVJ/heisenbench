@@ -9,6 +9,7 @@ import type { TimeOptions, TimeStats } from './time.ts';
 import type { BytesOptions, BytesResult } from './alloc.ts';
 import type { LeakOptions, LeakResult } from './leak.ts';
 import { compare_bytes, unknown_bytes } from './elision.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 
 /*
  * The plain-build layers over a counted report: each layer runs its own child (spawn.ts) over the
@@ -41,17 +42,21 @@ async function layer<T>(
 	kind: Layer,
 	o: MeasureOptions,
 	options: object | undefined,
-	report: Report
+	report: Report,
+	build: BuildSettings
 ): Promise<Map<string, CaseResult<T>>> {
 	const root = canonical_path(o.root);
 	try {
-		const res = await run_child<Array<CaseResult<T>>>({
-			kind,
-			roots: [root],
-			files: [rel_files(root, o.files)],
-			filter: o.filter ?? null,
-			options: options ?? {}
-		});
+		const res = await run_child<Array<CaseResult<T>>>(
+			{
+				kind,
+				roots: [root],
+				files: [rel_files(root, o.files)],
+				filter: o.filter ?? null,
+				options: options ?? {}
+			},
+			{ build }
+		);
 		return new Map(res.map((c) => [`${c.file} > ${c.name}`, c]));
 	} catch (e) {
 		const msg = one_line(e);
@@ -72,9 +77,12 @@ function note(c: CaseReport, layer: Layer, why: string): void {
 
 /** Run the plain-build layers and add what they found to the report's cases (in place). */
 export async function measure_layers(report: Report, o: MeasureOptions): Promise<Report> {
+	// one config per run, found from the root wherever this process runs, read once: every layer
+	// child gets the same (transform/env.ts)
+	const build = build_for(canonical_path(o.root));
 	const key = (c: CaseReport) => `${c.file} > ${c.name}`;
 	if (o.layers.includes('time')) {
-		const r = await layer<TimeStats>('time', o, o.time, report);
+		const r = await layer<TimeStats>('time', o, o.time, report, build);
 		for (const c of report.cases) {
 			const t = r.get(key(c));
 			if (!t) continue;
@@ -92,7 +100,7 @@ export async function measure_layers(report: Report, o: MeasureOptions): Promise
 		}
 	}
 	if (o.layers.includes('bytes')) {
-		const r = await layer<BytesResult>('bytes', o, o.bytes, report);
+		const r = await layer<BytesResult>('bytes', o, o.bytes, report, build);
 		for (const c of report.cases) {
 			const b = r.get(key(c));
 			if (!b) continue;
@@ -115,7 +123,7 @@ export async function measure_layers(report: Report, o: MeasureOptions): Promise
 		}
 	}
 	if (o.layers.includes('leaks')) {
-		const r = await layer<LeakResult>('leaks', o, o.leaks, report);
+		const r = await layer<LeakResult>('leaks', o, o.leaks, report, build);
 		for (const c of report.cases) {
 			const l = r.get(key(c));
 			if (!l) continue;

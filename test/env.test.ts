@@ -7,7 +7,7 @@ import { engine_health } from '../src/engine/health.ts';
 import { run_child } from '../src/measure/spawn.ts';
 import type { CaseResult } from '../src/measure/child.ts';
 import type { TimeStats } from '../src/measure/time.ts';
-import { DEFAULT_ENV, define_env } from '../src/transform/env.ts';
+import { DEFAULT_ENV, define_env, build_for } from '../src/transform/env.ts';
 import { BENCH_API, KEYS, cli } from '../src/verify/fixture.ts';
 import { temp_dir, write_files } from './helpers.ts';
 
@@ -165,12 +165,15 @@ test('counted build: import.meta.env reads the production env, and a read costs 
 test('plain build: the time layer reads the same env, dependencies included', async () => {
 	const dir = temp_dir('heisenbench-env-plain-');
 	project(dir, PRODUCTION);
-	const r = await run_child<Array<CaseResult<TimeStats>>>({
-		kind: 'time',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { time_ms: 20, warmup_ms: 5 }
-	});
+	const r = await run_child<Array<CaseResult<TimeStats>>>(
+		{
+			kind: 'time',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { time_ms: 20, warmup_ms: 5 }
+		},
+		{ build: build_for(dir) }
+	);
 	assert.deepEqual(
 		r.map((c) => [c.name, c.error]),
 		[
@@ -201,12 +204,15 @@ test('a project sets its own env in heisenbench.config.ts: both builds read it',
 		steps_of(case_of(r, 'env read'), 'read_env'),
 		steps_of(case_of(r, 'constant'), 'read_constant')
 	);
-	const t = await run_child<Array<CaseResult<TimeStats>>>({
-		kind: 'time',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { time_ms: 20, warmup_ms: 5 }
-	});
+	const t = await run_child<Array<CaseResult<TimeStats>>>(
+		{
+			kind: 'time',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { time_ms: 20, warmup_ms: 5 }
+		},
+		{ build: build_for(dir) }
+	);
 	assert.equal(t.find((c) => c.name === 'flags')?.error, null);
 });
 

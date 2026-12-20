@@ -1,5 +1,12 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	realpathSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -36,15 +43,26 @@ export function write_all(dir: string, files: Files): void {
 	}
 }
 
-/** A key's `lib.ts` of `variant`, with the bench file of `base` (its API path filled in). */
+/**
+ * A key's `lib.ts` of `variant` (as `lib`), with the bench file of `base` (its API path filled
+ * in), and every other `<name>.txt` the variant has as `<name>` (its `heisenbench.config.ts`, a
+ * `.cjs` module it imports).
+ */
 export function key_files(key: string, variant: string, lib = 'lib.ts'): Files {
 	const bench = readFileSync(join(KEYS, key, 'base', 'lib.bench.ts.txt'), 'utf8').replace(
 		'HEISENBENCH_BENCH',
 		BENCH_API
 	);
+	const dir = join(KEYS, key, variant);
+	const files: Files = {};
+	for (const f of readdirSync(dir).sort()) {
+		if (!f.endsWith('.txt') || f === 'lib.ts.txt' || f === 'lib.bench.ts.txt') continue;
+		files[f.slice(0, -'.txt'.length)] = readFileSync(join(dir, f), 'utf8');
+	}
 	return {
-		[lib]: readFileSync(join(KEYS, key, variant, 'lib.ts.txt'), 'utf8'),
-		'lib.bench.ts': bench
+		[lib]: readFileSync(join(dir, 'lib.ts.txt'), 'utf8'),
+		'lib.bench.ts': bench,
+		...files
 	};
 }
 

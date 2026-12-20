@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { serialize } from 'node:v8';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,12 +12,14 @@ import {
 	is_ts,
 	ts_to_js
 } from '../transform/index.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 import { OWN_DIR } from '../own.ts';
 import { register_source_resolve } from '../loader/resolve.ts';
 import { record_transform } from './record-transform.ts';
 import { SIZE_BANDS, load_records, replay, size_band } from './recorder.ts';
 import type { FunctionRecord, ReplayResult } from './recorder.ts';
 import { canonical_path } from '../canonical.ts';
+import { claim_root } from '../loader/one-root.ts';
 
 /*
  * Replaying what a test run recorded (spec 8): the sample files of every test process merged into
@@ -167,16 +169,28 @@ export function read_record_dir(dir: string): FunctionRecord[] {
  * Load every module of `targets` (absolute file -> its id and the function paths to wrap) with the
  * recording transform, in this thread, from now on. Svelte files are compiled for the server
  * (Node cannot load them as they are); everything else loads as Node loads it.
+ *
+ * The hooks load every module of the process, so one process records one root: a second root is
+ * refused (`one process measures one root`) by the guard every in-process loader entry shares
+ * (loader/one-root.ts). Every module is built
+ * with `o.build`, the root's settings as its entry read them when it started (transform/env.ts).
  */
 export function register_record_hooks(
 	targets: ReadonlyMap<string, { id: string; paths: ReadonlySet<string> | undefined }>,
-	/**
-	 * Bench files import private functions (`__heisenbench`): with a root, every source module
-	 * under it (outside node_modules) exports them, the targets with their functions recorded.
-	 */
-	expose_under?: string
+	o: {
+		root: string;
+		build: BuildSettings;
+		/**
+		 * Bench files import private functions (`__heisenbench`): every source module under the
+		 * root (outside node_modules) exports them, the targets with their functions recorded.
+		 */
+		expose: boolean;
+	}
 ): void {
-	const prefix = expose_under === undefined ? null : expose_under.replace(/\/?$/, '/');
+	// one process measures one root, whichever entry claimed it first (loader/one-root.ts)
+	claim_root(o.root);
+	const { build } = o;
+	const prefix = o.expose ? o.root.replace(/\/?$/, '/') : null;
 	// first, so the hooks below see `./x.js` resolved to `./x.ts` and `./core` to `./core.ts`,
 	// as the counting loader does (loader/resolve.ts)
 	register_source_resolve();
@@ -195,16 +209,22 @@ export function register_record_hooks(
 				// a component of a package is compiled like the project's own (Node cannot load one)
 				if (!is_svelte_module(file)) {
 					const r = next(url, context);
-					if (r.source == null || r.format !== 'module' || file.startsWith(OWN_DIR)) return r;
+					const commonjs = r.format === 'commonjs';
+					if (r.source == null || (r.format !== 'module' && !commonjs) || file.startsWith(OWN_DIR))
+						return r;
 					const src =
 						typeof r.source === 'string'
 							? r.source
 							: Buffer.from(r.source as Uint8Array).toString('utf8');
-					const code = define_env(src, file).code;
+					const code = define_env(src, file, null, build.env, build.define, commonjs).code;
 					return code === src ? r : { ...r, source: code, shortCircuit: true };
 				}
 				const out = compile_svelte(readFileSync(file, 'utf8'), file, 'server');
-				return { format: 'module', source: define_env(out.code, file).code, shortCircuit: true };
+				return {
+					format: 'module',
+					source: define_env(out.code, file, null, build.env, build.define).code,
+					shortCircuit: true
+				};
 			}
 			const source = readFileSync(file, 'utf8');
 			const code = define_env(
@@ -213,7 +233,10 @@ export function register_record_hooks(
 					: is_ts(file)
 						? ts_to_js(source, file).code
 						: source,
-				file
+				file,
+				null,
+				build.env,
+				build.define
 			).code;
 			const r = record_transform(code, {
 				filename: file,
@@ -241,6 +264,8 @@ export async function replay_records(
 ): Promise<ReplayResult[]> {
 	// the modules load by their real paths, which the targets are keyed by (canonical.ts)
 	const root = canonical_path(given_root);
+	// the run's config, found from the root wherever this process runs, read once (transform/env.ts)
+	const build = build_for(root);
 	const by_module = new Map<string, FunctionRecord[]>();
 	for (const r of records) {
 		const m = module_of(r.id);
@@ -253,7 +278,7 @@ export async function replay_records(
 			paths: new Set(list.map((r) => r.id.slice(m.length + 3)))
 		});
 	}
-	register_record_hooks(targets);
+	register_record_hooks(targets, { root: resolve(root), build, expose: false });
 	const out: ReplayResult[] = [];
 	for (const [m, list] of [...by_module].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
 		let fns: Record<string, unknown>;

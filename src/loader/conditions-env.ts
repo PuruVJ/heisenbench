@@ -1,15 +1,23 @@
+import { pathToFileURL } from 'node:url';
 import { own_file } from '../own.ts';
+import {
+	CONDITIONS_ENV,
+	has_internal_env,
+	with_internal_env,
+	type EncodedBuild
+} from './internal-env.ts';
 
 /*
  * How `--conditions` reaches the processes Heisenbench starts, without the code under test seeing
- * it. The conditions travel in HEISENBENCH_CONDITIONS; the loader that applies them
- * (loader/conditions.ts) is put first in a child's NODE_OPTIONS by `with_conditions`, and takes
- * itself out of that process's NODE_OPTIONS as it loads. Code that reads NODE_OPTIONS (a package
- * checking `NODE_OPTIONS?.includes(...)`) then reads what the user set, whatever path Heisenbench
- * is installed at. No side effects here: any process may import this.
+ * it. The conditions travel in HEISENBENCH_CONDITIONS (with the alias and `--svelte`, internal-env.ts);
+ * the loader that applies them (loader/conditions.ts) is put first in a child's NODE_OPTIONS by
+ * `with_conditions`, takes those variables out of `process.env`, and takes itself out of that
+ * process's NODE_OPTIONS as it loads. Code that reads NODE_OPTIONS (a package checking
+ * `NODE_OPTIONS?.includes(...)`) or walks `process.env` then reads what the user set, whatever
+ * path Heisenbench is installed at. No side effects here: any process may import this.
  */
 
-export const CONDITIONS_ENV = 'HEISENBENCH_CONDITIONS';
+export { CONDITIONS_ENV };
 
 /** `svelte, browser` -> ['svelte', 'browser']. */
 export function parse_conditions(list: string | undefined): string[] {
@@ -24,9 +32,12 @@ export function parse_conditions(list: string | undefined): string[] {
 	];
 }
 
-/** The loader as a Node flag. */
+/**
+ * The loader as a Node flag. A file URL: NODE_OPTIONS splits on spaces, and a URL has none, so
+ * the flag works wherever Heisenbench is installed.
+ */
 export function conditions_flag(): string {
-	return `--import=${own_file('loader/conditions')}`;
+	return `--import=${pathToFileURL(own_file('loader/conditions')).href}`;
 }
 
 /** NODE_OPTIONS without the loader: what the user set. */
@@ -44,11 +55,19 @@ export function names_loader(options: string | undefined): boolean {
 }
 
 /**
- * The environment for a process Heisenbench starts: with HEISENBENCH_CONDITIONS set, the loader
- * first in its NODE_OPTIONS, before the user's preloads (their imports get the conditions too).
+ * The environment for a process Heisenbench starts: `env` with this process's own variables and
+ * `build` as its build settings (internal-env.ts with_internal_env; the caller always says which
+ * build, null for none), and when it has any, the loader first in its NODE_OPTIONS, before the
+ * user's preloads (their imports get the conditions and the alias too, and none of them sees the
+ * variables).
  */
-export function with_conditions(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	if (parse_conditions(env[CONDITIONS_ENV]).length === 0) return env;
-	const options = without_loader(env.NODE_OPTIONS ?? '');
-	return { ...env, NODE_OPTIONS: `${conditions_flag()} ${options}`.trim() };
+export function with_conditions(
+	env: NodeJS.ProcessEnv,
+	build: EncodedBuild | null,
+	inherit = true
+): NodeJS.ProcessEnv {
+	const all = with_internal_env(env, build, inherit);
+	if (!has_internal_env(all)) return all;
+	const options = without_loader(all.NODE_OPTIONS ?? '');
+	return { ...all, NODE_OPTIONS: `${conditions_flag()} ${options}`.trim() };
 }

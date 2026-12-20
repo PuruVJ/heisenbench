@@ -94,12 +94,15 @@ export async function calibrate_prices(o: CalibratePricesOptions = {}): Promise<
 }> {
 	const keys = o.keys ?? priced_keys();
 	const ns_per_step = o.step_ns ?? (await step_ns({ time_ms: o.time_ms }));
-	const points = await run_child<PricePoint[]>({
-		kind: 'calibrate_prices',
-		roots: [],
-		files: [[]],
-		options: { keys, sizes: o.sizes ?? DEFAULT_SIZES, time_ms: o.time_ms }
-	});
+	const points = await run_child<PricePoint[]>(
+		{
+			kind: 'calibrate_prices',
+			roots: [],
+			files: [[]],
+			options: { keys, sizes: o.sizes ?? DEFAULT_SIZES, time_ms: o.time_ms }
+		},
+		{ build: null }
+	);
 	const fits: Record<string, CurveFit> = {};
 	for (const key of keys) {
 		const pts = points.filter((p) => p.key === key);

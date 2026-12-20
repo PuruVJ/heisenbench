@@ -40,7 +40,17 @@ function files_of(dir: string): Record<string, string> {
 		'HEISENBENCH_BENCH',
 		BENCH_API
 	);
-	return { 'lib.ts': readFileSync(join(dir, 'lib.ts.txt'), 'utf8'), 'lib.bench.ts': bench };
+	// a variant may bring more files: its heisenbench.config.ts (a `define` the PR adds), a `.cjs`
+	// module lib.ts imports
+	const more: Record<string, string> = {};
+	for (const f of readdirSync(dir).sort())
+		if (f.endsWith('.txt') && f !== 'lib.ts.txt' && f !== 'lib.bench.ts.txt')
+			more[f.slice(0, -'.txt'.length)] = readFileSync(join(dir, f), 'utf8');
+	return {
+		'lib.ts': readFileSync(join(dir, 'lib.ts.txt'), 'utf8'),
+		'lib.bench.ts': bench,
+		...more
+	};
 }
 
 function write_all(dir: string, files: Record<string, string>): void {

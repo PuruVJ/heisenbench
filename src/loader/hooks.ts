@@ -1,6 +1,8 @@
 import { LoaderCore } from './core.ts';
 import type { LoaderConfig } from './core.ts';
 import { resolve_source_async } from './resolve.ts';
+import { claim_root } from './one-root.ts';
+import { own_url } from '../own.ts';
 
 /*
  * Loader hooks for `module.register`:
@@ -9,6 +11,13 @@ import { resolve_source_async } from './resolve.ts';
  *   register('heisenbench/hooks', import.meta.url, { data: { root: process.cwd() } });
  *
  * The hooks run off-thread; the counter modules they serve import the runtime on the main thread.
+ * One process measures one root (one-root.ts): this thread claims the root it is given, and
+ * every counter module it serves claims the same root on the main thread when it runs.
+ * Two limits, not hidden:
+ *   - this thread sees a root the main thread claimed only if the claim came before the thread
+ *     started (the first `module.register` of any loader); a later claim it does not see;
+ *   - counted CommonJS loaded through these hooks imports no counter module, so it never claims
+ *     its root on the main thread. Only counted ES modules do.
  */
 
 interface ResolveResult {
@@ -28,12 +37,21 @@ type NextLoad = (url: string, context: object) => Promise<LoadResult>;
 
 let core: LoaderCore | null = null;
 
+/** Prepended to each counter module: the main thread claims this thread's root. */
+let claim = '';
+
+function start(config: LoaderConfig): LoaderCore {
+	const root = claim_root(config.root, { thread: 'hooks' });
+	claim = `import { claim_root } from ${JSON.stringify(own_url('loader/one-root').href)};claim_root(${JSON.stringify(root)});\n`;
+	return new LoaderCore(config);
+}
+
 export function initialize(data: LoaderConfig | undefined): void {
-	core = new LoaderCore(data ?? { root: process.cwd() });
+	core = start(data ?? { root: process.cwd() });
 }
 
 function get_core(): LoaderCore {
-	if (!core) core = new LoaderCore({ root: process.cwd() });
+	if (!core) core = start({ root: process.cwd() });
 	return core;
 }
 
@@ -54,16 +72,20 @@ export async function resolve(
 export async function load(url: string, context: object, next: NextLoad): Promise<LoadResult> {
 	const c = get_core();
 	if (c.is_virtual(url))
-		return { format: 'module', source: c.virtual_source(url), shortCircuit: true };
+		return { format: 'module', source: claim + c.virtual_source(url), shortCircuit: true };
 	if (!c.should_instrument(url)) {
 		if (c.is_plain_typescript(url))
 			return { format: 'module', source: c.plain_typescript(url), shortCircuit: true };
 		const r = await next(url, context);
-		if (r.source == null || r.format !== 'module') return r;
+		if (r.format !== 'module' && r.format !== 'commonjs') return r;
+		// off-thread, CommonJS may come without its source: `define` applies to it too
+		if (r.source == null && r.format !== 'commonjs') return r;
 		const src =
-			typeof r.source === 'string'
-				? r.source
-				: Buffer.from(r.source as Uint8Array).toString('utf8');
+			r.source == null
+				? c.read(url)
+				: typeof r.source === 'string'
+					? r.source
+					: Buffer.from(r.source as Uint8Array).toString('utf8');
 		const source = c.uncounted(url, src, r.format);
 		return source === null ? r : { ...r, source, shortCircuit: true };
 	}

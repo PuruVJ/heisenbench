@@ -1,45 +1,116 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseSync } from 'oxc-parser';
+import { define_text } from './transform/define.ts';
+import { UsageError } from './usage.ts';
+import type {
+	Command,
+	EnvValue,
+	HeisenbenchConfig,
+	ImportMetaEnv,
+	Limit
+} from './define-config.ts';
 
 /*
  * A package's Heisenbench settings: `heisenbench.config.ts`, next to its package.json.
  *
- *   import { defineConfig } from 'heisenbench';
- *   export default defineConfig({ importMetaEnv: { SSR: true } });
+ *   import { defineConfig } from 'heisenbench/config';
+ *   export default defineConfig({ benches: ['bench/**\/*.bench.ts'], define: { __DEV__: false } });
  *
  * The file is read as data, never run: its default export (bare, through `defineConfig(...)`, or
- * with `satisfies` / `as`) must be an object literal of literals. So it needs nothing installed to
+ * with `satisfies` / `as`) must be an object literal of literals (`JSON.stringify(<literal>)`
+ * counts as one: the literal's JSON text). So it needs nothing installed to
  * read (its `import` is never resolved), it reads the same in a sandboxed child, and a config can
- * not do work that changes what a run counts. A config that is not plain data fails out loud.
+ * not do work that changes what a run counts. A config that is not plain data fails out loud, and
+ * so does a key it does not know, by name.
  *
- * The settings it holds:
- *   importMetaEnv   the `import.meta.env` the package's code reads, over the default (transform/env.ts)
+ * One config per run: the nearest `heisenbench.config.ts` at or above the run's root (`--root`,
+ * or the directory the command runs in), searched up no further than the git top level (or the
+ * filesystem root outside git) (find_config). It gives every setting of the run:
+ *
+ *   how the code is built    importMetaEnv, define: the same for every file of the run, in every
+ *                            process it starts (transform/env.ts)
+ *   how a command runs       benches, import, alias, conditions, cache, outDir, isolate, limits:
+ *                            each is the default of a flag where one exists, and the flag
+ *                            replaces it (never merged)
+ *
+ * A config that is not valid is a usage error (the CLI exits 2), named by file and key.
  */
 
 /** The file a package keeps its settings in, beside its package.json. */
 export const CONFIG_FILE = 'heisenbench.config.ts';
 
-export type EnvValue = string | number | boolean | null;
-export type ImportMetaEnv = Readonly<Record<string, EnvValue>>;
+export type { Command, EnvValue, HeisenbenchConfig, ImportMetaEnv, Limit };
+export { defineConfig as define_config } from './define-config.ts';
 
-/** What `heisenbench.config.ts` exports by default. */
-export interface HeisenbenchConfig {
-	/** Keys of `import.meta.env`, merged over the default (a production client build). */
-	readonly importMetaEnv?: ImportMetaEnv;
-}
+/** Every command, for the keys of `limits` (a Record, so a command added to the type is added here). */
+const COMMANDS: Readonly<Record<Command, true>> = {
+	run: true,
+	diff: true,
+	blame: true,
+	upgrade: true,
+	upstream: true,
+	history: true,
+	gc: true,
+	dts: true,
+	receipt: true,
+	'verify-receipt': true,
+	registry: true,
+	health: true,
+	audit: true,
+	growth: true,
+	contracts: true,
+	search: true,
+	time: true,
+	weights: true,
+	coverage: true,
+	inventory: true,
+	replay: true,
+	record: true,
+	unmeasured: true,
+	calibrate: true,
+	verify: true,
+	mutate: true,
+	feel: true,
+	prove: true
+};
 
-const KEYS: ReadonlySet<string> = new Set(['importMetaEnv']);
+/** Each key, and the check that turns what the file wrote into the value. */
+const CHECKS: {
+	readonly [K in keyof HeisenbenchConfig]-?: (v: unknown, where: string) => HeisenbenchConfig[K];
+} = {
+	benches: (v, where) => strings(v, where, 'benches'),
+	import: (v, where) => strings(v, where, 'import'),
+	alias: (v, where) => check_alias(v, where),
+	conditions: (v, where) => {
+		const names = strings(v, where, 'conditions');
+		for (const n of names)
+			if (/[\s,]/.test(n))
+				throw new UsageError(
+					`heisenbench: ${where}: conditions: ${JSON.stringify(n)} is not one name`
+				);
+		return names;
+	},
+	define: (v, where) => check_define(v, where),
+	importMetaEnv: (v, where) => check_env(v, where),
+	cache: (v, where) => path_string(v, where, 'cache'),
+	outDir: (v, where) => path_string(v, where, 'outDir'),
+	isolate: (v, where) => {
+		if (v !== 'file') throw new UsageError(`heisenbench: ${where}: isolate takes 'file'`);
+		return v;
+	},
+	limits: (v, where) => check_limits(v, where)
+};
 
-/** Types a `heisenbench.config.ts` default export; hands back what it is given. */
-export function define_config(config: HeisenbenchConfig): HeisenbenchConfig {
-	return config;
-}
+const KEYS: readonly string[] = Object.keys(CHECKS).sort();
 
 /** `value` as an env (an object of strings, finite numbers, booleans and nulls), or an error. */
-export function check_env(value: unknown, where: string): Record<string, EnvValue> {
-	if (value === null || typeof value !== 'object' || Array.isArray(value))
-		throw new Error(`heisenbench: ${where}: importMetaEnv must be an object`);
+export function check_env(
+	value: unknown,
+	where: string,
+	key = 'importMetaEnv'
+): Record<string, EnvValue> {
+	if (!is_object(value)) throw new UsageError(`heisenbench: ${where}: ${key} must be an object`);
 	const out: Record<string, EnvValue> = {};
 	for (const [k, v] of Object.entries(value)) {
 		const ok =
@@ -48,12 +119,90 @@ export function check_env(value: unknown, where: string): Record<string, EnvValu
 			typeof v === 'boolean' ||
 			(typeof v === 'number' && Number.isFinite(v));
 		if (!ok)
-			throw new Error(
-				`heisenbench: ${where}: importMetaEnv.${k} must be a string, number, boolean or null`
+			throw new UsageError(
+				`heisenbench: ${where}: ${key}.${k} must be a string, number, boolean or null`
 			);
 		out[k] = v as EnvValue;
 	}
 	return out;
+}
+
+/** A name, or names joined by dots: what `define` can replace. */
+const DEFINE_KEY = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+
+function check_define(value: unknown, where: string): Record<string, EnvValue> {
+	const out = check_env(value, where, 'define');
+	for (const [k, v] of Object.entries(out)) {
+		if (define_text(v) === null)
+			throw new UsageError(
+				`heisenbench: ${where}: define.${k}: a string value is JavaScript code, and ${JSON.stringify(v)} is not one expression (the string "production" is '"production"' or JSON.stringify('production'))`
+			);
+		if (!DEFINE_KEY.test(k))
+			throw new UsageError(
+				`heisenbench: ${where}: define.${k}: a key is a name or dotted names, like __DEV__ or process.env.NODE_ENV`
+			);
+		if (k === 'import' || k.startsWith('import.'))
+			throw new UsageError(
+				`heisenbench: ${where}: define.${k}: set import.meta.env with importMetaEnv`
+			);
+	}
+	return out;
+}
+
+function check_alias(value: unknown, where: string): Record<string, string> {
+	if (!is_object(value)) throw new UsageError(`heisenbench: ${where}: alias must be an object`);
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(value)) {
+		if (k === '' || k.startsWith('.') || k.startsWith('/') || isAbsolute(k))
+			throw new UsageError(
+				`heisenbench: ${where}: alias: ${JSON.stringify(k)} is not a bare specifier (relative and absolute imports are never aliased)`
+			);
+		if (typeof v !== 'string' || v === '')
+			throw new UsageError(`heisenbench: ${where}: alias.${k} must be a path or a package name`);
+		out[k] = v;
+	}
+	return out;
+}
+
+function check_limits(value: unknown, where: string): Partial<Record<Command, Limit>> {
+	if (!is_object(value)) throw new UsageError(`heisenbench: ${where}: limits must be an object`);
+	const out: Partial<Record<Command, Limit>> = {};
+	for (const [cmd, limit] of Object.entries(value)) {
+		if (!Object.hasOwn(COMMANDS, cmd))
+			throw new UsageError(`heisenbench: ${where}: limits: unknown command ${cmd}`);
+		if (!is_object(limit))
+			throw new UsageError(
+				`heisenbench: ${where}: limits.${cmd} must be an object, like { timeoutMs: 600000 }`
+			);
+		for (const k of Object.keys(limit))
+			if (k !== 'timeoutMs')
+				throw new UsageError(
+					`heisenbench: ${where}: limits.${cmd}: unknown key ${k} (known: timeoutMs)`
+				);
+		const ms = limit.timeoutMs;
+		if (!(typeof ms === 'number' && Number.isFinite(ms) && ms > 0))
+			throw new UsageError(
+				`heisenbench: ${where}: limits.${cmd}.timeoutMs must be a number above 0`
+			);
+		out[cmd as Command] = { timeoutMs: ms };
+	}
+	return out;
+}
+
+function strings(value: unknown, where: string, key: string): string[] {
+	if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && x !== ''))
+		throw new UsageError(`heisenbench: ${where}: ${key} must be an array of strings`);
+	return value as string[];
+}
+
+function path_string(value: unknown, where: string, key: string): string {
+	if (typeof value !== 'string' || value === '')
+		throw new UsageError(`heisenbench: ${where}: ${key} must be a path`);
+	return value;
+}
+
+function is_object(v: unknown): v is Record<string, unknown> {
+	return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
 interface Node {
@@ -67,20 +216,115 @@ export function read_config(dir: string): HeisenbenchConfig | null {
 	if (!present(file)) return null;
 	const parsed = parseSync(file, readFileSync(file, 'utf8'), { sourceType: 'module', lang: 'ts' });
 	if (parsed.errors.length > 0)
-		throw new Error(`heisenbench: ${file} does not parse: ${parsed.errors[0]!.message}`);
+		throw new UsageError(`heisenbench: ${file} does not parse: ${parsed.errors[0]!.message}`);
 	const exported = (parsed.program.body as unknown as Node[]).find(
 		(n) => n.type === 'ExportDefaultDeclaration'
 	);
-	if (exported === undefined) throw new Error(`heisenbench: ${file} must have a default export`);
+	if (exported === undefined)
+		throw new UsageError(`heisenbench: ${file} must have a default export`);
 	const value = data(unwrap(exported.declaration as Node), file);
-	if (value === null || typeof value !== 'object' || Array.isArray(value))
-		throw new Error(`heisenbench: ${file}: the default export must be an object`);
-	const config = value as Record<string, unknown>;
-	for (const k of Object.keys(config))
-		if (!KEYS.has(k))
-			throw new Error(`heisenbench: ${file}: unknown key ${k} (known: ${[...KEYS].join(', ')})`);
-	if (config.importMetaEnv === undefined) return {};
-	return { importMetaEnv: check_env(config.importMetaEnv, file) };
+	if (!is_object(value))
+		throw new UsageError(`heisenbench: ${file}: the default export must be an object`);
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(value)) {
+		if (!Object.hasOwn(CHECKS, k))
+			throw new UsageError(`heisenbench: ${file}: unknown key ${k} (known: ${KEYS.join(', ')})`);
+		out[k] = CHECKS[k as keyof HeisenbenchConfig](v, file);
+	}
+	return out as HeisenbenchConfig;
+}
+
+/** A config the CLI found, with its paths made absolute. */
+export interface FoundConfig {
+	/** The config file. */
+	readonly file: string;
+	/** The directory its relative paths start from. */
+	readonly dir: string;
+	readonly define?: Readonly<Record<string, EnvValue>>;
+	readonly importMetaEnv?: ImportMetaEnv;
+	readonly benches?: readonly string[];
+	/** Absolute paths. */
+	readonly import?: readonly string[];
+	/** Path values absolute; package names as written. */
+	readonly alias?: Readonly<Record<string, string>>;
+	readonly conditions?: readonly string[];
+	/** Absolute. */
+	readonly cache?: string;
+	/** Absolute. */
+	readonly outDir?: string;
+	readonly isolate?: 'file';
+	readonly limits?: Readonly<Partial<Record<Command, Limit>>>;
+}
+
+/** Whether an alias value names a path (resolved from the config's directory), not a package. */
+export function alias_is_path(value: string): boolean {
+	return (
+		value.startsWith('./') ||
+		value.startsWith('../') ||
+		value === '.' ||
+		value === '..' ||
+		isAbsolute(value)
+	);
+}
+
+/**
+ * The run's config: the nearest `heisenbench.config.ts` at or above `start` (the run's root),
+ * searched up no further than the git top level (the directory with `.git`), or the filesystem
+ * root outside git; its paths made absolute. Null when there is none.
+ */
+export function find_config(start: string): FoundConfig | null {
+	let dir = resolve(start);
+	for (;;) {
+		refuse_package_field(join(dir, 'package.json'));
+		const config = read_config(dir);
+		if (config !== null) return found(config, dir);
+		// the top of the repository: a config above it belongs to something else
+		if (present(join(dir, '.git'))) return null;
+		const up = dirname(dir);
+		if (up === dir) return null;
+		dir = up;
+	}
+}
+
+/** An error when a package.json still sets `heisenbench.importMetaEnv`, which is no longer read. */
+function refuse_package_field(file: string): void {
+	let pkg: unknown;
+	try {
+		// a sandboxed child (prove) may not read above its root: no file there is no config
+		if (!present(file)) return;
+		pkg = JSON.parse(readFileSync(file, 'utf8'));
+	} catch {
+		return;
+	}
+	const hb = (pkg as { heisenbench?: unknown } | null)?.heisenbench;
+	if (hb !== null && typeof hb === 'object' && 'importMetaEnv' in hb)
+		throw new UsageError(
+			`heisenbench: ${file}: heisenbench.importMetaEnv is no longer read; move it to ${CONFIG_FILE} beside it: export default defineConfig({ importMetaEnv: ... })`
+		);
+}
+
+function found(c: HeisenbenchConfig, dir: string): FoundConfig {
+	const abs = (p: string): string => resolve(dir, p);
+	const alias =
+		c.alias === undefined
+			? undefined
+			: Object.fromEntries(
+					Object.entries(c.alias).map(([k, v]) => [k, alias_is_path(v) ? abs(v) : v])
+				);
+	return {
+		file: join(dir, CONFIG_FILE),
+		dir,
+		...(c.define !== undefined && { define: c.define }),
+		...(c.importMetaEnv !== undefined && { importMetaEnv: c.importMetaEnv }),
+		...(c.benches !== undefined && { benches: c.benches }),
+		...(c.import !== undefined && { import: c.import.map(abs) }),
+		...(alias !== undefined && { alias }),
+		...(c.conditions !== undefined && { conditions: c.conditions }),
+		...(c.cache !== undefined && { cache: abs(c.cache) }),
+		...(c.outDir !== undefined && { outDir: abs(c.outDir) }),
+		...(c.isolate !== undefined && { isolate: c.isolate }),
+		...(c.limits !== undefined && { limits: c.limits })
+	};
 }
 
 /**
@@ -117,7 +361,7 @@ function unwrap(n: Node): Node {
 function data(n: Node, file: string): unknown {
 	n = unwrap(n);
 	const not_data = (): never => {
-		throw new Error(
+		throw new UsageError(
 			`heisenbench: ${file}: the config is read as data, so it must be written as a literal (found ${n.type})`
 		);
 	};
@@ -141,6 +385,25 @@ function data(n: Node, file: string): unknown {
 			return (n.elements as Array<Node | null>).map((e) =>
 				e === null || e.type === 'SpreadElement' ? not_data() : data(e, file)
 			);
+		case 'CallExpression': {
+			// `JSON.stringify(<literal>)`, the way a bundler config writes a string define: still
+			// data (the literal's JSON text), never run
+			const callee = n.callee as Node;
+			const args = n.arguments as Node[];
+			const object = callee.object as (Node & { name?: string }) | undefined;
+			const property = callee.property as (Node & { name?: string }) | undefined;
+			if (
+				callee.type === 'MemberExpression' &&
+				!callee.computed &&
+				object?.type === 'Identifier' &&
+				object.name === 'JSON' &&
+				property?.name === 'stringify' &&
+				args.length === 1 &&
+				args[0]!.type !== 'SpreadElement'
+			)
+				return JSON.stringify(data(args[0]!, file));
+			return not_data();
+		}
 		case 'ObjectExpression': {
 			const out: Record<string, unknown> = {};
 			for (const p of n.properties as Node[]) {

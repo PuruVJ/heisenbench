@@ -21,6 +21,7 @@ import type { RankedChange } from '../weight/rank.ts';
 import { coverage_line, sum_costs, traffic_unit } from '../weight/cost.ts';
 import type { RealCost } from '../weight/cost.ts';
 import type { AppWeights } from '../weight/weights.ts';
+import { build_for } from '../transform/env.ts';
 
 /*
  * Which part of a PR made a case slower (spec: blame). Counts are exact, so a tree made of the
@@ -274,6 +275,9 @@ export async function blame_regressions(o: BlameOptions): Promise<BlameResult> {
 	const log = o.log ?? (() => {});
 	const given_root = resolve(o.root);
 	const root = realpathSync(given_root);
+	// one config per run, found from the root wherever this process runs, read once: every
+	// recount gets the same (transform/env.ts)
+	const build = build_for(root);
 	const tolerance = o.tolerance ?? BLAME_TOLERANCE;
 	const max_recounts = o.max_recounts ?? BLAME_MAX_RECOUNTS;
 	const budget_ms = o.budget_ms ?? BLAME_BUDGET_MS;
@@ -323,6 +327,7 @@ export async function blame_regressions(o: BlameOptions): Promise<BlameResult> {
 				job_file: join(work, 'counts', `${hash}.job.json`),
 				node_args,
 				env,
+				build,
 				timeout_ms: Math.min(CHILD_LIMIT_MS, Math.max(60_000, budget_ms - (Date.now() - started)))
 			});
 		} catch (e) {

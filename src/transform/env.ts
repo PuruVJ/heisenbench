@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import MagicString from 'magic-string';
+import { resolve } from 'node:path';
 import { parseSync } from 'oxc-parser';
 import remapping from '@jridgewell/remapping';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
-import { CONFIG_FILE, read_config, type EnvValue, type ImportMetaEnv } from '../config.ts';
+import { find_config, type EnvValue, type FoundConfig, type ImportMetaEnv } from '../config.ts';
+import { BUILD_ENV, encode_build, internal_env, set_internal_env } from '../loader/internal-env.ts';
+import { define_edits, define_roots } from './define.ts';
 
 /*
  * `import.meta.env`, the way Vite gives it to code it builds. Vite replaces it statically (its
@@ -26,10 +27,14 @@ import { CONFIG_FILE, read_config, type EnvValue, type ImportMetaEnv } from '../
  * Dependencies are rewritten too: a production build (`vite build`) defines every module it
  * bundles, node_modules included. Heisenbench's own files never read it.
  *
- * The env models a production client build. A package changes it in its heisenbench.config.ts
- * (src/config.ts), merged over the default; the nearest one above a file is the one it reads:
+ * The env models a production client build. A project changes it in its heisenbench.config.ts
+ * (src/config.ts), merged over the default. One config per run: the run's (config.ts
+ * find_config), the same for every file and in every process the run starts:
  *
  *   export default defineConfig({ importMetaEnv: { SSR: true, VITE_API: '/api' } });
+ *
+ * The same config's `define` (define.ts) is applied in the same pass: global names and dotted
+ * names replaced by literals, with the same padding and maps. With no `define`, nothing changes.
  */
 
 /** The config key a package sets its env with. */
@@ -46,46 +51,99 @@ export const DEFAULT_ENV: ImportMetaEnv = Object.freeze({
 	SSR: false
 });
 
-/** The env each directory's code sees (from the nearest heisenbench.config.ts). */
-const env_of_dir = new Map<string, ImportMetaEnv>();
-
-/** The env a file's `import.meta.env` reads. */
-export function env_for(filename: string): ImportMetaEnv {
-	const walked: string[] = [];
-	let dir = dirname(filename);
-	let found: ImportMetaEnv | undefined;
-	while (found === undefined) {
-		const known = env_of_dir.get(dir);
-		if (known !== undefined) {
-			found = known;
-			break;
-		}
-		walked.push(dir);
-		refuse_package_field(join(dir, 'package.json'));
-		const config = read_config(dir);
-		if (config !== null) found = Object.freeze({ ...DEFAULT_ENV, ...config.importMetaEnv });
-		else if (dirname(dir) === dir) found = DEFAULT_ENV;
-		else dir = dirname(dir);
-	}
-	for (const d of walked) env_of_dir.set(d, found);
-	return found;
+/** How the run's code is built. */
+export interface BuildSettings {
+	env: ImportMetaEnv;
+	define: Readonly<Record<string, EnvValue>>;
 }
 
-/** An error when a package.json still sets `heisenbench.importMetaEnv`, which is no longer read. */
-function refuse_package_field(file: string): void {
-	let pkg: unknown;
-	try {
-		// a sandboxed child (prove) may not read above its root: no file there is no config
-		if (!existsSync(file)) return;
-		pkg = JSON.parse(readFileSync(file, 'utf8'));
-	} catch {
-		return;
+/** The build settings a config gives (the defaults with none). */
+export function build_of(
+	config: Pick<FoundConfig, 'importMetaEnv' | 'define'> | null
+): BuildSettings {
+	return Object.freeze({
+		env: Object.freeze({ ...DEFAULT_ENV, ...config?.importMetaEnv }),
+		define: Object.freeze({ ...config?.define })
+	});
+}
+
+let parsed: { json: string; build: BuildSettings } | null = null;
+/** The no-root fallback: the config of each directory this process has run the transform in. */
+const by_cwd = new Map<string, BuildSettings>();
+
+function from_json(json: string): BuildSettings {
+	if (parsed?.json !== json) {
+		const v = JSON.parse(json) as { env: ImportMetaEnv; define: Record<string, EnvValue> };
+		parsed = { json, build: build_of({ importMetaEnv: v.env, define: v.define }) };
 	}
-	const hb = (pkg as { heisenbench?: unknown } | null)?.heisenbench;
-	if (hb !== null && typeof hb === 'object' && ENV_KEY in hb)
-		throw new Error(
-			`heisenbench: ${file}: heisenbench.${ENV_KEY} is no longer read; move it to ${CONFIG_FILE} beside it: export default defineConfig({ ${ENV_KEY}: ... })`
-		);
+	return parsed.build;
+}
+
+/*
+ * Build settings never live in one process-wide value that roots take turns setting. There are
+ * two kinds:
+ *
+ *   - the command's: the CLI sets them once, from its run's config, before any code loads
+ *     (set_build); a process Heisenbench started gets them in its environment (HEISENBENCH_BUILD).
+ *     They are fixed for the life of the process, and they win over any root.
+ *   - a root's (build_for): an entry that takes a root (runBenches, measureLayers, engineHealth,
+ *     blameRegressions, ...) reads them once, when it starts, and hands that value to every
+ *     process it starts (proc.ts run_process `build`) and to every loader it registers. Two
+ *     entries on two roots at once, in one process, each keep their own.
+ *
+ * Only a call that has no root at all (`heisenbench/transform`: define_env, define_commonjs with
+ * no settings given) uses a default (settings()): the command's, else the config of the
+ * directory the process is in at the call.
+ */
+
+/** The command's build settings (set_build, or HEISENBENCH_BUILD from the process that started this one), or null. */
+export function command_build(): BuildSettings | null {
+	const json = internal_env(BUILD_ENV);
+	return json === undefined ? null : from_json(json);
+}
+
+/**
+ * The build settings of a call with no root: the command's, else the config at or above the
+ * directory this process is in (`process.cwd()` at the call), else the defaults.
+ */
+function settings(): BuildSettings {
+	const own = command_build();
+	if (own !== null) return own;
+	const cwd = process.cwd();
+	let b = by_cwd.get(cwd);
+	if (b === undefined) by_cwd.set(cwd, (b = build_of(find_config(cwd))));
+	return b;
+}
+
+/**
+ * The run's config (null: none) sets how every file is built, in this process and every process
+ * it starts. The CLI calls it once, before any code loads.
+ */
+export function set_build(config: FoundConfig | null): void {
+	set_internal_env(BUILD_ENV, encode_build(build_of(config)));
+}
+
+/**
+ * The build settings of work on `root`: the command's when it set them, else the config at or
+ * above `root`, wherever this process runs. Changes nothing: an entry reads it once and passes
+ * the value on (to run_process, to the loader it registers).
+ */
+export function build_for(root: string): BuildSettings {
+	return command_build() ?? build_of(find_config(resolve(root)));
+}
+
+/**
+ * The env `import.meta.env` reads in a call with no root (`heisenbench/transform`): the
+ * command's, else that of the config at or above the directory this process is in, else the
+ * default. `filename` does not change it (one config per run).
+ */
+export function env_for(_filename?: string): ImportMetaEnv {
+	return settings().env;
+}
+
+/** The `define` of a call with no root, found as {@link env_for} finds its env (empty when the config sets none). */
+export function define_for(_filename?: string): Readonly<Record<string, EnvValue>> {
+	return settings().define;
 }
 
 interface Node {
@@ -155,18 +213,34 @@ function object_literal(env: ImportMetaEnv): string {
 
 /**
  * JavaScript `code` (TypeScript already stripped or compiled, Svelte already compiled) with
- * `import.meta.env` replaced by `env`, and the map from it back to the source: `map` (the map
- * `code` already has, or null) chained with the rewrite's own when a replacement changed a length.
- * Unchanged, the same `code` and `map` come back.
+ * `import.meta.env` replaced by `env` and the reads `define` names by its literals, and the map
+ * from it back to the source: `map` (the map `code` already has, or null) chained with the
+ * rewrite's own when a replacement changed a length. Unchanged, the same `code` and `map` come back.
+ *
+ * `commonjs`: the code is a CommonJS module. It has no `import.meta`, and `define` applies to it
+ * as it does to an ES module (a bundler defines every module it bundles). Code whose format the
+ * caller does not know is read as an ES module, and as CommonJS when it does not parse as one.
  */
 export function define_env(
 	code: string,
 	filename: string,
 	map: SourceMapInput | null = null,
-	env: ImportMetaEnv = env_for(filename)
+	env: ImportMetaEnv = env_for(filename),
+	define: Readonly<Record<string, EnvValue>> = define_for(filename),
+	commonjs = false
 ): { code: string; map: SourceMapInput | null } {
-	if (!MAY_READ.test(code)) return { code, map };
-	const parsed = parseSync(filename, code, { sourceType: 'module', lang: 'js' });
+	const reads_define = [...define_roots(define)].some((r) => code.includes(r));
+	let reads_env = !commonjs && MAY_READ.test(code);
+	if (!reads_env && !reads_define) return { code, map };
+	let parsed = parseSync(filename, code, {
+		sourceType: commonjs ? 'commonjs' : 'module',
+		lang: 'js'
+	});
+	if (parsed.errors.length > 0 && !commonjs && reads_define) {
+		// CommonJS (`return` at the top, `with`, an octal literal): no `import.meta` in it
+		parsed = parseSync(filename, code, { sourceType: 'commonjs', lang: 'js' });
+		reads_env = false;
+	}
 	if (parsed.errors.length > 0) return { code, map };
 	const edits: Array<[number, number, string]> = [];
 	// `parent_written`: the parent is itself a write target (`import.meta.env.X = 1`)
@@ -198,7 +272,12 @@ export function define_env(
 				walk(child, n, written, writes(n, k, written));
 		}
 	};
-	walk(parsed.program, null, false, false);
+	if (reads_env) walk(parsed.program, null, false, false);
+	// a define read is never inside an `import.meta.env` one: those hold no names but import.meta
+	if (reads_define)
+		edits.push(
+			...define_edits(parsed.program as unknown as Parameters<typeof define_edits>[0], define)
+		);
 	if (edits.length === 0) return { code, map };
 	const s = new MagicString(code);
 	let moved = false;
@@ -219,4 +298,13 @@ export function define_env(
 	if (map === null) return { code: out, map: own };
 	const chained = remapping([own, map] as Parameters<typeof remapping>[0], () => null);
 	return { code: out, map: chained as unknown as SourceMapInput };
+}
+
+/** {@link define_env} for a CommonJS module: `define` only (it has no `import.meta`). */
+export function define_commonjs(
+	code: string,
+	filename: string,
+	map: SourceMapInput | null = null
+): { code: string; map: SourceMapInput | null } {
+	return define_env(code, filename, map, env_for(filename), define_for(filename), true);
 }

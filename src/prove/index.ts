@@ -21,6 +21,7 @@ import { canonical_function, load_weights_list } from '../weight/weights.ts';
 import type { AppWeights } from '../weight/weights.ts';
 import { run_process } from '../proc.ts';
 import type { ProcessError } from '../proc.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 import { unified_diff } from './diff.ts';
 import { unsafe_reason } from './safety.ts';
 import { SpliceError, splice } from './splice.ts';
@@ -528,6 +529,8 @@ export async function samples_of(
 	o: ProveOptions,
 	t: Target
 ): Promise<{ samples: Sample[]; calls: number; too_deep: number }> {
+	// the root's build settings, read once: the child gets them (transform/env.ts)
+	const build = build_for(canonical_path(o.root));
 	const lists: FunctionRecord[][] = [];
 	for (const dir of o.records ?? []) lists.push(read_record_dir(dir));
 	if (o.bench && o.bench.length > 0) {
@@ -542,7 +545,7 @@ export async function samples_of(
 				scales: o.sizes ?? DEFAULTS.sizes,
 				out
 			};
-			await child(job, dir, null, o.timeout_ms ?? DEFAULTS.timeout_ms);
+			await child(job, dir, null, o.timeout_ms ?? DEFAULTS.timeout_ms, build);
 			lists.push(load_records(out));
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -628,7 +631,8 @@ async function child(
 	job: ProveJob | RecordJob,
 	dir: string,
 	sandbox: { root: string } | null,
-	timeout_ms: number
+	timeout_ms: number,
+	build: BuildSettings
 ): Promise<void> {
 	const job_file = join(dir, 'job.bin');
 	writeFileSync(job_file, serialize(job));
@@ -653,6 +657,7 @@ async function child(
 	}
 	try {
 		await run_process(process.execPath, [...flags, own_file('prove/child'), job_file], {
+			build,
 			cwd: sandbox?.root ?? job.root,
 			timeout_ms
 		});
@@ -687,6 +692,8 @@ async function run_child_job(
 	samples: Sample[],
 	candidate: { file: string; source: string } | null
 ): Promise<ProveChildResult> {
+	// the root's build settings, read once: the child gets them (transform/env.ts)
+	const build = build_for(canonical_path(o.root));
 	const dir = job_dir();
 	try {
 		const out = join(dir, 'out.bin');
@@ -707,7 +714,7 @@ async function run_child_job(
 			out
 		};
 		writeFileSync(out, '');
-		await child(job, dir, { root: job.root }, o.timeout_ms ?? DEFAULTS.timeout_ms);
+		await child(job, dir, { root: job.root }, o.timeout_ms ?? DEFAULTS.timeout_ms, build);
 		return deserialize(readFileSync(out)) as ProveChildResult;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

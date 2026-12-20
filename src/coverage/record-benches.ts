@@ -7,6 +7,7 @@ import { one_line } from '../report.ts';
 import type { LoadError } from '../report.ts';
 import { recorder } from './recorder.ts';
 import { register_record_hooks } from './replay-run.ts';
+import { build_for } from '../transform/env.ts';
 import { canonical_path } from '../canonical.ts';
 
 /*
@@ -54,7 +55,8 @@ export async function record_benches(o: RecordBenchesOptions): Promise<Recorded>
 				{ id: m, paths: new Set(paths) }
 			])
 		),
-		root
+		// the root's build settings, read once (transform/env.ts)
+		{ root, build: build_for(root), expose: true }
 	);
 	const wanted = o.names ? new Set(o.names) : null;
 	recorder.reset();

@@ -113,7 +113,8 @@ export async function counted_build(o: CountedBuildOptions): Promise<CountedBuil
 		vite,
 		['build', '--config', COUNTED_CONFIG, '--logLevel', 'warn'],
 		dir,
-		with_conditions({ ...process.env, ...o.env, NODE_ENV: 'production' })
+		// Vite builds the app: `import.meta.env` and `define` are its business, not Heisenbench's
+		with_conditions({ ...process.env, ...o.env, NODE_ENV: 'production' }, null)
 	);
 	const ms = Math.round(performance.now() - t0);
 	const server_dir = join(dir, '.svelte-kit', 'output', 'server');

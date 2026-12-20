@@ -20,6 +20,8 @@ import type { SourceMapInput } from '@jridgewell/trace-mapping';
 import { load_prices } from '../prices.ts';
 import { OWN_DIR } from '../own.ts';
 import { svelte_output } from './svelte.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
+import { canonical_path } from '../canonical.ts';
 
 export interface LoaderConfig {
 	/** Report paths are relative to this directory. */
@@ -163,6 +165,22 @@ export class LoaderCore {
 
 	constructor(config: LoaderConfig) {
 		this.config = config;
+		// one config per run, found from the root, wherever this process runs (unless a command
+		// or the process that started this one set it), read once: every module it loads gets it
+		this.#build = build_for(canonical_path(config.root));
+	}
+
+	/** The `import.meta.env` and `define` this loader builds with: its root's. */
+	#build: BuildSettings;
+
+	/** `code` with this loader's `import.meta.env` and `define` applied (transform/env.ts). */
+	#define(
+		code: string,
+		file: string,
+		map: SourceMapInput | null,
+		commonjs: boolean
+	): { code: string; map: SourceMapInput | null } {
+		return define_env(code, file, map, this.#build.env, this.#build.define, commonjs);
 	}
 
 	/**
@@ -307,22 +325,27 @@ export class LoaderCore {
 	plain_typescript(url: string): string {
 		const file = fileURLToPath(url);
 		const ts = ts_to_js(this.read(url), file);
-		const out = define_env(ts.code, file, ts.map);
+		const out = this.#define(ts.code, file, ts.map, false);
 		const code = this.config.virtual_paths ? virtualize_meta(out.code, file) : out.code;
 		return out.map === null ? code : code + inline_map(out.map as object);
 	}
 
 	/**
-	 * An ES module that is not counted (a bench file in JavaScript, a dependency left out of
-	 * `deps`) as it loads: `import.meta.env` defined, and `import.meta` virtual for a module of the
-	 * root (`meta_only`). Null when it loads as it is: CommonJS, Heisenbench's own files, or
-	 * nothing to change.
+	 * A module that is not counted (a bench file in JavaScript, a dependency left out of `deps`)
+	 * as it loads: `import.meta.env` and `define` defined (CommonJS: `define`), and `import.meta`
+	 * virtual for an ES module of the root (`meta_only`). Null when it loads as it is:
+	 * Heisenbench's own files, another format, or nothing to change.
 	 */
 	uncounted(url: string, source: string, format: string | null | undefined): string | null {
-		if (format !== 'module' || !url.startsWith('file:')) return null;
+		if ((format !== 'module' && format !== 'commonjs') || !url.startsWith('file:')) return null;
 		const file = fileURLToPath(url);
 		if (this.is_own(file)) return null;
-		const out = define_env(source, file);
+		if (format === 'commonjs') {
+			const out = this.#define(source, file, null, true);
+			if (out.code === source) return null;
+			return out.map === null ? out.code : out.code + inline_map(out.map as object);
+		}
+		const out = this.#define(source, file, null, false);
 		const code = this.meta_only(url, format) ? virtualize_meta(out.code, file) : out.code;
 		if (code === source) return null;
 		return out.map === null ? code : code + inline_map(out.map as object);
@@ -370,8 +393,8 @@ export class LoaderCore {
 		} else if (format !== 'module' && !(format == null && guess_format(filename) === 'module')) {
 			return null;
 		}
-		// `import.meta` is a syntax error in CommonJS
-		if (!commonjs) ({ code, map: input_map } = define_env(code, filename, input_map));
+		// CommonJS gets `define` only: `import.meta` is a syntax error in it
+		({ code, map: input_map } = this.#define(code, filename, input_map, commonjs));
 		let r: ReturnType<typeof transform>;
 		try {
 			r = transform(code, {

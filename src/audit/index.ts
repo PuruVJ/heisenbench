@@ -10,6 +10,7 @@ import type { Report } from '../report.ts';
 import { analyze_audit, kind_of } from './fit.ts';
 import type { AuditInput, AuditReport } from './fit.ts';
 import type { SizeTimes } from './time.ts';
+import { build_for } from '../transform/env.ts';
 import { canonical_path } from '../canonical.ts';
 
 /*
@@ -45,27 +46,33 @@ export async function run_audit(o: AuditOptions): Promise<AuditReport> {
 	const repeats = o.repeats ?? DEFAULT_REPEATS;
 	const log = o.log ?? (() => {});
 	const root = canonical_path(o.root ?? process.cwd());
+	// one config per run, found from the root wherever this process runs, read once: every
+	// timing child gets the same (transform/env.ts)
+	const build = build_for(root);
 	const growth = o.growth ?? (await run_growth({ ...o, sizes, scaled: o.scaled, log }));
 	const files = o.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 	const rounds = new Map<string, number[][]>();
 	const failed: AuditReport['failed'] = [];
 	for (let r = 0; r < repeats; r++) {
-		const res = await run_child<Array<CaseResult<SizeTimes | null>>>({
-			kind: 'audit_time',
-			roots: [root],
-			files: [files],
-			filter: o.filter ?? null,
-			options: {
-				sizes,
-				scaled: o.scaled ?? false,
-				time_ms: o.time_ms ?? 200,
-				warmup_ms: o.warmup_ms ?? 50,
-				// A call at 100x can take seconds: the time budget, not a call count, sets the samples.
-				iterations: 4,
-				warmup_iterations: 2,
-				cpu: false
-			}
-		});
+		const res = await run_child<Array<CaseResult<SizeTimes | null>>>(
+			{
+				kind: 'audit_time',
+				roots: [root],
+				files: [files],
+				filter: o.filter ?? null,
+				options: {
+					sizes,
+					scaled: o.scaled ?? false,
+					time_ms: o.time_ms ?? 200,
+					warmup_ms: o.warmup_ms ?? 50,
+					// A call at 100x can take seconds: the time budget, not a call count, sets the samples.
+					iterations: 4,
+					warmup_iterations: 2,
+					cpu: false
+				}
+			},
+			{ build }
+		);
 		for (const c of res) {
 			const key = case_key(c);
 			if (c.error) {

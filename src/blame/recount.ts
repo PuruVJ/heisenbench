@@ -5,6 +5,7 @@ import { own_file } from '../own.ts';
 import { ProcessError, run_process } from '../proc.ts';
 import { one_line } from '../report.ts';
 import type { Report } from '../report.ts';
+import type { BuildSettings } from '../transform/env.ts';
 
 /*
  * One recount: the named cases of some bench files counted on a scratch tree (tree.ts), in a child
@@ -51,6 +52,11 @@ export interface RecountOptions {
 	/** Node flags for the child (paths into the root are moved to the lane, NODE_OPTIONS too). */
 	node_args: readonly string[];
 	env: NodeJS.ProcessEnv;
+	/**
+	 * The build settings the recount builds code with: those of the caller's root, read once when
+	 * its entry started (transform/env.ts build_for), or null for none of the caller's.
+	 */
+	build: BuildSettings | null;
 	timeout_ms: number;
 	/**
 	 * More of child.ts's job: the mutation layer's twin check, growth, recorded growth, a listing,
@@ -86,6 +92,7 @@ export async function recount(
 			process.execPath,
 			[...move(o.node_args), own_file('blame/child'), o.job_file],
 			{
+				build: o.build,
 				cwd: o.lane,
 				env: { ...o.env, NODE_OPTIONS: move(opts).join(' ') },
 				timeout_ms: o.timeout_ms

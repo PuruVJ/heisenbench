@@ -18,6 +18,7 @@ import {
 	ts_to_js
 } from '../transform/index.ts';
 import { load_prices } from '../prices.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 import type { FunctionMeta } from '../meta.ts';
 import { canonical_function } from './weights.ts';
 import { canonical_path } from '../canonical.ts';
@@ -74,9 +75,13 @@ export class FrameMapper {
 	#prices = load_prices();
 	#real = new Map<string, string>();
 
+	/** The `import.meta.env` and `define` the root's code is built with (transform/env.ts). */
+	#build: BuildSettings;
+
 	constructor(o: FrameMapperOptions) {
 		this.#root = canonical_path(o.root);
 		this.#path_map = o.path_map ?? [];
+		this.#build = build_for(this.#root);
 	}
 
 	/** The file a frame's URL names on this machine, or null (node internals, eval, wasm). */
@@ -160,7 +165,13 @@ export class FrameMapper {
 				code = c.code;
 				input_map = c.map;
 			}
-			({ code, map: input_map } = define_env(code, file, input_map));
+			({ code, map: input_map } = define_env(
+				code,
+				file,
+				input_map,
+				this.#build.env,
+				this.#build.define
+			));
 			const id = module_id(file, this.#root);
 			const r = transform(code, {
 				filename: file.endsWith('.svelte') ? file + '.js' : file,

@@ -67,6 +67,8 @@ async function each<T>(
 
 async function main(): Promise<void> {
 	const job = JSON.parse(readFileSync(process.argv[2], 'utf8')) as Job;
+	// built with the settings the process that started this one gave it (run_child `build`,
+	// HEISENBENCH_BUILD), the same for every module of the job (transform/env.ts)
 	register_plain({ roots: job.roots });
 	const o = job.options ?? {};
 	let result: unknown;

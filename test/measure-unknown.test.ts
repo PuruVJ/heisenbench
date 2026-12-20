@@ -11,6 +11,7 @@ import { UNKNOWN_SHARE, unknown_bytes } from '../src/measure/elision.ts';
 import { unknown_leak } from '../src/measure/leak.ts';
 import { Attributor } from '../src/measure/attribute.ts';
 import { run_child } from '../src/measure/spawn.ts';
+import { build_for } from '../src/transform/env.ts';
 import type { CaseResult } from '../src/measure/child.ts';
 import { tree_files } from '../src/measure/cli.ts';
 import { measure_diff } from '../src/measure/diff.ts';
@@ -184,12 +185,15 @@ writeFileSync(new URL('./lib.ts', import.meta.url), 'export function ( {');
 bench('make', () => lib.make(1000));
 `
 	});
-	const [c] = await run_child<Array<CaseResult<BytesResult>>>({
-		kind: 'bytes',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { warm: 200, runs: 200 }
-	});
+	const [c] = await run_child<Array<CaseResult<BytesResult>>>(
+		{
+			kind: 'bytes',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { warm: 200, runs: 200 }
+		},
+		{ build: build_for(dir) }
+	);
 	assert.equal(c.error, null);
 	const r = c.result!;
 	const lib = r.unmatched.find((u) => u.module === 'lib.ts');
