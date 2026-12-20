@@ -666,6 +666,29 @@ test(
 );
 
 test(
+	"config isolate 'file': a SIGKILL of the command leaves no process of its files alive, even one blocked in its thread",
+	{ skip: process.platform === 'win32' },
+	async () => {
+		const dir = temp_dir('heisenbench-config-isolate-sigkill-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'src/sum.ts': SUM,
+			'a.bench.ts': bench_file({ a: 3 }),
+			'b-hang.bench.ts': HANG(pids),
+			[CONFIG_FILE]: config(`{ benches: ['*.bench.ts'], isolate: 'file' }`)
+		});
+		const { child, done } = start(['run', '--out', 'r.json'], dir);
+		for (let i = 0; i < 600 && !existsSync(pids); i++) await new Promise((r) => setTimeout(r, 100));
+		// the file's process wrote its pids, then blocked: give it a moment to be inside Atomics.wait
+		await new Promise((r) => setTimeout(r, 300));
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		child.kill('SIGKILL');
+		await done;
+		assert.deepEqual(await gone(started), [], 'every process of the run is gone');
+	}
+);
+
+test(
 	'config limits: Ctrl-C of the supervising command leaves no process of its run alive, a blocked layer child and its children included',
 	{ skip: process.platform === 'win32' },
 	async () => {
