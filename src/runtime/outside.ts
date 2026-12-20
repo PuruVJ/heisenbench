@@ -43,8 +43,8 @@ interface Shared {
 	};
 }
 
-// @why one state per process, even when a second copy of this module loads after the wrappers
-// are in: its "real" setImmediate would be a wrapper (test: outside-callbacks.test.ts)
+// One state per process, even if a second copy of this module loads after the wrappers are in:
+// its own "real" setImmediate would be a wrapper, and the window's turns would go to the fake loop.
 const KEY = Symbol.for('heisenbench.outside');
 const shared = ((globalThis as unknown as Record<symbol, Shared | undefined>)[KEY] ??= {
 	open: 0,
@@ -255,8 +255,8 @@ function on_before(id: number): void {
 	w.mark = now;
 }
 
-// @why trackPromises false: promise reactions run inside the turn that resolved them, and
-// tracking every promise of a window would slow each await (test: outside-callbacks.test.ts)
+// trackPromises false: a promise reaction runs inside the event-loop turn that resolved it, so
+// the turn's own callback already marks it; tracking every promise would slow each await.
 const hook = createHook({ before: on_before, trackPromises: false } as HookCallbacks);
 
 /** Start counting steps from outside callbacks for the window that opens now. */
