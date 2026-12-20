@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -730,6 +730,108 @@ test('config root: a loader in the process (runBenches, runGrowth, replayRecords
 		['ok', ['refused', 'heisenbench: one process measures one root'], a.want],
 		replay
 	);
+});
+
+/*
+ * Every entry that loads code in the calling process, as written in the README: "one process
+ * measures one root: a second root is refused". They share one guard, so any entry on root A
+ * then any other entry on root B is refused, with one message, and the same root twice is fine.
+ * runAudit and runRecordedGrowth load through runGrowth's loader, `heisenbench record` through
+ * replayRecords' hooks: the entries below cover their paths.
+ */
+const ONE_ROOT = 'heisenbench: one process measures one root';
+
+/** Each in-process loader entry: what it imports, and a call on a side `x` that returns a promise. */
+const LOADER_ENTRIES: Record<string, { imports: string; call: (x: string) => string }> = {
+	runBenches: {
+		imports: `import { run_benches } from ${SRC('runner.ts')};`,
+		call: (x) => `run_benches({ files: [${x}.file], root: ${x}.root, sha: null })`
+	},
+	runGrowth: {
+		imports: `import { run_growth } from ${SRC('growth/index.ts')};`,
+		call: (x) => `run_growth({ files: [${x}.file], root: ${x}.root, sizes: [1, 2] })`
+	},
+	runSearch: {
+		imports: `import { run_search } from ${SRC('search/index.ts')};`,
+		call: (x) => `run_search({ files: [${x}.file], root: ${x}.root, evals: 2, ms: 2_000 })`
+	},
+	replayRecords: {
+		imports: `import { replay_records } from ${SRC('coverage/replay-run.ts')};`,
+		call: (x) => `replay_records(${x}.root, [])`
+	},
+	registerHeisenbench: {
+		imports: `import { register_heisenbench } from ${SRC('loader/register.ts')};`,
+		call: (x) => `(async () => register_heisenbench({ root: ${x}.root }))()`
+	},
+	// off-thread: registered, then one module of the root loaded through it
+	hooks: {
+		imports: `import { register } from 'node:module';\nimport { pathToFileURL } from 'node:url';`,
+		call: (x) =>
+			`(async () => { register(${SRC('loader/hooks.ts')}, import.meta.url, { data: { root: ${x}.root } }); await import(pathToFileURL(${x}.root + '/src/lib.ts').href); })()`
+	}
+};
+
+/** Run `first` on `a`, then `second` on `b` (or on `a` again), in a fresh process. */
+async function first_then(first: string, second: string, same: boolean): Promise<unknown> {
+	const [a, b] = pair();
+	const dir = join(a.top, 'scripts');
+	mkdirSync(dir, { recursive: true });
+	const script = join(dir, `one-root-${first}-${second}-${same ? 'same' : 'other'}.ts`);
+	const side = (f: Fixture) =>
+		`{ root: ${JSON.stringify(f.root)}, file: ${JSON.stringify(join(f.root, 'lib.bench.ts'))} }`;
+	const e1 = LOADER_ENTRIES[first];
+	const e2 = LOADER_ENTRIES[second];
+	writeFileSync(
+		script,
+		`${[...new Set([e1.imports, e2.imports].join('\n').split('\n'))].join('\n')}
+const a = ${side(a)};
+const b = ${same ? 'a' : side(b)};
+const s = (p) => p.then(() => 'ok', (e) => ['refused', String(e.message)]);
+const one = await s(${e1.call('a')});
+const two = await s(${e2.call('b')});
+console.log(JSON.stringify([one, two]));
+`
+	);
+	const r = await new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
+		const p = spawn(process.execPath, ['--no-warnings', script], { cwd: a.cwd });
+		let stdout = '';
+		let stderr = '';
+		p.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+		p.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+		p.on('close', (status) => done({ status, stdout, stderr }));
+	});
+	assert.equal(r.status, 0, `${first} then ${second} exited ${r.status}\n${r.stdout}\n${r.stderr}`);
+	return JSON.parse(r.stdout.trim().split('\n').at(-1)!);
+}
+
+test('config root: every in-process loader entry shares one root guard: any entry on a root, then any other entry on another root, is refused with one message; on the same root, allowed', async () => {
+	pair();
+	const names = Object.keys(LOADER_ENTRIES);
+	const jobs: Array<[string, string, boolean]> = [];
+	for (const first of names)
+		for (const second of names)
+			if (first !== second) jobs.push([first, second, false], [first, second, true]);
+	const got = new Map<string, unknown>();
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: 4 }, async () => {
+			while (next < jobs.length) {
+				const [first, second, same] = jobs[next++];
+				got.set(
+					`${first} then ${second} (${same ? 'same root' : 'another root'})`,
+					await first_then(first, second, same)
+				);
+			}
+		})
+	);
+	const wrong: string[] = [];
+	for (const [first, second, same] of jobs) {
+		const key = `${first} then ${second} (${same ? 'same root' : 'another root'})`;
+		const want = same ? ['ok', 'ok'] : ['ok', ['refused', ONE_ROOT]];
+		if (JSON.stringify(got.get(key)) !== JSON.stringify(want))
+			wrong.push(`${key}: ${JSON.stringify(got.get(key))}`);
+	}
+	assert.deepEqual(wrong, []);
 });
 
 test('config root: heisenbench/transform with no root builds with the config of the folder the process is in, or the defaults with none, whatever roots other entries worked on', () => {
