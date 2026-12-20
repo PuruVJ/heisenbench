@@ -278,7 +278,12 @@ class RunData {
 
 	#price(u: Parameters<typeof recount_units>[0], steps: number): number | null {
 		if (this.as_counted) return steps;
-		return recount_units(u, this.#prices.prices, this.run.report.unit_terms);
+		return recount_units(
+			u,
+			this.#prices.prices,
+			this.run.report.unit_terms,
+			this.run.report.prices.version
+		);
 	}
 
 	/** A module id of the report as a path in git (the run root may sit below the top level). */

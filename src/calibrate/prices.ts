@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { Bench } from 'tinybench';
-import { builtin_size, builtin_terms } from '../runtime/builtins.ts';
+import { builtin_size, builtin_start, builtin_terms } from '../runtime/builtins.ts';
 import { SIZE_TERMS, load_prices } from '../prices.ts';
 import type { BuiltinModel, BuiltinPrice, Prices, SizeTerm } from '../prices.ts';
 import { CONSTRUCTORS, INPUTS, builtin_function } from './inputs.ts';
@@ -189,8 +189,9 @@ export async function time_builtins(
 		for (let shape = 0; shape < (input.shapes ?? 1); shape++) {
 			for (const size of sizes) {
 				const sample = input.make(size, shape);
+				const from = builtin_start(key, sample.self, sample.args);
 				const result = Reflect.apply(fn, sample.self, sample.args);
-				const n = builtin_size(key, sample.self, sample.args, result);
+				const n = builtin_size(key, sample.self, sample.args, result, from);
 				const terms = builtin_terms(key, sample.self, sample.args, result);
 				const fresh = input.fresh === true;
 				const ns = await time_call(fn, () => input.make(size, shape), fresh, o);

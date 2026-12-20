@@ -206,7 +206,8 @@ a size term: another size the work follows, measured on the call.
 83 µs, so a price per character was 25x too high on long lines and 2.6x too low on short ones.
 Every call keeps its size terms in its units, priced or not, so a price can start using one and
 still recount exactly, and the price audit can test one a price leaves out. 57 built-ins have a
-price today (70 in prices v5, with the native calls below). A few:
+price today (73 in prices v6: the native calls below, and `shift`, `unshift` and `copyWithin`). A
+few:
 
 | Built-in                   | Price                             |
 | -------------------------- | --------------------------------- |
@@ -221,6 +222,24 @@ price today (70 in prices v5, with the native calls below). A few:
 | `JSON.parse`               | 400 + 11 n                        |
 | `RegExp.prototype.exec`    | 109 + 0.1875 n                    |
 | `structuredClone`          | 3120 + 105 n                      |
+
+A built-in that moves elements is sized by the elements it moves, not by the array's length
+(prices v6). `splice` counts the elements it deletes and inserts and, when those two counts
+differ, every element after them, which moves: `items.splice(0, 0, x)` on 100,000 elements is
+100,001, a same-size replacement is 2 at any length, and a splice at the end moves nothing.
+`shift` and `unshift` move every element (`shift`'s price is timed where V8 moves them: below 100
+elements and past about 16,000; in between, V8 can often move where the array starts instead, and
+the price charges more than that takes). `copyWithin` counts the elements it
+copies, and `fill` the ones it fills, not the whole array. Until v6 a `splice` cost 175 steps
+however much it moved, and `shift`, `unshift` and `copyWithin` 4.
+
+| Built-in     | Price (v6)               | n                                 | Time               |
+| ------------ | ------------------------ | --------------------------------- | ------------------ |
+| `splice`     | 138 + 1.25 n             | moved + inserted + deleted        | 14 ns + 0.124 ns n |
+| `shift`      | 25.5 + 1.75 n            | the length before (moved + taken) | 0.17 ns n moved    |
+| `unshift`    | 54.75 + 1.08 n           | the length before + inserted      | 5 ns + 0.108 ns n  |
+| `copyWithin` | 213 + 200 n              | elements copied                   | 20 ns n            |
+| `fill`       | 285 + 4.19 n (as before) | elements filled                   | 0.42 ns n          |
 
 A built-in's key names where it lives: from `globalThis` (`JSON.parse`,
 `Crypto.prototype.getRandomValues`), or from a Node module's exports when it starts with one

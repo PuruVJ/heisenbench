@@ -5,7 +5,7 @@ import { agreement, point_times, read_points } from './points.ts';
 import type { Agreement, PointSet } from './points.ts';
 import { FEATURES, features_of, fit_weights } from './weights.ts';
 import { INPUTS, builtin_function } from './inputs.ts';
-import { builtin_size, builtin_terms } from '../runtime/builtins.ts';
+import { builtin_size, builtin_start, builtin_terms } from '../runtime/builtins.ts';
 
 /*
  * `heisenbench calibrate agree a b`: is the machine quiet enough to calibrate on? Two measurements taken
@@ -70,8 +70,9 @@ function price_costs(p: Prices): Map<string, number> {
 			}
 			for (let shape = 0; shape < shapes; shape++) {
 				const s = input!.make(n, shape);
+				const from = builtin_start(key, s.self, s.args);
 				const result = Reflect.apply(fn!, s.self, s.args);
-				const size = builtin_size(key, s.self, s.args, result);
+				const size = builtin_size(key, s.self, s.args, result, from);
 				const terms = builtin_terms(key, s.self, s.args, result);
 				out.set(`${key} @${n} #${shape}`, builtin_cost(price, size, terms));
 			}

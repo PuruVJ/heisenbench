@@ -1,13 +1,13 @@
 {
-	"version": 5,
+	"version": 6,
 	"note": "Op prices are the seed prices (a step is one simple op), but for `import` and `require` (a dynamic import() and a require() of a module the loader holds, timed like a built-in). A built-in whose key starts with a `node:` module is that module's export; `construct` marks a constructor (`new URL`). Built-in prices are calibrated: each built-in's time over sizes, in steps of `calibration.step_ns` (two consecutive calibrations agreed; see calibration/results.md). Changing any number changes steps on both sides of a comparison, so PR and base are always counted with the same file.",
 	"calibration": {
-		"date": "2026-11-21",
+		"date": "2026-12-20",
 		"step_ns": 0.0997,
 		"machine": {
 			"cpu": "Apple M4 Max",
 			"cores": 16,
-			"os": "darwin 27.0.0",
+			"os": "darwin 27.2.0",
 			"node": "v26.4.0",
 			"v8": "14.6.202.34-node.21"
 		}
@@ -48,7 +48,10 @@
 		"Array.prototype.sort": { "model": "n_log_n", "base": 0, "k": 66 },
 		"Array.prototype.toSorted": { "model": "n_log_n", "base": 0, "k": 65 },
 		"Array.prototype.slice": { "model": "n", "base": 109, "k": 1.1875 },
-		"Array.prototype.splice": { "model": "const", "base": 175, "k": 0 },
+		"Array.prototype.splice": { "model": "n", "base": 138, "k": 1.25 },
+		"Array.prototype.shift": { "model": "n", "base": 25.5, "k": 1.75 },
+		"Array.prototype.unshift": { "model": "n", "base": 54.75, "k": 1.078125 },
+		"Array.prototype.copyWithin": { "model": "n", "base": 213, "k": 200 },
 		"Array.prototype.map": { "model": "n", "base": 150, "k": 53 },
 		"Array.prototype.filter": { "model": "n", "base": 12.75, "k": 69 },
 		"Array.prototype.reduce": { "model": "n", "base": 0, "k": 66 },

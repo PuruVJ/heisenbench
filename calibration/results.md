@@ -207,6 +207,84 @@ once ogygia's bench reaches the loader through `import()` as a built server does
 not). The ranges model is trained again for the new prices hash (`calibrate ranges`, the same
 data and seed).
 
+### Moving elements: prices v6 (2026-12-20)
+
+`Array.prototype.splice` was priced 175 steps whatever it moved (its calibration input deleted
+every element, so the length after the call, its size then, was always 0). An insert at the front
+of 100,000 elements costs about 12 µs; Heisenbench said 175 steps (17 ns) at 16, 10,000 and
+100,000 alike (issue #2, from the 0.4.4 field report). `shift`, `unshift` and `copyWithin` had no
+price: 4 steps, a plain call.
+
+Each is now sized by the elements it moves (`runtime/builtins.ts` SIZES, the length read before
+the call where the call changes it):
+
+| Built-in     | n                                                                  |
+| ------------ | ------------------------------------------------------------------ |
+| `splice`     | deleted + inserted, + every element after them when the two differ |
+| `shift`      | the length before: the n - 1 that move down and the one taken      |
+| `unshift`    | the length before + the elements inserted (none inserted: 0)       |
+| `copyWithin` | the elements copied                                                |
+| `fill`       | the elements filled, not the whole length (its price is unchanged) |
+
+Timed alone on this machine, a splice that moves elements takes 0.12 to 0.13 ns per element
+moved, inserted or deleted, at the front, in the middle, or deleting everything; a same-size
+replacement takes 16 to 23 ns at any length, and an insert at the end as little. `unshift` takes
+0.10 to 0.12 ns an element. `copyWithin` takes 20 ns an element: V8 copies one element at a time.
+
+`shift` is the odd one. V8 moves every other element down (0.13 to 0.2 ns each) below 100
+elements and past about 16,000 (where the backing store is in the large-object space), and for
+any array it cannot trim; in between, it can move where an array starts instead of its elements,
+and a `shift` then takes 25 to 90 ns at any length. Whether it can depends on the elements and on
+the garbage collector's state, not on the code. The price follows the move: `shift` was timed at
+16, 64, 16,384, 32,768 and 65,536 elements (objects), where V8 moves them, so a queue drained by
+`shift` past 16,000 elements counts quadratic, as its time is (6.3 µs a `shift` at 100,000). In
+V8's window the price charges more than the time (8x at 4,096).
+
+**Two calibrations agree.** `heisenbench calibrate prices --keys
+Array.prototype.splice,Array.prototype.unshift,Array.prototype.copyWithin --step-ns 0.0997`, and
+`--keys Array.prototype.shift --sizes 16,64,16384,32768,65536`, run seven times one after the
+other (load average 6 to 8 on 16 cores: other work; runs 5 to 7 with `--time-ms 500`).
+`calibrate agree` on the four prices at 16, 256 and 4,096 and every splice shape (24 prices): the
+pairs before disagreed (1 and 2, 2 and 3, 3 and 4, 5 and 6: median |Δ| 5.4% to 10.9%); runs 6 and
+7 agreed: **median |Δ| 2.77%** (allowed 3%), p90 15.7%, worst `unshift` at 16 (78 vs 66 steps).
+The committed prices are the mean of runs 6 and 7, in steps, quantized as before, with `step_ns`
+kept at 0.0997.
+
+| Built-in     | v5         | v6             | R² (log), runs 6 / 7 |
+| ------------ | ---------- | -------------- | -------------------: |
+| `splice`     | 175        | 138 + 1.25 n   |        0.912 / 0.949 |
+| `shift`      | 4 (a call) | 25.5 + 1.75 n  |        0.982 / 0.977 |
+| `unshift`    | 4 (a call) | 54.75 + 1.08 n |        0.995 / 0.972 |
+| `copyWithin` | 4 (a call) | 213 + 200 n    |        1.000 / 1.000 |
+
+**Evidence.** Each timed again at 16 to 65,536 elements (load average 8 to 9), each price divided
+by the time (1.00x is right):
+
+| Built-in, shape                | v5 price / time | v6 price / time |
+| ------------------------------ | --------------- | --------------- |
+| `splice` insert at the front   | 0.00x to 1.13x  | 0.91x to 1.15x  |
+| `splice` delete at the front   | 0.00x to 0.83x  | 0.74x to 1.05x  |
+| `splice` delete everything     | 0.00x to 0.92x  | 0.28x to 0.93x  |
+| `splice` insert in the middle  | 0.00x to 1.20x  | 0.91x to 1.08x  |
+| `splice` same-size replacement | 0.09x to 0.97x  | 0.07x to 0.78x  |
+| `shift` (objects)              | 0.00x to 0.06x  | 0.84x to 8.05x  |
+| `unshift`                      | 0.00x to 0.04x  | 0.71x to 1.10x  |
+| `copyWithin`                   | 0.00x           | 0.98x to 1.01x  |
+
+Two rows miss past the timed sizes for reasons of the timing, not of the work. A delete of
+everything past 16,384 elements makes a result array in the large-object space (7 to 17 µs).
+The same-size replacement times 18 ns at 16 elements and 193 ns at 65,536 because each call gets
+a freshly built array (the harness times a `fresh` built-in that way): on one array, replaced
+100,000 times in a row, it takes 16 to 23 ns at 16, 4,096 and 65,536 elements alike.
+
+**Counts.** The calibration corpus and every answer key that calls none of the five count the
+same as with v5, byte for byte (41 of the 43 fixtures; the other two are the new splice
+fixtures). `items.splice(0, 0, 42)` costs 164.25 steps at 16, 12,644.25 at 10,000 and 125,144.25
+at 100,000 (180 each before). A v5 report that calls `splice` or `fill` kept their old size and
+is not recounted with v6 (`recount.ts` RESIZED): compare it with a report counted by the same
+version. A v5 report has no units for `shift`, `unshift` or `copyWithin` (they were not priced),
+so it recounts them as the plain calls they were.
+
 ## 3. Weights (steps to nanoseconds)
 
 Fitted on 250 points (the corpus and ogygia's 57 cases, both agreeing sets): **R² 0.91** on the
