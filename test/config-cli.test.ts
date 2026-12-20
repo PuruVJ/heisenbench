@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -421,6 +421,79 @@ test(
 			{ file: 'b-hang.bench.ts', error: 'stopped at the limit of 3000 ms (limits.run.timeoutMs)' }
 		]);
 		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+	}
+);
+
+/** Start the CLI without waiting for it; `done` settles when it exits. */
+function start(args: string[], cwd: string) {
+	const child = spawn(process.execPath, [CLI, ...args], { cwd, stdio: 'ignore' });
+	const done = new Promise<void>((r) => child.once('exit', () => r()));
+	return { child, done };
+}
+
+/** Wait until `file` holds `n` pids (one per line), or fail. */
+async function pids_in(file: string, n: number): Promise<number[]> {
+	for (let i = 0; i < 600; i++) {
+		if (existsSync(file)) {
+			const pids = readFileSync(file, 'utf8').split('\n').filter(Boolean).map(Number);
+			if (pids.length >= n) return pids;
+		}
+		await new Promise((r) => setTimeout(r, 100));
+	}
+	assert.fail(`${file} never held ${n} pids`);
+}
+
+test(
+	'config limits: a SIGKILL of the supervising command leaves no process of its run alive, even one blocked in its thread',
+	{ skip: process.platform === 'win32' },
+	async () => {
+		const dir = temp_dir('heisenbench-config-limits-sigkill-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'hang.bench.ts': HANG(pids),
+			[CONFIG_FILE]: config(`{ limits: { run: { timeoutMs: 600000 } } }`)
+		});
+		const { child, done } = start(['run', 'hang.bench.ts'], dir);
+		for (let i = 0; i < 600 && !existsSync(pids); i++) await new Promise((r) => setTimeout(r, 100));
+		// the bench wrote its pids, then blocked: give it a moment to be inside Atomics.wait
+		await new Promise((r) => setTimeout(r, 300));
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		child.kill('SIGKILL');
+		await done;
+		assert.deepEqual(await gone(started), [], 'every process of the run is gone');
+	}
+);
+
+test(
+	'config limits: Ctrl-C of the supervising command leaves no process of its run alive, a blocked layer child and its children included',
+	{ skip: process.platform === 'win32' },
+	async () => {
+		const dir = temp_dir('heisenbench-config-limits-sigint-');
+		const pids = join(dir, 'pids.txt');
+		const marker = join(dir, 'loaded-once');
+		// the command loads the bench file and goes on; the --measure bytes child that loads it
+		// next starts two processes (one detached) and blocks its thread
+		write_files(dir, {
+			'hang.bench.ts':
+				`import { spawn } from 'node:child_process';\nimport { appendFileSync, existsSync, writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+				`appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n');\n` +
+				`if (existsSync(${JSON.stringify(marker)})) {\n` +
+				`\tconst keep = ['-e', 'setInterval(() => {}, 1000)'];\n` +
+				`\tconst a = spawn(process.execPath, keep, { stdio: 'ignore' });\n` +
+				`\tconst b = spawn(process.execPath, keep, { stdio: 'ignore', detached: true });\n` +
+				`\tappendFileSync(${JSON.stringify(pids)}, a.pid + '\\n' + b.pid + '\\n');\n` +
+				`\tAtomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n` +
+				`} else writeFileSync(${JSON.stringify(marker)}, '');\n` +
+				`bench('one', () => 1);\n`,
+			[CONFIG_FILE]: config(`{ limits: { run: { timeoutMs: 600000 } } }`)
+		});
+		const { child, done } = start(['run', 'hang.bench.ts', '--measure', 'bytes'], dir);
+		// the command, the bytes child, and the two it started
+		const started = await pids_in(pids, 4);
+		await new Promise((r) => setTimeout(r, 300));
+		child.kill('SIGINT');
+		await done;
+		assert.deepEqual(await gone(started), [], 'every process of the run is gone');
 	}
 );
 
