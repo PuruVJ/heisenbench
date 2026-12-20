@@ -78,6 +78,13 @@ export function rel_path(abs: string, root: string): string {
 	return r.split(sep).join('/');
 }
 
+/** `abs` as `<root>/...` (with `..` when it is outside the root), the same in any folder. */
+function root_relative(abs: string, root: string): string {
+	const r = relative(root, abs).split(sep).join('/');
+	const slash = abs.endsWith('/') || abs.endsWith(sep) ? '/' : '';
+	return (r === '' ? '<root>' : `<root>/${r}`) + slash;
+}
+
 export function abs_path(path: string, root: string): string {
 	return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) ? path : join(root, path);
 }
@@ -350,7 +357,14 @@ export interface KeyOptions {
 /** The parts every key of one run shares. */
 export function global_parts(o: KeyOptions, hasher: TreeHasher): Record<string, unknown> {
 	const define = define_for(join(o.root, 'package.json'));
-	const alias = parse_alias(internal_env(ALIAS_ENV));
+	// path targets named from the root, like every other part: the same project in another
+	// folder has the same key
+	const alias = Object.fromEntries(
+		Object.entries(parse_alias(internal_env(ALIAS_ENV))).map(([k, v]) => [
+			k,
+			isAbsolute(v) ? root_relative(v, o.root) : v
+		])
+	);
 	return {
 		schema: CACHE_SCHEMA,
 		engine: engine_version(),
