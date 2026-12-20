@@ -406,7 +406,12 @@ With that file, `npx heisenbench run` needs no arguments. Each key has its own p
   with their own root's config, in every process they start. `runBenches`, `runGrowth`,
   `runSearch`, `replayRecords`, `registerHeisenbench` and `heisenbench/hooks` load the code in
   the calling process, so one process measures one root: whichever of them comes first holds the
-  process, and a second root is refused by any of them. `define_env` from
+  process, and a second root is refused. `runRecordedGrowth` and `runAudit` (unless given a
+  growth report) load through `runGrowth`'s loader, and `calibrateWeights` through `runBenches`,
+  so they hold the process too. Two cases the guard cannot see: a `heisenbench/hooks` thread
+  started before another entry claimed a root (an earlier `module.register` of any loader) does
+  not know that claim; and CommonJS code counted through the hooks never claims its root on the
+  main thread (only counted ES modules do). `define_env` from
   `heisenbench/transform`, given no settings, has no root: it uses the settings of the Heisenbench
   command it runs under when there is one, else the config at or above the folder the process
   is in at the call, else the defaults. Of the keys, only `importMetaEnv` and `define` reach the

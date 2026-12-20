@@ -35,7 +35,7 @@ async function with_command<T>(body: () => T | Promise<T>): Promise<T> {
 	}
 }
 
-test("receipt: the listing child and every recount build the scratch tree with its own settings, none of the command's", async () => {
+test("receipt: the listing child and every recount build the scratch tree with its own build settings (MODE, define), not the command's", async () => {
 	const root = temp_dir('hb-receipt-standalone-');
 	write_files(root, {
 		'package.json': JSON.stringify({ private: true, type: 'module' }),

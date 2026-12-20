@@ -13,6 +13,11 @@ import { own_url } from '../own.ts';
  * The hooks run off-thread; the counter modules they serve import the runtime on the main thread.
  * One process measures one root (one-root.ts): this thread claims the root it is given, and
  * every counter module it serves claims the same root on the main thread when it runs.
+ * Two limits, not hidden:
+ *   - this thread sees a root the main thread claimed only if the claim came before the thread
+ *     started (the first `module.register` of any loader); a later claim it does not see;
+ *   - counted CommonJS loaded through these hooks imports no counter module, so it never claims
+ *     its root on the main thread. Only counted ES modules do.
  */
 
 interface ResolveResult {
