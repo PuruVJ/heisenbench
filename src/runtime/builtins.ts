@@ -262,7 +262,7 @@ export const BUILTIN_RESULTS: Record<string, BuiltinResult> = {
 	'String.prototype.padStart': 'new',
 	'String.prototype.padEnd': 'new',
 	'String.prototype.match': 'new',
-	'String.prototype.matchAll': 'new', // an iterator: result_bytes has no size for it
+	'String.prototype.matchAll': 'new', // an iterator: no size yet (UNSIZED_RESULTS)
 	'RegExp.prototype.exec': 'new',
 	'RegExp.prototype.test': 'none',
 	'JSON.stringify': 'new',
@@ -280,7 +280,7 @@ export const BUILTIN_RESULTS: Record<string, BuiltinResult> = {
 	'Set.prototype.add': 'existing', // the receiver
 	'Set.prototype.has': 'none',
 	'Set.prototype.delete': 'none',
-	// objects and Buffers: result_bytes has no size for them
+	// URL, Hash and Hmac objects and Buffers: no size yet (UNSIZED_RESULTS)
 	URL: 'new',
 	'node:crypto.createHmac': 'new',
 	'node:crypto.Hmac.prototype.update': 'existing', // the receiver
@@ -295,6 +295,20 @@ export const BUILTIN_RESULTS: Record<string, BuiltinResult> = {
 	'Crypto.prototype.getRandomValues': 'existing', // its argument, filled
 	'Crypto.prototype.randomUUID': 'new'
 };
+
+/**
+ * `new` built-ins whose result result_bytes has no size for yet, so it charges 0: an iterator, a
+ * URL, a Hash or Hmac object, a Buffer. (`digest` and `hash` are sized when they return a string,
+ * not yet when they return a Buffer.) Exported for the test that checks every other `new` built-in
+ * is charged for a sample result, and that this list changes only on purpose.
+ */
+export const UNSIZED_RESULTS: readonly string[] = [
+	'String.prototype.matchAll',
+	'URL',
+	'node:crypto.createHmac',
+	'node:crypto.createHash',
+	'node:crypto.randomBytes'
+];
 
 /**
  * Estimated bytes of what a priced built-in allocated for its result (layout.ts): a new array or

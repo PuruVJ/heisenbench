@@ -7,7 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fn_of, load_module, measure, temp_dir, write_files } from './helpers.ts';
 import { array_bytes } from '../src/layout.ts';
 import { builtin_cost, load_prices } from '../src/prices.ts';
-import { BUILTIN_RESULTS, result_bytes } from '../src/runtime/builtins.ts';
+import { createHash, createHmac, hash, randomBytes, randomUUID } from 'node:crypto';
+import { BUILTIN_RESULTS, UNSIZED_RESULTS, result_bytes } from '../src/runtime/builtins.ts';
 import type { CaseReport, FunctionReport } from '../src/report.ts';
 
 /*
@@ -138,7 +139,8 @@ export function backwards(xs: string[]): string {
 	const r2 = await measure(() => m.text(words as never), true);
 	const t = fn_of(r2, 'text');
 	assert.deepEqual(charged(t), [['reduce', 0, 0]], 'reduce made nothing');
-	// the callback is the one allocation; the joins are counted in it, step by step
+	// the callback is the one allocation. reduce charges nothing for the string it hands back, and
+	// `s + x` of two variables is not an allocation site yet, so the joins are counted nowhere
 	assert.deepEqual(
 		t.sites.map((s) => [s.kind, s.count]),
 		[['closure', 1]]
@@ -209,4 +211,84 @@ console.log(JSON.stringify(f.builtins.map((b) => [b.name, b.calls, b.allocations
 	});
 	assert.equal(r.status, 0, r.stderr);
 	assert.deepEqual(JSON.parse(r.stdout), [['toReversed', 1, 1, array_bytes(64)]]);
+});
+
+/** A sample call of a built-in: what `result_bytes` is given (the receiver, the arguments, the result). */
+type Sample = [self: unknown, args: unknown[], result: unknown];
+const on = (self: unknown, f: Function, ...args: unknown[]): Sample => [
+	self,
+	args,
+	Reflect.apply(f, self, args)
+];
+
+/** One call of each `new` built-in, made the way code calls it, its result made by the call. */
+const SAMPLES: Record<string, () => Sample> = {
+	'Array.prototype.toSorted': () => on([3, 1, 2], Array.prototype.toSorted),
+	'Array.prototype.slice': () => on([1, 2, 3], Array.prototype.slice, 1),
+	'Array.prototype.splice': () => on([1, 2, 3], Array.prototype.splice, 0, 1),
+	'Array.prototype.map': () => on([1, 2, 3], Array.prototype.map, (x: number) => x * 2),
+	'Array.prototype.filter': () => on([1, 2, 3], Array.prototype.filter, (x: number) => x > 1),
+	'Array.prototype.flatMap': () => on([1, 2], Array.prototype.flatMap, (x: number) => [x, x]),
+	'Array.prototype.flat': () => on([[1], [2]], Array.prototype.flat),
+	'Array.prototype.join': () => on(['a', 'b'], Array.prototype.join, '-'),
+	'Array.prototype.concat': () => on([1], Array.prototype.concat, [2]),
+	'Array.from': () => on(Array, Array.from, new Set([1, 2])),
+	'String.prototype.split': () => on('a,b,c', String.prototype.split, ','),
+	'String.prototype.slice': () => on('a string', String.prototype.slice, 2),
+	'String.prototype.substring': () => on('a string', String.prototype.substring, 2),
+	'String.prototype.replace': () => on('a string', String.prototype.replace, 'a', 'one'),
+	'String.prototype.replaceAll': () => on('a string', String.prototype.replaceAll, 's', 'S'),
+	'String.prototype.trim': () => on('  a string  ', String.prototype.trim),
+	'String.prototype.toLowerCase': () => on('A String', String.prototype.toLowerCase),
+	'String.prototype.toUpperCase': () => on('A String', String.prototype.toUpperCase),
+	'String.prototype.repeat': () => on('ab', String.prototype.repeat, 3),
+	'String.prototype.padStart': () => on('ab', String.prototype.padStart, 6),
+	'String.prototype.padEnd': () => on('ab', String.prototype.padEnd, 6),
+	'String.prototype.match': () => on('a string', String.prototype.match, /s(t)r/),
+	'String.prototype.matchAll': () => on('a string', String.prototype.matchAll, /s/g),
+	'RegExp.prototype.exec': () => on(/s(t)r/, RegExp.prototype.exec, 'a string'),
+	'JSON.stringify': () => on(JSON, JSON.stringify, { a: [1, 2] }),
+	'JSON.parse': () => on(JSON, JSON.parse, '{"a":[1,2]}'),
+	structuredClone: () => on(globalThis, structuredClone, { a: [1, 2] }),
+	'Object.keys': () => on(Object, Object.keys, { a: 1, b: 2 }),
+	'Object.values': () => on(Object, Object.values, { a: 1, b: 2 }),
+	'Object.entries': () => on(Object, Object.entries, { a: 1, b: 2 }),
+	'Object.fromEntries': () => on(Object, Object.fromEntries, [['a', 1]]),
+	URL: () => [undefined, ['https://example.com/a'], new URL('https://example.com/a')],
+	'node:crypto.createHmac': () => on(undefined, createHmac, 'sha256', 'key'),
+	'node:crypto.Hmac.prototype.digest': () => {
+		const h = createHmac('sha256', 'key').update('data');
+		return on(h, h.digest, 'hex');
+	},
+	'node:crypto.createHash': () => on(undefined, createHash, 'sha256'),
+	'node:crypto.Hash.prototype.digest': () => {
+		const h = createHash('sha256').update('data');
+		return on(h, h.digest, 'hex');
+	},
+	'node:crypto.hash': () => on(undefined, hash, 'sha256', 'data'),
+	'node:crypto.randomBytes': () => on(undefined, randomBytes, 16),
+	'node:crypto.randomUUID': () => on(undefined, randomUUID),
+	'Crypto.prototype.randomUUID': () => on(crypto, crypto.randomUUID)
+};
+
+test('every built-in that makes its result is charged for it, except the few not sized yet', () => {
+	const made = Object.keys(BUILTIN_RESULTS).filter((k) => BUILTIN_RESULTS[k] === 'new');
+	for (const key of made) assert.ok(key in SAMPLES, `${key}: makes its result, needs a sample`);
+	// change this list only on purpose: sizing one of them takes it off (and this test says so)
+	assert.deepEqual([...UNSIZED_RESULTS].sort(), [
+		'String.prototype.matchAll',
+		'URL',
+		'node:crypto.createHash',
+		'node:crypto.createHmac',
+		'node:crypto.randomBytes'
+	]);
+	// every sampled built-in, whatever the table says now: one flipped to `existing` charges 0
+	for (const key of Object.keys(SAMPLES)) {
+		const [self, args, result] = SAMPLES[key]();
+		assert.notEqual(result, self, `${key}: the sample makes a new result`);
+		assert.notEqual(result, args[0], `${key}: the sample makes a new result`);
+		const bytes = result_bytes(key, self, args, result);
+		if (UNSIZED_RESULTS.includes(key)) assert.equal(bytes, 0, `${key} is sized now: unlist it`);
+		else assert.ok(bytes > 0, `${key}: makes its result, charged ${bytes} bytes`);
+	}
 });
