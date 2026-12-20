@@ -1,0 +1,151 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fn_of, load_module, measure } from './helpers.ts';
+import { array_bytes } from '../src/layout.ts';
+import { builtin_cost, load_prices } from '../src/prices.ts';
+import type { CaseReport, FunctionReport } from '../src/report.ts';
+
+/*
+ * A built-in that hands back a value the program already has (a value stored in a Map, an element
+ * of an array, a reduce accumulator) makes nothing new: its result is counted where it was made,
+ * never again at the built-in.
+ */
+
+const { prices } = load_prices();
+
+/** What the built-ins of `f` were charged for their results: [name, allocations, bytes]. */
+const charged = (f: FunctionReport) => f.builtins.map((b) => [b.name, b.allocations, b.bytes]);
+
+const STORED: Array<[string, () => unknown]> = [
+	['an array', () => Array.from({ length: 16 }, (_, i) => i)],
+	['a string', () => 'a stored string, longer than a key'],
+	['an object', () => ({ a: 1, b: [2, 3] })]
+];
+
+test('a Map get hands back the stored value: no new allocation, no bytes', async () => {
+	const m = await load_module(`export function read(m: Map<number, unknown>): unknown {
+	return m.get(1);
+}
+`);
+	for (const [what, make] of STORED) {
+		const stored = make();
+		const map = new Map([[1, stored]]);
+		let got: unknown;
+		const r: CaseReport = await measure(() => {
+			got = m.read(map as never);
+		}, true);
+		assert.equal(got, stored, `${what}: the same value back`);
+		const f = fn_of(r, 'read');
+		// the get is still priced (the wrapper ran): only its result is free
+		assert.deepEqual(
+			f.builtins.map((b) => [b.name, b.calls, b.steps]),
+			[['get', 1, builtin_cost(prices.builtins['Map.prototype.get'], 0)]],
+			what
+		);
+		assert.deepEqual(charged(f), [['get', 0, 0]], `${what}: the get made nothing`);
+		assert.equal(f.allocations, 0, what);
+		assert.equal(f.bytes, 0, what);
+	}
+});
+
+test('a WeakMap get hands back the stored value: no new allocation, no bytes', async () => {
+	const m =
+		await load_module(`export function read(m: WeakMap<object, unknown>, k: object): unknown {
+	return m.get(k);
+}
+`);
+	for (const [what, make] of STORED) {
+		const stored = make();
+		const key = {};
+		const map = new WeakMap([[key, stored]]);
+		let got: unknown;
+		const r = await measure(() => {
+			got = m.read(map as never, key as never);
+		}, true);
+		assert.equal(got, stored, `${what}: the same value back`);
+		const f = fn_of(r, 'read');
+		assert.ok(
+			f.builtins.every((b) => b.allocations === 0 && b.bytes === 0),
+			`${what}: ${JSON.stringify(charged(f))}`
+		);
+		assert.equal(f.allocations, 0, what);
+		assert.equal(f.bytes, 0, what);
+	}
+});
+
+test('Array find hands back an element: no new allocation, no bytes', async () => {
+	const m = await load_module(`export function pick(xs: unknown[], n: number): unknown {
+	return xs.find((x) => (x as { length: number }).length === n);
+}
+`);
+	const rows = [Array.from({ length: 3 }, () => 0), Array.from({ length: 64 }, () => 0)];
+	const words = ['ab', 'a word of some length'];
+	for (const [what, xs, n] of [
+		['an array element', rows, 64],
+		['a string element', words, words[1].length]
+	] as const) {
+		let got: unknown;
+		const r = await measure(() => {
+			got = m.pick(xs as never, n as never);
+		}, true);
+		assert.equal(got, (xs as readonly unknown[])[1], `${what}: the element itself`);
+		const f = fn_of(r, 'pick');
+		assert.deepEqual(charged(f), [['find', 0, 0]], what);
+		// the callback is the one allocation: the element was made before the call
+		assert.deepEqual(
+			f.sites.map((s) => [s.kind, s.count]),
+			[['closure', 1]],
+			what
+		);
+		assert.equal(f.allocations, 1, what);
+	}
+});
+
+test('a reduce accumulator is counted once, where it is made, not again by reduce', async () => {
+	const m = await load_module(`export function collect(xs: number[]): number[] {
+	return xs.reduce((acc, x) => {
+		acc.push(x);
+		return acc;
+	}, [] as number[]);
+}
+export function text(xs: string[]): string {
+	return xs.reduce((s, x) => s + x, '');
+}
+`);
+	const xs = Array.from({ length: 50 }, (_, i) => i);
+	const r = await measure(() => m.collect(xs as never), true);
+	const f = fn_of(r, 'collect');
+	assert.deepEqual(charged(f), [['reduce', 0, 0]], 'reduce made nothing');
+	// the callback and the `[]` literal the accumulator starts as: each made once, by the code
+	assert.deepEqual(
+		f.sites.map((s) => [s.kind, s.count]),
+		[
+			['closure', 1],
+			['array', 1]
+		]
+	);
+	assert.equal(f.allocations, 2, 'every allocation is a site of the code');
+
+	const words = Array.from({ length: 50 }, (_, i) => `word${i}`);
+	const r2 = await measure(() => m.text(words as never), true);
+	const t = fn_of(r2, 'text');
+	assert.deepEqual(charged(t), [['reduce', 0, 0]], 'reduce made nothing');
+	// the callback is the one allocation; the joins are counted in it, step by step
+	assert.deepEqual(
+		t.sites.map((s) => [s.kind, s.count]),
+		[['closure', 1]]
+	);
+	assert.equal(t.allocations, 1, 'every allocation is a site of the code');
+});
+
+test('a built-in that makes a new value is still charged for it, after a get', async () => {
+	const m = await load_module(`export function copy(m: Map<number, number[]>): number[] {
+	return m.get(1)!.slice();
+}
+`);
+	const stored = Array.from({ length: 16 }, (_, i) => i);
+	const r = await measure(() => m.copy(new Map([[1, stored]]) as never), true);
+	const f = fn_of(r, 'copy');
+	const by = Object.fromEntries(f.builtins.map((b) => [b.name, [b.allocations, b.bytes]]));
+	assert.deepEqual(by, { get: [0, 0], slice: [1, array_bytes(16)] });
+});
