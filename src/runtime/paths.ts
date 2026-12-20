@@ -3,6 +3,7 @@ import Module from 'node:module';
 import { dirname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GENERATION } from '../loader/core.ts';
+import { claim_root } from '../loader/one-root.ts';
 import { OWN_DIR } from '../own.ts';
 import { VIRTUAL_ROOT, real_path, virtual_path } from './determinism.ts';
 
@@ -398,10 +399,9 @@ function virtual_require(real: NodeJS.Require, root: string): NodeJS.Require {
  * One process counts one root: a second root throws.
  */
 export function install_paths(root: string, own: (file: string) => boolean = () => false): void {
-	if (installed) {
-		if (installed.root !== root) throw new Error('heisenbench: one process measures one root');
-		return;
-	}
+	// one process measures one root, whichever entry claimed it first (loader/one-root.ts)
+	claim_root(root);
+	if (installed) return;
 	installed = make_service(root, own);
 	(globalThis as unknown as Record<symbol, PathsService>)[PATHS] = installed;
 }

@@ -19,6 +19,7 @@ import { record_transform } from './record-transform.ts';
 import { SIZE_BANDS, load_records, replay, size_band } from './recorder.ts';
 import type { FunctionRecord, ReplayResult } from './recorder.ts';
 import { canonical_path } from '../canonical.ts';
+import { claim_root } from '../loader/one-root.ts';
 
 /*
  * Replaying what a test run recorded (spec 8): the sample files of every test process merged into
@@ -164,15 +165,14 @@ export function read_record_dir(dir: string): FunctionRecord[] {
 	return merge_records(files.map((f) => load_records(join(dir, f))));
 }
 
-const RECORD_ROOT = Symbol.for('heisenbench.record-root');
-
 /**
  * Load every module of `targets` (absolute file -> its id and the function paths to wrap) with the
  * recording transform, in this thread, from now on. Svelte files are compiled for the server
  * (Node cannot load them as they are); everything else loads as Node loads it.
  *
  * The hooks load every module of the process, so one process records one root: a second root is
- * refused (`one process measures one root`), as runBenches refuses one. Every module is built
+ * refused (`one process measures one root`) by the guard every in-process loader entry shares
+ * (loader/one-root.ts). Every module is built
  * with `o.build`, the root's settings as its entry read them when it started (transform/env.ts).
  */
 export function register_record_hooks(
@@ -187,11 +187,8 @@ export function register_record_hooks(
 		expose: boolean;
 	}
 ): void {
-	const g = globalThis as unknown as Record<symbol, string | undefined>;
-	const held = g[RECORD_ROOT];
-	if (held !== undefined && held !== o.root)
-		throw new Error('heisenbench: one process measures one root');
-	g[RECORD_ROOT] = o.root;
+	// one process measures one root, whichever entry claimed it first (loader/one-root.ts)
+	claim_root(o.root);
 	const { build } = o;
 	const prefix = o.expose ? o.root.replace(/\/?$/, '/') : null;
 	// first, so the hooks below see `./x.js` resolved to `./x.ts` and `./core` to `./core.ts`,

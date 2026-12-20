@@ -21,6 +21,7 @@ import { load_prices } from '../prices.ts';
 import { OWN_DIR } from '../own.ts';
 import { svelte_output } from './svelte.ts';
 import { build_for, type BuildSettings } from '../transform/env.ts';
+import { canonical_path } from '../canonical.ts';
 
 export interface LoaderConfig {
 	/** Report paths are relative to this directory. */
@@ -166,7 +167,7 @@ export class LoaderCore {
 		this.config = config;
 		// one config per run, found from the root, wherever this process runs (unless a command
 		// or the process that started this one set it), read once: every module it loads gets it
-		this.#build = build_for(config.root);
+		this.#build = build_for(canonical_path(config.root));
 	}
 
 	/** The `import.meta.env` and `define` this loader builds with: its root's. */

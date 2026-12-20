@@ -404,11 +404,13 @@ With that file, `npx heisenbench run` needs no arguments. Each key has its own p
   `registerHeisenbench`, `engineHealth`, `runGrowth`, ...) builds the code with the config of that
   root, wherever the process runs. Two calls on two roots at once, in one process, each build
   with their own root's config, in every process they start. `runBenches`, `runGrowth`,
-  `runSearch` and `replayRecords` load the code in the calling process, so one process measures
-  one root: a second root is refused. `define_env` from `heisenbench/transform`, given no
-  settings, has no root: it uses the config at or above the folder the process is in at the call,
-  or the defaults with none. Of the keys, only `importMetaEnv` and `define` reach the API; the
-  others go with their flags, which only the CLI has.
+  `runSearch`, `replayRecords`, `registerHeisenbench` and `heisenbench/hooks` load the code in
+  the calling process, so one process measures one root: whichever of them comes first holds the
+  process, and a second root is refused by any of them. `define_env` from
+  `heisenbench/transform`, given no settings, has no root: it uses the settings of the Heisenbench
+  command it runs under when there is one, else the config at or above the folder the process
+  is in at the call, else the defaults. Of the keys, only `importMetaEnv` and `define` reach the
+  API; the others go with their flags, which only the CLI has.
 - Paths in the file are relative to the file.
 - A flag on the command line replaces the key it matches; the two never merge: files given
   replace `benches`, `--import` replaces `import`, `--conditions` replaces `conditions`, `--cache`

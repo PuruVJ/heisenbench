@@ -14,6 +14,7 @@ import { one_line } from '../report.ts';
 import type { LoadError } from '../report.ts';
 import type { CaseWatch } from '../cache/index.ts';
 import { canonical_path } from '../canonical.ts';
+import { claim_root } from '../loader/one-root.ts';
 
 /*
  * Counting a case on an input of our choosing (growth and slow-input search). The case runs in the
@@ -37,12 +38,12 @@ export interface LoadOptions {
 /** Register the counting loader, once per process; the run root. */
 export function register_loader(opts: Pick<LoadOptions, 'root' | 'deps' | 'svelte'>): string {
 	const root = canonical_path(opts.root ?? process.cwd());
+	// one process measures one root, whichever entry claimed it first (loader/one-root.ts)
+	claim_root(root);
 	const g = globalThis as unknown as Record<symbol, string | undefined>;
 	if (g[LOADER] === undefined) {
 		register_heisenbench({ root, deps: opts.deps, svelte: opts.svelte });
 		g[LOADER] = root;
-	} else if (g[LOADER] !== root) {
-		throw new Error('heisenbench: one process measures one root');
 	}
 	return root;
 }

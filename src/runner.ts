@@ -24,6 +24,7 @@ import { CaseCache, RUN_LAYER, run_incremental } from './cache/index.ts';
 import type { CaseWatch } from './cache/index.ts';
 import { svelte_output } from './loader/svelte.ts';
 import { canonical_path } from './canonical.ts';
+import { claim_root } from './loader/one-root.ts';
 
 export interface RunOptions {
 	files: string[];
@@ -74,7 +75,8 @@ function where_lines(frames: readonly string[], all: boolean): string {
 	return frames.map((f) => `\n           at ${f}`).join('');
 }
 
-let registered: { root: string } | null = null;
+/** The counting loader of runBenches is registered in this process. */
+let registered = false;
 
 function git(root: string, args: string[]): string | null {
 	try {
@@ -309,12 +311,12 @@ export async function run_benches(opts: RunOptions): Promise<Report> {
 	const root = canonical_path(opts.root ?? process.cwd());
 	const log = opts.log ?? (() => {});
 	const source_from = opts.source_from ? source_commit(root, opts.source_from) : undefined;
-	// one config per run: the loader registered for the root builds with that root's (loader/core.ts)
+	// one process measures one root, whichever entry claimed it first (loader/one-root.ts); the
+	// loader registered for the root builds with that root's config (loader/core.ts)
+	claim_root(root);
 	if (!registered) {
 		register_heisenbench({ root, deps: opts.deps, svelte: opts.svelte, source_from });
-		registered = { root };
-	} else if (registered.root !== root) {
-		throw new Error('heisenbench: one process measures one root');
+		registered = true;
 	}
 	const rt = get_runtime();
 	const builtins = new Builtins(rt);

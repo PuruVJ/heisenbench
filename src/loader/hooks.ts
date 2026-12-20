@@ -1,6 +1,8 @@
 import { LoaderCore } from './core.ts';
 import type { LoaderConfig } from './core.ts';
 import { resolve_source_async } from './resolve.ts';
+import { claim_root } from './one-root.ts';
+import { own_url } from '../own.ts';
 
 /*
  * Loader hooks for `module.register`:
@@ -9,6 +11,8 @@ import { resolve_source_async } from './resolve.ts';
  *   register('heisenbench/hooks', import.meta.url, { data: { root: process.cwd() } });
  *
  * The hooks run off-thread; the counter modules they serve import the runtime on the main thread.
+ * One process measures one root (one-root.ts): this thread claims the root it is given, and
+ * every counter module it serves claims the same root on the main thread when it runs.
  */
 
 interface ResolveResult {
@@ -28,12 +32,21 @@ type NextLoad = (url: string, context: object) => Promise<LoadResult>;
 
 let core: LoaderCore | null = null;
 
+/** Prepended to each counter module: the main thread claims this thread's root. */
+let claim = '';
+
+function start(config: LoaderConfig): LoaderCore {
+	const root = claim_root(config.root, { thread: 'hooks' });
+	claim = `import { claim_root } from ${JSON.stringify(own_url('loader/one-root').href)};claim_root(${JSON.stringify(root)});\n`;
+	return new LoaderCore(config);
+}
+
 export function initialize(data: LoaderConfig | undefined): void {
-	core = new LoaderCore(data ?? { root: process.cwd() });
+	core = start(data ?? { root: process.cwd() });
 }
 
 function get_core(): LoaderCore {
-	if (!core) core = new LoaderCore({ root: process.cwd() });
+	if (!core) core = start({ root: process.cwd() });
 	return core;
 }
 
@@ -54,7 +67,7 @@ export async function resolve(
 export async function load(url: string, context: object, next: NextLoad): Promise<LoadResult> {
 	const c = get_core();
 	if (c.is_virtual(url))
-		return { format: 'module', source: c.virtual_source(url), shortCircuit: true };
+		return { format: 'module', source: claim + c.virtual_source(url), shortCircuit: true };
 	if (!c.should_instrument(url)) {
 		if (c.is_plain_typescript(url))
 			return { format: 'module', source: c.plain_typescript(url), shortCircuit: true };
