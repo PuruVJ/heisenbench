@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIG_FILE, define_config, read_config } from '../src/config.ts';
+import { CONFIG_FILE, define_config, find_config, read_config } from '../src/config.ts';
 import { defineConfig } from '../src/index.ts';
 import { DEFAULT_ENV, env_for } from '../src/transform/env.ts';
 import { temp_dir, write_files } from './helpers.ts';
 
 const IMPORT = `import { defineConfig } from 'heisenbench';\n`;
+const IMPORT_CONFIG = `import { defineConfig } from 'heisenbench/config';\n`;
 
 test('config: the file is heisenbench.config.ts, and defineConfig hands back what it is given', () => {
 	assert.equal(CONFIG_FILE, 'heisenbench.config.ts');
@@ -106,4 +108,84 @@ test('config: the old package.json heisenbench.importMetaEnv field is refused, p
 		'package.json': JSON.stringify({ heisenbench: { importMetaEnv: { SSR: true } } })
 	});
 	assert.throws(() => env_for(join(dir, 'x.ts')), /heisenbench\.config\.ts/);
+});
+
+test('config: heisenbench/config exports defineConfig, in the source and the published exports', async () => {
+	const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+		exports: Record<string, unknown>;
+		publishConfig: { exports: Record<string, { types: string; default: string }> };
+	};
+	assert.equal(pkg.exports['./config'], './src/define-config.ts');
+	assert.deepEqual(pkg.publishConfig.exports['./config'], {
+		types: './dist/define-config.d.ts',
+		default: './dist/define-config.js'
+	});
+	const entry = (await import('heisenbench/config')) as { defineConfig: typeof defineConfig };
+	assert.equal(entry.defineConfig, defineConfig);
+});
+
+test('config: every key is read and checked; a bad value names its key', () => {
+	const dir = temp_dir('heisenbench-config-keys-');
+	write_files(dir, {
+		[`ok/${CONFIG_FILE}`]: `${IMPORT_CONFIG}export default defineConfig({
+	benches: ['bench/**/*.bench.ts'],
+	import: ['./setup.ts'],
+	alias: { '@': './src', '~lib/': '../lib/', vue: 'vue/dist/vue.esm.js' },
+	conditions: ['svelte', 'browser'],
+	define: { __DEV__: false, 'process.env.NODE_ENV': 'production', N: 1 },
+	importMetaEnv: { SSR: true },
+	cache: '.cache/heisenbench',
+	outDir: 'reports',
+	isolate: 'file',
+	limits: { run: { timeoutMs: 600_000 }, 'verify-receipt': { timeoutMs: 1 } }
+});\n`
+	});
+	assert.deepEqual(read_config(join(dir, 'ok')), {
+		benches: ['bench/**/*.bench.ts'],
+		import: ['./setup.ts'],
+		alias: { '@': './src', '~lib/': '../lib/', vue: 'vue/dist/vue.esm.js' },
+		conditions: ['svelte', 'browser'],
+		define: { __DEV__: false, 'process.env.NODE_ENV': 'production', N: 1 },
+		importMetaEnv: { SSR: true },
+		cache: '.cache/heisenbench',
+		outDir: 'reports',
+		isolate: 'file',
+		limits: { run: { timeoutMs: 600_000 }, 'verify-receipt': { timeoutMs: 1 } }
+	});
+	// the CLI's view: paths from the config's directory, package names as written
+	const found = find_config(join(dir, 'ok'))!;
+	assert.equal(found.file, join(dir, 'ok', CONFIG_FILE));
+	assert.deepEqual(found.import, [join(dir, 'ok/setup.ts')]);
+	assert.deepEqual(found.alias, {
+		'@': join(dir, 'ok/src'),
+		'~lib/': join(dir, 'lib'),
+		vue: 'vue/dist/vue.esm.js'
+	});
+	assert.equal(found.cache, join(dir, 'ok/.cache/heisenbench'));
+	assert.equal(found.outDir, join(dir, 'ok/reports'));
+	// found from a directory below it, and none above the temp root
+	assert.equal(find_config(join(dir, 'ok/a/b'))!.file, found.file);
+	assert.equal(find_config(dir), null);
+	const bad: Array<[string, RegExp]> = [
+		[`{ benches: 'x' }`, /benches must be an array of strings/],
+		[`{ benches: [''] }`, /benches must be an array of strings/],
+		[`{ import: [1] }`, /import must be an array of strings/],
+		[`{ alias: { './x': './y' } }`, /alias: "\.\/x" is not a bare specifier/],
+		[`{ alias: { x: 1 } }`, /alias\.x must be a path or a package name/],
+		[`{ conditions: ['a,b'] }`, /conditions: "a,b" is not one name/],
+		[`{ define: { 'a-b': 1 } }`, /define\.a-b: a key is a name or dotted names/],
+		[`{ define: { 'import.meta.env.X': 1 } }`, /set import\.meta\.env with importMetaEnv/],
+		[`{ define: { X: [1] } }`, /define\.X must be a string, number, boolean or null/],
+		[`{ cache: '' }`, /cache must be a path/],
+		[`{ outDir: 1 }`, /outDir must be a path/],
+		[`{ isolate: 'case' }`, /isolate takes 'file'/],
+		[`{ limits: { runn: { timeoutMs: 1 } } }`, /limits: unknown command runn/],
+		[`{ limits: { run: 5 } }`, /limits\.run must be an object/],
+		[`{ limits: { run: { ms: 5 } } }`, /limits\.run: unknown key ms \(known: timeoutMs\)/],
+		[`{ limits: { run: { timeoutMs: 0 } } }`, /limits\.run\.timeoutMs must be a number above 0/]
+	];
+	for (const [i, [body, error]] of bad.entries()) {
+		write_files(dir, { [`bad${i}/${CONFIG_FILE}`]: `export default ${body};\n` });
+		assert.throws(() => read_config(join(dir, `bad${i}`)), error, body);
+	}
 });
