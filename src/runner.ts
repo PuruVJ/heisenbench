@@ -11,7 +11,7 @@ import { get_runtime, same_counts } from './runtime/index.ts';
 import type { Snapshot } from './runtime/index.ts';
 import { Builtins } from './runtime/builtins.ts';
 import { Determinism } from './runtime/determinism.ts';
-import { outside_callback_error } from './runtime/outside.ts';
+import { outside_callback_error, outside_flushed } from './runtime/outside.ts';
 import type { IoMode } from './runtime/determinism.ts';
 import { REPORT_SCHEMA, build_case_report, environment, error_frames, one_line } from './report.ts';
 import type { LoadError } from './report.ts';
@@ -261,7 +261,7 @@ export async function run_case(
 		watch?.before_window();
 		rt.reset();
 		rt.cap = cap;
-		det.open(mode, () => rt.s[0]);
+		det.open(mode, rt);
 		builtins.install();
 		let failure: unknown = null;
 		let settled = { timers: 0, runaway: false, stuck: false };
@@ -292,6 +292,8 @@ export async function run_case(
 			failure ??= outside_callback_error(case_.name, case_.file);
 		const snap = rt.snapshot();
 		watch?.after_window(snap);
+		// @why teardown sees a setup timer that came due inside the window as fired (test: outside-callbacks.test.ts › a real timer that setup leaves due inside the window runs after it closes and before teardown)
+		await outside_flushed();
 		if (c.teardown) await outside('teardown', () => c.teardown?.(ctx));
 		det.drain_finalizers();
 		if (failure) throw failure;

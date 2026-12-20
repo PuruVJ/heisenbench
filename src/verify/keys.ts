@@ -518,14 +518,17 @@ bench('built', () => built(1000));
  * on 50 fake timers, so the real event loop turns at least 50 times inside it. A timer, a read and
  * a sleep that setup or teardown leaves must wait until the window closes (the case
  * counts its own work); zlib work, which cannot be held back, must fail the case, never count.
+ * A case that awaits a promise its setup's timer resolves goes on and counts only its own work,
+ * while a setup timer nobody awaits, due at the same time, is still not counted.
  */
 function outside_check(): Check {
 	return {
 		layer: 'steps',
 		name: 'outside-callbacks',
-		what: 'a real timer, read or sleep that setup or teardown leaves, due inside the window: not counted; zlib work: the case fails',
+		what: 'a real timer, read or sleep that setup or teardown leaves, due inside the window: not counted; zlib work: the case fails; a case awaiting a setup timer: its own work',
 		planted: true,
-		expect: 'each held-back case = own work, stable; the zlib case fails, naming the window',
+		expect:
+			'each held-back case = own work, stable; the zlib case fails, naming the window; awaits setup timer = awaits settled',
 		exclusive: false,
 		run: async () => {
 			const dir = temp_dir('heisenbench-verify-outside-');
@@ -555,6 +558,9 @@ bench('setup read', own, { setup() { void readFile(new URL(import.meta.url)).the
 bench('setup sleep', own, { setup() { void sleep(1).then(() => work(5000)); block(30); } });
 bench('teardown timer', own, { teardown() { setTimeout(() => work(5000), 1); block(30); } });
 bench('setup gzip', own, { setup() { gzip(Buffer.from('x'), () => work(5000)); block(30); } });
+const after = async (ctx: { p: Promise<unknown> }) => { await ctx.p; work(10); };
+bench('awaits settled', after, { setup: () => ({ p: Promise.resolve() }) });
+bench('awaits setup timer', after, { setup() { setTimeout(() => work(5000), 1); block(2); return { p: new Promise((r) => setTimeout(r, 6)) }; } });
 `
 			});
 			const out = join(dir, 'heisenbench-report.json');
@@ -572,6 +578,8 @@ bench('setup gzip', own, { setup() { gzip(Buffer.from('x'), () => work(5000)); b
 			const own = by.get('own');
 			const held = ['setup timer', 'setup read', 'setup sleep', 'teardown timer'];
 			const gzip = by.get('setup gzip');
+			const settled = by.get('awaits settled');
+			const awaits = by.get('awaits setup timer');
 			const got = r.cases.map((c) =>
 				c.error
 					? `${c.name}: failed${/ran inside it/.test(c.error) ? ' (window)' : ''}`
@@ -587,7 +595,13 @@ bench('setup gzip', own, { setup() { gzip(Buffer.from('x'), () => work(5000)); b
 					);
 				}) &&
 				gzip !== undefined &&
-				/outside the measuring window.*ran inside it/.test(gzip.error ?? '');
+				/outside the measuring window.*ran inside it/.test(gzip.error ?? '') &&
+				settled !== undefined &&
+				settled.error === null &&
+				awaits !== undefined &&
+				awaits.error === null &&
+				awaits.stable &&
+				awaits.totals.steps === settled.totals.steps;
 			return { pass, got: got.join('; ') };
 		}
 	};

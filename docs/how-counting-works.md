@@ -361,12 +361,37 @@ point the real clock picks, and be counted. Real timers (`setTimeout`, `setInter
 `setImmediate`, and `node:timers/promises`), `fs` callbacks and `fs.promises` results, and `fetch`
 that the code outside starts and that come due while the window is open wait until it closes. A
 real timer function kept by reference and called inside the window goes to the fake loop, like the
-global one. Other work started outside (a socket, a worker message, zlib or crypto work) cannot be
-held back: an async hook marks each event-loop callback of a resource made before the window
-opened, and if the steps counted from one are not 0, the measured run fails the case, naming the
-window. The recording run is exempt (its count only sets the replay cap, and a server that setup
-started may answer it). `test/outside-callbacks.test.ts` makes each kind certain to be due inside
-the window.
+global one. A case may still wait on that work: await a promise that `fs.promises`,
+`node:timers/promises` or `fetch` returned to setup, or one that a setup `setTimeout` resolves.
+When the fake loop has nothing left to run and the case has not finished, the window runs what is
+held then, as outside code: the window's clock, randomness, fake timers and IO are lifted while it
+runs, and every counter is put back afterwards, so it adds nothing. The case then goes on, counted.
+Outside work enters the window only at that point, after every fake timer has run, so where the case
+goes on among its own fake timers never depends on the real clock. A `then` callback (or an `await`)
+that the outside code put on such a promise stays held apart from the case's own `await`. While a
+one-shot piece of outside work (a timeout, an immediate, an `fs` callback, a promise) has not ended,
+a case waiting on nothing the fake loop runs is not called stuck; work that may never end (an
+interval, a socket) does not keep it waiting, so a case waiting on that still ends as "never
+finished". Teardown runs
+after every held callback has run. Other work started outside (a socket, a worker message, zlib or
+crypto work, also when a held callback starts it) cannot be held back: an async hook marks each
+event-loop callback of a resource made outside the window, and if the steps counted from one are not
+0, the measured run fails the case, naming the window. The recording run is exempt (its count only
+sets the replay cap, and a server that setup started may answer it). `test/outside-callbacks.test.ts`
+makes each kind certain to be due inside the window.
+
+What this cannot see:
+
+- Work that ends as a V8 task instead of an event-loop callback, such as `WebAssembly.compile` that
+  setup started: its promise settles without a callback the hook sees, so `then` work on it that
+  setup added is counted if it ends inside the window (issue #60).
+- A plain promise that outside code made and resolves from a held callback: when the case waits on
+  held work, the callback runs uncounted, but `then` callbacks and `await`s that the outside code put
+  on that plain promise run right after it and are counted. They are counted the same way in every
+  run when the case awaits that promise; a chain nobody awaits, due while the case waits on other
+  held work, may be counted or not.
+- A case that waits on a held callback while a fake interval keeps the fake loop busy: the loop is
+  never idle, so the callback is not run, and the case ends at the fake-timer cap.
 
 Each case runs three times: a warm-up that records IO, then two measured runs. If the two
 measured counts differ in any function, the case is reported **unstable**. That is a finding: the
