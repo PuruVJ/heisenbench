@@ -174,6 +174,50 @@ test('config conditions: packages resolve with them; --conditions wins', () => {
 	assert.equal(report(join(dir, 'b.json')).cases[0]!.name, 'other');
 });
 
+/** A case that reads every environment variable, and fails on one of Heisenbench's own. */
+const ENV_CASE =
+	`bench('env', () => {\n` +
+	`\tlet n = 0;\n` +
+	`\tfor (const k in process.env) {\n` +
+	`\t\tif (k.startsWith('HEISENBENCH_')) throw new Error('the code under test sees ' + k);\n` +
+	`\t\tn += k.length;\n` +
+	`\t}\n` +
+	`\treturn n;\n` +
+	`});\n`;
+
+test("config: Heisenbench's own environment variables never reach the code under test, so limits, isolate, alias and conditions count the same", () => {
+	const dir = temp_dir('heisenbench-config-env-');
+	write_files(dir, {
+		'src/x.ts': 'export const x = 1;\n',
+		'x.bench.ts': `import { bench } from ${BENCH_API};\nimport { x } from '@/x.ts';\n${ENV_CASE}`
+	});
+	const counts: Record<string, number> = {};
+	for (const [name, body] of Object.entries({
+		plain: `{ alias: { '@': './src' } }`,
+		limits: `{ alias: { '@': './src' }, limits: { run: { timeoutMs: 600000 } } }`,
+		isolate: `{ alias: { '@': './src' }, isolate: 'file' }`,
+		conditions: `{ alias: { '@': './src' }, conditions: ['custom'] }`
+	})) {
+		write_files(dir, { [CONFIG_FILE]: config(body) });
+		// --measure bytes: a child process runs the case too
+		const r = heisenbench(
+			['run', 'x.bench.ts', '--measure', 'bytes', '--out', `${name}.json`],
+			dir
+		);
+		assert.equal(r.code, 0, `${name}: ${r.err}${r.out}`);
+		const c = report(join(dir, `${name}.json`)).cases[0]!;
+		assert.equal(c.error, null, name);
+		assert.equal(c.measure?.errors, undefined, `${name}: ${JSON.stringify(c.measure?.errors)}`);
+		counts[name] = c.totals.steps;
+	}
+	assert.deepEqual(counts, {
+		plain: counts.plain,
+		limits: counts.plain,
+		isolate: counts.plain,
+		conditions: counts.plain
+	});
+});
+
 test('config define: a global read the config defines is its literal before counting, so the dead branch costs nothing', () => {
 	const dir = temp_dir('heisenbench-config-define-');
 	const lib =
@@ -261,8 +305,9 @@ test("config isolate 'file': each bench file counts in a process of its own, and
 	execFileSync('git', ['init', '-q'], { cwd: dir });
 	write_files(dir, {
 		'src/sum.ts': SUM,
-		// a.bench.ts leaves a global behind; in one process b.bench.ts would see it
-		'a.bench.ts': bench_file({ a1: 3, a2: 30 }) + `(globalThis as any).__LEFT = 1;\n`,
+		// a.bench.ts leaves a global behind; in one process b.bench.ts would see it. Its env case
+		// costs a step per variable: a variable of Heisenbench's own would show
+		'a.bench.ts': bench_file({ a1: 3, a2: 30 }) + `(globalThis as any).__LEFT = 1;\n` + ENV_CASE,
 		'b.bench.ts':
 			bench_file({ b: 7 }) +
 			`bench((globalThis as any).__LEFT === 1 ? 'b saw a' : 'b alone', () => 1);\n`,
@@ -279,7 +324,7 @@ test("config isolate 'file': each bench file counts in a process of its own, and
 	write_files(dir, { [CONFIG_FILE]: config(`{ isolate: 'file', benches: ['*.bench.ts'] }`) });
 	const r = heisenbench(['run', '--sha', 'fixed', '--out', 'isolated.json'], dir);
 	assert.equal(r.code, 1, 'c did not load: the run fails');
-	assert.match(r.out, /wrote isolated\.json: 4 cases from 3 file\(s\)/);
+	assert.match(r.out, /wrote isolated\.json: 5 cases from 3 file\(s\)/);
 	assert.ok(!/appended to/.test(r.out), 'no scratch path is printed');
 	assert.equal(
 		readFileSync(join(dir, 'isolated.json'), 'utf8'),
