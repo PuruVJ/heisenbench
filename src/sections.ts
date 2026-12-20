@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { write_json } from './json-out.ts';
-import { relative, resolve, sep } from 'node:path';
+import { relative, sep } from 'node:path';
 import type { FileDiff } from './diff/git.ts';
 import { diff_engine, render_engine_markdown } from './engine/diff.ts';
 import type { EngineDiff } from './engine/diff.ts';
@@ -18,6 +18,7 @@ import type { AuditReport } from './audit/fit.ts';
 import { diff_contracts, render_contracts_diff } from './contracts/index.ts';
 import type { ContractsDiff } from './contracts/index.ts';
 import type { Report } from './report.ts';
+import { canonical_path } from './canonical.ts';
 
 /*
  * The report sections next to the step counts: `engine` (heisenbench health), `growth` (heisenbench growth) and
@@ -75,7 +76,8 @@ export function write_section<K extends Section>(
 		}
 		report.env ??= environment();
 	} else {
-		const root = resolve(info.root);
+		// relative to the git top level, which git names by its real path
+		const root = canonical_path(info.root);
 		const top = git(root, ['rev-parse', '--show-toplevel']);
 		report = {
 			schema: REPORT_SCHEMA,

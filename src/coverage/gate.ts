@@ -17,6 +17,7 @@ import type { FunctionRecord, ReplayResult } from './recorder.ts';
 import { context_path } from '../identity.ts';
 import { read_contracts } from '../contracts/declare.ts';
 import type { Contract, ContractError } from '../contracts/declare.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * Which functions of a source tree have a measurement source (spec 8), and the CI gate on it.
@@ -61,7 +62,9 @@ export interface SourceInventory {
  * Every function of `files` (absolute), as the counting transform names them for `root`, and the
  * complexity contracts they declare.
  */
-export function source_inventory(root: string, files: readonly string[]): SourceInventory {
+export function source_inventory(given_root: string, files: readonly string[]): SourceInventory {
+	// named as the counting build names them: relative to the real root (canonical.ts)
+	const root = canonical_path(given_root);
 	const prices = load_prices();
 	const build = build_for(root);
 	const functions: SourceFunction[] = [];
@@ -83,7 +86,7 @@ export function source_inventory(root: string, files: readonly string[]): Source
 				input_map = out.map;
 			}
 			({ code, map: input_map } = define_env(code, file, input_map, build.env, build.define));
-			const id = module_id(file, root);
+			const id = module_id(canonical_path(file), root);
 			const r = transform(code, { filename: file, id, input_map, prices, expose: false });
 			const declared = read_contracts(source, file, id, r.meta.functions);
 			contracts.push(...declared.contracts);
@@ -100,7 +103,10 @@ export function source_inventory(root: string, files: readonly string[]): Source
 				});
 			}
 		} catch (e) {
-			errors.push({ file: module_id(file, root), error: (e as Error).message.split('\n')[0] });
+			errors.push({
+				file: module_id(canonical_path(file), root),
+				error: (e as Error).message.split('\n')[0]
+			});
 		}
 	}
 	functions.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

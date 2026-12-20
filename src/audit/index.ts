@@ -1,4 +1,4 @@
-import { relative, resolve, sep } from 'node:path';
+import { relative, sep } from 'node:path';
 import { case_key } from '../cases.ts';
 import { DEFAULT_SIZES, run_growth } from '../growth/index.ts';
 import type { GrowthReport } from '../growth/index.ts';
@@ -11,6 +11,7 @@ import { analyze_audit, kind_of } from './fit.ts';
 import type { AuditInput, AuditReport } from './fit.ts';
 import type { SizeTimes } from './time.ts';
 import { build_for } from '../transform/env.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * `heisenbench audit`: the prices checked against measured time (fit.ts has the method). Steps at
@@ -44,12 +45,12 @@ export async function run_audit(o: AuditOptions): Promise<AuditReport> {
 	const sizes = o.sizes ?? DEFAULT_SIZES;
 	const repeats = o.repeats ?? DEFAULT_REPEATS;
 	const log = o.log ?? (() => {});
-	const root = resolve(o.root ?? process.cwd());
+	const root = canonical_path(o.root ?? process.cwd());
 	// one config per run, found from the root wherever this process runs, read once: every
 	// timing child gets the same (transform/env.ts)
 	const build = build_for(root);
 	const growth = o.growth ?? (await run_growth({ ...o, sizes, scaled: o.scaled, log }));
-	const files = o.files.map((f) => relative(root, resolve(f)).split(sep).join('/'));
+	const files = o.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 	const rounds = new Map<string, number[][]>();
 	const failed: AuditReport['failed'] = [];
 	for (let r = 0; r < repeats; r++) {

@@ -12,6 +12,7 @@ import { time_builtins } from '../calibrate/prices.ts';
 import { time_sizes } from '../audit/time.ts';
 import type { AuditTimeOptions } from '../audit/time.ts';
 import { watch_parent } from '../proc.ts';
+import { Unknown } from './attribute.ts';
 
 /*
  * Entry of a measure child (see spawn.ts): `node [flags] child.ts job.json`. Loads the bench files
@@ -34,6 +35,11 @@ export interface CaseResult<T> {
 	file: string;
 	result: T | null;
 	error: string | null;
+	/**
+	 * The layer could not place what it sampled (`Unknown`): why its result is unknown. Not an
+	 * error: it goes to the case's `measure.notes`. Absent otherwise.
+	 */
+	note?: string;
 }
 
 function message(e: unknown): string {
@@ -50,7 +56,10 @@ async function each<T>(
 		try {
 			out.push({ name: c.name, file: c.file, result: await fn(c), error: null });
 		} catch (e) {
-			out.push({ name: c.name, file: c.file, result: null, error: message(e) });
+			// a layer that could not see what it measures notes it in a sentence, not a stack
+			if (e instanceof Unknown)
+				out.push({ name: c.name, file: c.file, result: null, error: null, note: e.message });
+			else out.push({ name: c.name, file: c.file, result: null, error: message(e) });
 		}
 	}
 	return out;

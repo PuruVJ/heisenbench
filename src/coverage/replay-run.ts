@@ -18,6 +18,7 @@ import { register_source_resolve } from '../loader/resolve.ts';
 import { record_transform } from './record-transform.ts';
 import { SIZE_BANDS, load_records, replay, size_band } from './recorder.ts';
 import type { FunctionRecord, ReplayResult } from './recorder.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * Replaying what a test run recorded (spec 8): the sample files of every test process merged into
@@ -260,10 +261,12 @@ function module_of(id: string): string {
  * root). A module that fails to load makes its functions `not replayable`.
  */
 export async function replay_records(
-	root: string,
+	given_root: string,
 	records: readonly FunctionRecord[],
 	log: (line: string) => void = () => {}
 ): Promise<ReplayResult[]> {
+	// the modules load by their real paths, which the targets are keyed by (canonical.ts)
+	const root = canonical_path(given_root);
 	// the run's config, found from the root wherever this process runs, read once (transform/env.ts)
 	const build = build_for(root);
 	const by_module = new Map<string, FunctionRecord[]>();

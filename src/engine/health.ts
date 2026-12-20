@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { own_file } from '../own.ts';
 import { LEAST_UPPER_BOUND, TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
@@ -25,6 +25,7 @@ import type {
 import { is_cold } from './diff.ts';
 import { svelte_output } from '../loader/svelte.ts';
 import { build_for, type BuildSettings } from '../transform/env.ts';
+import { canonical_path } from '../canonical.ts';
 
 const CHILD = own_file('engine/child');
 
@@ -491,7 +492,7 @@ export function analyze(child: Child, name: string, file: string): EngineCase {
  * functions and sites unstable (stability.ts) instead of failing the whole case.
  */
 export async function engine_health(opts: HealthOptions): Promise<EngineReport> {
-	const root = resolve(opts.root ?? process.cwd());
+	const root = canonical_path(opts.root ?? process.cwd());
 	// one config per run, found from the root wherever this process runs, read once: every
 	// child gets the same (transform/env.ts)
 	const build = build_for(root);
@@ -501,7 +502,7 @@ export async function engine_health(opts: HealthOptions): Promise<EngineReport> 
 	const dir = mkdtempSync(join(tmpdir(), 'heisenbench-health-'));
 	const base: Omit<ChildConfig, 'out'> = {
 		root,
-		files: opts.files.map((f) => resolve(f)),
+		files: opts.files.map((f) => canonical_path(f)),
 		case: null,
 		warmup,
 		runs,

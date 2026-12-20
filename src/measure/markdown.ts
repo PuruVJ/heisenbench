@@ -2,9 +2,9 @@ import { markOf, range } from '../compare/index.ts';
 import type { DiffResult } from '../diff/index.ts';
 import type { TimeComparison, TimeMetric } from './time.ts';
 import { fmt_ns } from './time.ts';
-import { code } from '../md.ts';
+import { cell, code } from '../md.ts';
 
-/** Leaks, elided allocations and time-led cases, under the step table. */
+/** Leaks, elided allocations, time-led cases and unknown results, under the step table. */
 export function render_measure(d: DiffResult): string[] {
 	const m = d.measure;
 	if (!m) return [];
@@ -36,6 +36,14 @@ export function render_measure(d: DiffResult): string[] {
 				.join(', ')}`,
 			''
 		);
+	}
+	if (m.notes && m.notes.length > 0) {
+		lines.push(
+			'**Unknown** (the layer could not place what it sampled, so it gives no result):',
+			''
+		);
+		for (const n of m.notes) lines.push(`- ${code(n.case)} (${n.layer}): ${cell(n.note)}`);
+		lines.push('');
 	}
 	if (m.time_led.length > 0) {
 		lines.push(

@@ -198,6 +198,23 @@ charged to the function that called `map`. A byte allocated in a dependency goes
 dependency's function (`acorn@8.18.0/dist/acorn.mjs > Parser`), which the estimate counts too. A
 byte allocated in the bench file or the harness is charged to none of them.
 
+The root is compared by its real path, the way Node names the modules it loads: a root given
+through a symbolic link (macOS `/tmp` is `/private/tmp`) measures as its real path does. A byte
+allocated in the project's own code outside the root (`../shared/lib.ts`, a sibling package of a
+pnpm workspace reached through a linked dependency), or in a module under the root this layer
+could not read, is a byte the count counts but this layer cannot charge to a function. When such
+bytes, in modules the case's count has functions in, are more than 1% of every byte sampled for
+the case (`UNKNOWN_SHARE`), the case's real bytes are unknown: it gets no bytes result, and the
+reason goes in `measure.notes.bytes`, never a real 0 B or an elided function. At 1% or less the
+result stands as measured. A note is not a failure: `run` still exits 0. The log line and the
+diff's markdown say unknown:
+
+```
+bytes   make  unknown (real bytes unknown: the bytes layer sampled allocations in ../shared/src/index.ts (61170 B per call, outside the root) and cannot charge them to its functions (99.86% of the bytes it sampled))
+```
+
+A case whose bytes are all charged reads as a number:
+
 ```
 bytes   rank: twenty rows  estimated 16 B, real 907.66 B
 ```
@@ -271,8 +288,13 @@ keys, 20 entries): the two are found with their package, variable, function and 
 do not even grow.
 
 A leak held only by a global property (`globalThis.x = ...`) has no owning variable and is not
-reported. The log line gives the floor next to the growth, and says when a case grew but step 3
-found nothing to blame:
+reported. One held by a variable of the project's code outside the root, which this layer cannot
+name, is unknown when that variable holds as many new objects as a leak needs (at least 1 per 4
+confirm calls, the same bar): the case gets no leaks result, and the reason goes in
+`measure.notes.leaks`, never "no leak". As with bytes, a note is not a failure.
+
+The log line gives the floor next to the growth, and says when a case grew but step 3 found
+nothing to blame:
 
 ```
 leaks   rank: twenty rows  LEAKS  3406.76 B/call (floor 11.39)

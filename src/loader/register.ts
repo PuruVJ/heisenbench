@@ -1,9 +1,9 @@
 import { registerHooks } from 'node:module';
-import { resolve } from 'node:path';
 import { LoaderCore } from './core.ts';
 import type { LoaderConfig } from './core.ts';
 import { register_source_resolve } from './resolve.ts';
 import { install_paths, real_url } from '../runtime/paths.ts';
+import { canonical_path } from '../canonical.ts';
 
 export type { LoaderConfig } from './core.ts';
 
@@ -14,8 +14,9 @@ export type { LoaderConfig } from './core.ts';
  */
 export function register_heisenbench(config: LoaderConfig): LoaderCore {
 	const virtual_paths = config.virtual_paths ?? true;
-	const core = new LoaderCore({ ...config, virtual_paths });
-	const root = resolve(config.root);
+	// module ids and the virtual root are relative to the root as Node names its modules
+	const root = canonical_path(config.root);
+	const core = new LoaderCore({ ...config, root, virtual_paths });
 	// every path the counted code can read names the root virtually (runtime/paths.ts)
 	if (virtual_paths) install_paths(root, (file) => core.is_own(file));
 	// first, so the hooks below see `./x.js` already resolved to `./x.ts` (resolve.ts)
