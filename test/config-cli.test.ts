@@ -1,0 +1,442 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Report } from '../src/report.ts';
+import { CONFIG_FILE } from '../src/config.ts';
+import { temp_dir, write_files } from './helpers.ts';
+
+/*
+ * heisenbench.config.ts as every command reads it: one test per key, each with the flag that wins
+ * over it where there is one.
+ */
+
+const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+const BENCH_API = JSON.stringify(
+	pathToFileURL(fileURLToPath(new URL('../src/bench.ts', import.meta.url))).href
+);
+const IMPORT = `import { defineConfig } from 'heisenbench/config';\n`;
+
+function heisenbench(args: string[], cwd: string, timeout = 120_000) {
+	const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', timeout });
+	return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+function config(body: string): string {
+	return `${IMPORT}export default defineConfig(${body});\n`;
+}
+
+function report(path: string): Report {
+	return JSON.parse(readFileSync(path, 'utf8')) as Report;
+}
+
+/** A bench file with one case per name, each summing `n` numbers through `./src/sum.ts`. */
+function bench_file(names: Record<string, number>, from = './src/sum.ts'): string {
+	return (
+		`import { bench } from ${BENCH_API};\nimport { sum } from ${JSON.stringify(from)};\n` +
+		Object.entries(names)
+			.map(
+				([name, n]) =>
+					`bench(${JSON.stringify(name)}, ({ xs }) => sum(xs), { setup: () => ({ xs: Array.from({ length: ${n} }, (_, i) => i) }) });\n`
+			)
+			.join('')
+	);
+}
+
+const SUM =
+	'export function sum(xs: number[]): number { let s = 0; for (const x of xs) s += x; return s; }\n';
+
+test('config benches: run with no files counts every file the globs match, sorted; files given win; a glob that matches nothing names it', () => {
+	const dir = temp_dir('heisenbench-config-benches-');
+	write_files(dir, {
+		'src/sum.ts': SUM,
+		// written out of order, and one under node_modules that no glob may reach
+		'bench/b.bench.ts': bench_file({ b: 4 }, '../src/sum.ts'),
+		'bench/a.bench.ts': bench_file({ a: 2 }, '../src/sum.ts'),
+		'more/c.bench.ts': bench_file({ c: 3 }, '../src/sum.ts'),
+		'node_modules/x/d.bench.ts': bench_file({ d: 1 }, '../../src/sum.ts'),
+		[CONFIG_FILE]: config(
+			`{ benches: ['bench/*.bench.ts', 'more/**/*.bench.ts', '**/c.bench.ts'] }`
+		)
+	});
+	const r = heisenbench(['run', '--out', 'all.json'], dir);
+	assert.equal(r.code, 0, r.err);
+	assert.deepEqual(
+		report(join(dir, 'all.json')).cases.map((c) => [c.name, c.file]),
+		[
+			['a', 'bench/a.bench.ts'],
+			['b', 'bench/b.bench.ts'],
+			['c', 'more/c.bench.ts']
+		]
+	);
+	// from a directory below the config: the same files, named from there
+	const sub = heisenbench(['run', '--root', '..', '--out', '../sub.json'], join(dir, 'bench'));
+	assert.equal(sub.code, 0, sub.err);
+	assert.deepEqual(
+		report(join(dir, 'sub.json')).cases.map((c) => c.name),
+		['a', 'b', 'c']
+	);
+	// files on the command line win over the config's
+	const one = heisenbench(['run', 'more/c.bench.ts', '--out', 'one.json'], dir);
+	assert.equal(one.code, 0, one.err);
+	assert.deepEqual(
+		report(join(dir, 'one.json')).cases.map((c) => c.name),
+		['c']
+	);
+	write_files(dir, {
+		[CONFIG_FILE]: config(`{ benches: ['bench/*.bench.ts', 'nowhere/*.bench.ts'] }`)
+	});
+	const none = heisenbench(['run'], dir);
+	assert.equal(none.code, 2);
+	assert.match(none.err, /benches: no file matches nowhere\/\*\.bench\.ts/);
+});
+
+test('config import: every preload is loaded first, in the command and in the processes it starts; --import wins', () => {
+	const dir = temp_dir('heisenbench-config-import-');
+	write_files(dir, {
+		'setup/a.ts': `(globalThis as any).__N = 3;\n`,
+		'setup/b.ts': `(globalThis as any).__N = 5;\n`,
+		'src/sum.ts': SUM,
+		'x.bench.ts':
+			`import { bench } from ${BENCH_API};\nimport { sum } from './src/sum.ts';\n` +
+			`const n = (globalThis as any).__N;\nif (typeof n !== 'number') throw new Error('no preload');\n` +
+			`bench('n=' + n, ({ xs }) => sum(xs), { setup: () => ({ xs: Array.from({ length: n }, (_, i) => i) }) });\n`,
+		[CONFIG_FILE]: config(`{ import: ['./setup/a.ts'] }`)
+	});
+	// --measure bytes counts in a child process: it loads the preload too
+	const r = heisenbench(['run', 'x.bench.ts', '--measure', 'bytes', '--out', 'a.json'], dir);
+	assert.equal(r.code, 0, r.err + r.out);
+	const a = report(join(dir, 'a.json'));
+	assert.equal(a.cases[0]!.name, 'n=3');
+	assert.ok(a.cases[0]!.measure?.bytes, 'the bytes child ran');
+	const b = heisenbench(['run', 'x.bench.ts', '--import', 'setup/b.ts', '--out', 'b.json'], dir);
+	assert.equal(b.code, 0, b.err);
+	assert.equal(report(join(dir, 'b.json')).cases[0]!.name, 'n=5');
+});
+
+test('config alias: the code under test resolves aliased specifiers, paths as relative imports and packages by name, in every process', () => {
+	const dir = temp_dir('heisenbench-config-alias-');
+	write_files(dir, {
+		'src/util/sum.ts': SUM,
+		'src/util/index.ts': `export { sum } from './sum.ts';\n`,
+		'node_modules/real-pkg/package.json': JSON.stringify({
+			name: 'real-pkg',
+			type: 'module',
+			exports: './index.js'
+		}),
+		'node_modules/real-pkg/index.js': 'export const ten = 10;\n',
+		'x.bench.ts':
+			`import { bench } from ${BENCH_API};\n` +
+			// a key and what is below it; no extension; a directory's index; a package
+			`import { sum } from '@/util/sum';\nimport { sum as again } from '@/util';\nimport { ten } from 'fake-pkg';\n` +
+			`bench('alias', ({ xs }) => sum(xs) + again(xs) + ten, { setup: () => ({ xs: [1, 2, 3] }) });\n`,
+		[CONFIG_FILE]: config(`{ alias: { '@': './src', 'fake-pkg': 'real-pkg' } }`)
+	});
+	const r = heisenbench(['run', 'x.bench.ts', '--measure', 'bytes', '--out', 'r.json'], dir);
+	assert.equal(r.code, 0, r.err + r.out);
+	const c = report(join(dir, 'r.json')).cases[0]!;
+	assert.equal(c.error, null);
+	assert.ok(
+		c.functions.some((f) => f.module === 'src/util/sum.ts'),
+		'the aliased file is counted under its own path'
+	);
+	assert.ok(c.measure?.bytes, 'the bytes child resolved the alias too');
+	// `@` does not match a scoped package
+	write_files(dir, {
+		'y.bench.ts': `import { bench } from ${BENCH_API};\nimport '@scope/nothing';\nbench('y', () => 1);\n`
+	});
+	const y = heisenbench(['run', 'y.bench.ts', '--out', 'y.json'], dir);
+	assert.equal(y.code, 1);
+	assert.match(report(join(dir, 'y.json')).load_errors![0]!.error, /@scope\/nothing/);
+});
+
+test('config conditions: packages resolve with them; --conditions wins', () => {
+	const dir = temp_dir('heisenbench-config-conditions-');
+	write_files(dir, {
+		'node_modules/dual/package.json': JSON.stringify({
+			name: 'dual',
+			type: 'module',
+			exports: { custom: './custom.js', other: './other.js', default: './default.js' }
+		}),
+		'node_modules/dual/custom.js': `export const which = 'custom';\n`,
+		'node_modules/dual/other.js': `export const which = 'other';\n`,
+		'node_modules/dual/default.js': `export const which = 'default';\n`,
+		'x.bench.ts': `import { bench } from ${BENCH_API};\nimport { which } from 'dual';\nbench(which, () => which.length);\n`,
+		[CONFIG_FILE]: config(`{ conditions: ['custom'] }`)
+	});
+	const a = heisenbench(['run', 'x.bench.ts', '--out', 'a.json'], dir);
+	assert.equal(a.code, 0, a.err);
+	assert.equal(report(join(dir, 'a.json')).cases[0]!.name, 'custom');
+	const b = heisenbench(['run', 'x.bench.ts', '--conditions', 'other', '--out', 'b.json'], dir);
+	assert.equal(b.code, 0, b.err);
+	assert.equal(report(join(dir, 'b.json')).cases[0]!.name, 'other');
+});
+
+test('config define: a global read the config defines is its literal before counting, so the dead branch costs nothing', () => {
+	const dir = temp_dir('heisenbench-config-define-');
+	const lib =
+		'export function work(xs: number[]): number {\n' +
+		'\tlet s = 0;\n' +
+		'\tfor (const x of xs) s += x;\n' +
+		'\tif (__DEV__) {\n' +
+		'\t\tfor (const x of xs) s += x * 0;\n' +
+		'\t}\n' +
+		"\treturn process.env.NODE_ENV === 'production' ? s : -s;\n" +
+		'}\n';
+	write_files(dir, {
+		'lib.ts': lib,
+		'x.bench.ts': `import { bench } from ${BENCH_API};\nimport { work } from './lib.ts';\nbench('work', ({ xs }) => work(xs), { setup: () => ({ xs: Array.from({ length: 50 }, (_, i) => i) }) });\n`
+	});
+	const steps = (define: string): { steps: number; lines: number[] } => {
+		write_files(dir, { [CONFIG_FILE]: config(`{ define: ${define} }`) });
+		const r = heisenbench(['run', 'x.bench.ts', '--out', 'r.json'], dir);
+		assert.equal(r.code, 0, r.err + r.out);
+		const c = report(join(dir, 'r.json')).cases[0]!;
+		const lines = c.functions.flatMap((f) => f.lines.filter((l) => l.steps > 0).map((l) => l.line));
+		return { steps: c.totals.steps, lines: [...new Set(lines)].sort((a, b) => a - b) };
+	};
+	const off = steps(`{ __DEV__: false, 'process.env.NODE_ENV': 'production' }`);
+	const on = steps(`{ __DEV__: true, 'process.env.NODE_ENV': 'production' }`);
+	assert.ok(
+		on.steps > off.steps,
+		`the dev branch costs steps when on (${off.steps} -> ${on.steps})`
+	);
+	assert.ok(on.lines.includes(5) && !off.lines.includes(5), 'line 5 runs only with __DEV__ on');
+	// without the define the global is not there: the case fails, it is not counted as cheap
+	write_files(dir, { [CONFIG_FILE]: config(`{}`) });
+	const none = heisenbench(['run', 'x.bench.ts', '--out', 'n.json'], dir);
+	assert.equal(none.code, 1);
+	assert.match(report(join(dir, 'n.json')).cases[0]!.error!, /__DEV__ is not defined/);
+});
+
+test('config cache: run reuses unchanged counts from the config directory; --cache wins', () => {
+	const dir = temp_dir('heisenbench-config-cache-');
+	write_files(dir, {
+		'src/sum.ts': SUM,
+		'x.bench.ts': bench_file({ x: 5 }),
+		[CONFIG_FILE]: config(`{ cache: '.cache/hb' }`)
+	});
+	const first = heisenbench(['run', 'x.bench.ts', '--out', 'a.json'], dir);
+	assert.equal(first.code, 0, first.err);
+	assert.match(first.out, /cache {4}0 reused, 1 counted/);
+	assert.ok(existsSync(join(dir, '.cache/hb')), 'the cache is in the config directory');
+	const again = heisenbench(['run', 'x.bench.ts', '--out', 'b.json'], dir);
+	assert.match(again.out, /cache {4}1 reused, 0 counted/);
+	assert.deepEqual(
+		report(join(dir, 'b.json')).cases.map((c) => c.totals),
+		report(join(dir, 'a.json')).cases.map((c) => c.totals)
+	);
+	const other = heisenbench(['run', 'x.bench.ts', '--cache', 'elsewhere', '--out', 'c.json'], dir);
+	assert.match(other.out, /cache {4}0 reused, 1 counted/);
+	assert.ok(existsSync(join(dir, 'elsewhere')));
+});
+
+test('config outDir: reports go there without --out, made if missing; --out wins', () => {
+	const dir = temp_dir('heisenbench-config-outdir-');
+	write_files(dir, {
+		'src/sum.ts': SUM,
+		'x.bench.ts': bench_file({ x: 5 }),
+		[CONFIG_FILE]: config(`{ outDir: 'reports/heisenbench' }`)
+	});
+	const r = heisenbench(['run', 'x.bench.ts'], dir);
+	assert.equal(r.code, 0, r.err);
+	assert.equal(
+		report(join(dir, 'reports/heisenbench/heisenbench-report.json')).cases[0]!.name,
+		'x'
+	);
+	assert.ok(!existsSync(join(dir, 'heisenbench-report.json')));
+	// a layer writes its section into the same report
+	const g = heisenbench(['growth', 'x.bench.ts'], dir);
+	assert.equal(g.code, 0, g.err);
+	assert.ok(report(join(dir, 'reports/heisenbench/heisenbench-report.json')).growth);
+	const own = heisenbench(['run', 'x.bench.ts', '--out', 'mine.json'], dir);
+	assert.equal(own.code, 0, own.err);
+	assert.ok(existsSync(join(dir, 'mine.json')));
+});
+
+test("config isolate 'file': each bench file counts in a process of its own, and the report is the --append path's, byte for byte", () => {
+	const dir = temp_dir('heisenbench-config-isolate-');
+	execFileSync('git', ['init', '-q'], { cwd: dir });
+	write_files(dir, {
+		'src/sum.ts': SUM,
+		// a.bench.ts leaves a global behind; in one process b.bench.ts would see it
+		'a.bench.ts': bench_file({ a1: 3, a2: 30 }) + `(globalThis as any).__LEFT = 1;\n`,
+		'b.bench.ts':
+			bench_file({ b: 7 }) +
+			`bench((globalThis as any).__LEFT === 1 ? 'b saw a' : 'b alone', () => 1);\n`,
+		'c.bench.ts': `throw new Error('c does not load');\n`
+	});
+	const run = (args: string[]): void => {
+		const r = heisenbench(['run', '--sha', 'fixed', ...args], dir);
+		assert.ok(r.code === 0 || r.code === 1, r.err);
+	};
+	// the --append path, by hand
+	run(['a.bench.ts', '--out', 'append.json']);
+	run(['b.bench.ts', '--out', 'append.json', '--append']);
+	run(['c.bench.ts', '--out', 'append.json', '--append']);
+	write_files(dir, { [CONFIG_FILE]: config(`{ isolate: 'file', benches: ['*.bench.ts'] }`) });
+	const r = heisenbench(['run', '--sha', 'fixed', '--out', 'isolated.json'], dir);
+	assert.equal(r.code, 1, 'c did not load: the run fails');
+	assert.match(r.out, /wrote isolated\.json: 4 cases from 3 file\(s\)/);
+	assert.ok(!/appended to/.test(r.out), 'no scratch path is printed');
+	assert.equal(
+		readFileSync(join(dir, 'isolated.json'), 'utf8'),
+		readFileSync(join(dir, 'append.json'), 'utf8')
+	);
+	const rep = report(join(dir, 'isolated.json'));
+	assert.ok(rep.cases.some((c) => c.name === 'b alone'));
+	assert.deepEqual(
+		rep.load_errors!.map((e) => e.file),
+		['c.bench.ts']
+	);
+	// it left no scratch directory
+	assert.deepEqual(
+		readdirSync(dir).filter((f) => f.startsWith('.heisenbench-isolate-')),
+		[]
+	);
+	// and isolation is real: in one process b sees a's global
+	write_files(dir, { [CONFIG_FILE]: config(`{}`) });
+	run(['a.bench.ts', 'b.bench.ts', '--out', 'shared.json', '--state', 'fresh']);
+	assert.ok(
+		report(join(dir, 'shared.json')).cases.some((c) => c.name === 'b saw a'),
+		"one process: b saw a's global"
+	);
+});
+
+test("config isolate 'file': a file whose process dies before it writes is a load error that says so, and the run fails", () => {
+	const dir = temp_dir('heisenbench-config-isolate-dies-');
+	write_files(dir, {
+		'src/sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'b.bench.ts': `process.kill(process.pid, 'SIGKILL');\n`,
+		[CONFIG_FILE]: config(`{ isolate: 'file', benches: ['*.bench.ts'] }`)
+	});
+	const r = heisenbench(['run', '--out', 'r.json'], dir);
+	assert.equal(r.code, 1);
+	assert.match(
+		r.err,
+		/b\.bench\.ts: its process was killed \(SIGKILL\) before its cases were written/
+	);
+	const rep = report(join(dir, 'r.json'));
+	assert.deepEqual(
+		rep.cases.map((c) => c.name),
+		['a']
+	);
+	assert.deepEqual(rep.load_errors, [
+		{ file: 'b.bench.ts', error: 'its process was killed (SIGKILL) before its cases were written' }
+	]);
+});
+
+/** Whether a process is still there (a zombie counts as gone: it runs nothing). */
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch {
+		return false;
+	}
+	const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
+		encoding: 'utf8'
+	}).stdout.trim();
+	return stat !== '' && !stat.startsWith('Z');
+}
+
+/** A bench file that starts two processes (one in a process group of its own), writes their pids, and blocks forever. */
+const HANG = (pids: string): string =>
+	`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+	`const keep = ['-e', 'setInterval(() => {}, 1000)'];\n` +
+	`const a = spawn(process.execPath, keep, { stdio: 'ignore' });\n` +
+	// like Heisenbench's own layer children: detached, out of the command's process group
+	`const b = spawn(process.execPath, keep, { stdio: 'ignore', detached: true });\n` +
+	`writeFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, a.pid, b.pid]));\n` +
+	`bench('never', () => 1);\n` +
+	// blocks the thread: no timer of the process runs again, so nothing in it can exit on its own
+	`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n`;
+
+async function gone(pids: number[]): Promise<number[]> {
+	// a killed process is reaped by init a moment later
+	for (let i = 0; i < 50; i++) {
+		const left = pids.filter(alive);
+		if (left.length === 0) return [];
+		await new Promise((r) => setTimeout(r, 100));
+	}
+	return pids.filter(alive);
+}
+
+test(
+	'config limits: a command past its limit fails, and no process it started survives, in any process group',
+	{ skip: process.platform === 'win32' },
+	async () => {
+		const dir = temp_dir('heisenbench-config-limits-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'hang.bench.ts': HANG(pids),
+			[CONFIG_FILE]: config(`{ limits: { run: { timeoutMs: 2000 } } }`)
+		});
+		const t0 = performance.now();
+		const r = heisenbench(['run', 'hang.bench.ts'], dir, 60_000);
+		assert.equal(r.code, 1);
+		assert.match(
+			r.err,
+			/heisenbench run: stopped at the limit of 2000 ms \(limits\.run\.timeoutMs in .*heisenbench\.config\.ts\), with every process it started/
+		);
+		assert.ok(performance.now() - t0 < 30_000, 'stopped near its limit');
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		assert.equal(started.length, 3);
+		assert.deepEqual(await gone(started), [], 'every process it started is gone');
+		// a limit on another command leaves run alone
+		write_files(dir, {
+			'ok.bench.ts': `import { bench } from ${BENCH_API};\nbench('ok', () => 1);\n`,
+			[CONFIG_FILE]: config(`{ limits: { growth: { timeoutMs: 1 } } }`)
+		});
+		assert.equal(heisenbench(['run', 'ok.bench.ts'], dir).code, 0);
+	}
+);
+
+test(
+	'config limits with isolate: a file past its limit is a load error naming the limit, its processes are gone, the other files count',
+	{ skip: process.platform === 'win32' },
+	async () => {
+		const dir = temp_dir('heisenbench-config-limits-isolate-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'src/sum.ts': SUM,
+			'a.bench.ts': bench_file({ a: 3 }),
+			'b-hang.bench.ts': HANG(pids),
+			'c.bench.ts': bench_file({ c: 4 }),
+			[CONFIG_FILE]: config(
+				`{ benches: ['*.bench.ts'], isolate: 'file', limits: { run: { timeoutMs: 3000 } } }`
+			)
+		});
+		const r = heisenbench(['run', '--out', 'r.json'], dir, 90_000);
+		assert.equal(r.code, 1);
+		assert.match(r.err, /heisenbench run: b-hang\.bench\.ts: stopped at the limit of 3000 ms/);
+		const rep = report(join(dir, 'r.json'));
+		assert.deepEqual(
+			rep.cases.map((c) => c.name),
+			['a', 'c']
+		);
+		assert.deepEqual(rep.load_errors, [
+			{ file: 'b-hang.bench.ts', error: 'stopped at the limit of 3000 ms (limits.run.timeoutMs)' }
+		]);
+		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+	}
+);
+
+test('config: an unknown key fails every command, naming the key', () => {
+	const dir = temp_dir('heisenbench-config-unknown-');
+	write_files(dir, { [CONFIG_FILE]: config(`{ bencehs: ['x'] }`) });
+	for (const args of [
+		['run', 'x.bench.ts'],
+		['diff', 'a.json', 'b.json'],
+		['gc', '--root', '.']
+	]) {
+		const r = heisenbench(args, dir);
+		assert.equal(r.code, 1, args.join(' '));
+		assert.match(
+			r.err,
+			/unknown key bencehs \(known: alias, benches, cache, conditions, define, import, importMetaEnv, isolate, limits, outDir\)/
+		);
+	}
+});

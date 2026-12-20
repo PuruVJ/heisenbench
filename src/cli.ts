@@ -1,10 +1,23 @@
 #!/usr/bin/env node
 import './v8-flags.ts';
 import './warnings.ts';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import {
+	existsSync,
+	globSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { exit_on_signals, exit_when_idle } from './proc.ts';
+import { exit_on_signals, exit_when_idle, supervise } from './proc.ts';
+import { find_config } from './config.ts';
+import type { Command, FoundConfig, Limit } from './config.ts';
+import type { LoadError } from './report.ts';
 import { UsageError } from './usage.ts';
 import { write_json } from './json-out.ts';
 import { REPORT_SCHEMA, one_line, report_of } from './report.ts';
@@ -31,7 +44,14 @@ import { VERIFY_LAYERS, render_verify, run_verify } from './verify/index.ts';
 import { coverage_command } from './coverage/cli.ts';
 import type { VerifyLayer } from './verify/index.ts';
 import { needs_bench_repo, own_file } from './own.ts';
-import { CONDITIONS_ENV, parse_conditions, register_conditions } from './loader/conditions.ts';
+import {
+	CONDITIONS_ENV,
+	parse_conditions,
+	register_alias,
+	register_conditions
+} from './loader/conditions.ts';
+import { ALIAS_ENV } from './loader/alias.ts';
+import type { AliasMap } from './loader/alias.ts';
 import { SVELTE_ENV } from './loader/svelte.ts';
 import type { SvelteOutput } from './loader/svelte.ts';
 import { blame_command } from './blame/cli.ts';
@@ -195,6 +215,18 @@ its bundler does (svelte for a Svelte project; Heisenbench's own imports keep No
 imports of TypeScript sources (./x.js for x.ts, ./x for x.ts or x/index.ts), and imports with no
 extension inside a package (./helpers for helpers.js), resolve without one.
 
+Config: heisenbench.config.ts, the nearest one at or above the directory a command runs in, read as
+data (never run). Each key is the default of its flag, and the flag wins:
+  benches     globs of bench files, for run, health, growth, search, audit, record and mutate
+              given no files
+  import      preloads, as --import          conditions   export conditions, as --conditions
+  cache       as --cache (run, growth)       outDir       where reports go without --out
+  alias       import specifiers the code under test resolves elsewhere ({ '@': './src' })
+  define      global names replaced by literals ({ __DEV__: false }), like importMetaEnv
+  isolate     'file': run counts each bench file in a process of its own, merged with --append
+  limits      { run: { timeoutMs: 600000 } }: a command past it is killed with every process it
+              started, and fails (with isolate, each file has that long)
+
 Optional peer dependencies, installed in the project when needed: typescript (heisenbench dts, and
 TypeScript that type stripping cannot run), svelte (.svelte files), playwright (the app layer).
 
@@ -332,7 +364,37 @@ interface Spec {
 const BENCH = ['root', 'filter', 'out', 'deps', 'sha', 'import', 'conditions', 'svelte'];
 const MANY = Number.POSITIVE_INFINITY;
 
-const SPECS: Record<string, Spec> = {
+/** Commands that count the config's `benches` when given no files. */
+const TAKES_BENCHES: ReadonlySet<string> = new Set([
+	'run',
+	'health',
+	'growth',
+	'search',
+	'audit',
+	'record',
+	'mutate'
+]);
+
+/** The file each command writes without `--out`: the config's `outDir` holds it. */
+const DEFAULT_OUT: Readonly<Partial<Record<Command, string>>> = {
+	run: 'heisenbench-report.json',
+	health: 'heisenbench-report.json',
+	growth: 'heisenbench-report.json',
+	search: 'heisenbench-report.json',
+	audit: 'heisenbench-report.json',
+	contracts: 'heisenbench-report.json',
+	time: 'heisenbench-time.json',
+	prove: 'heisenbench-prove.json',
+	receipt: 'heisenbench-receipt.json'
+};
+
+/**
+ * Set in a command the CLI runs as a child of its own (config `limits` and `isolate`): the child
+ * runs the command itself. `file`: one bench file of an isolated `run`.
+ */
+const SUPERVISED_ENV = 'HEISENBENCH_SUPERVISED';
+
+const SPECS: Record<Command, Spec> = {
 	run: {
 		values: [...BENCH, 'state', 'measure', 'time-ms', 'source-from', 'cache', 'cache-verify'],
 		args: [1, MANY],
@@ -645,7 +707,7 @@ function check_number(name: string, v: string): void {
 	}
 }
 
-function parse(cmd: string, argv: string[]): Parsed {
+function parse(cmd: Command, argv: string[], config: FoundConfig | null = null): Parsed {
 	const spec = SPECS[cmd];
 	const positional: string[] = [];
 	const flags = new Map<string, string>();
@@ -693,6 +755,13 @@ function parse(cmd: string, argv: string[]): Parsed {
 		flags.set(name, value);
 	}
 	if (flags.has('help')) return { positional, flags };
+	if (
+		positional.length === 0 &&
+		config?.benches !== undefined &&
+		TAKES_BENCHES.has(cmd) &&
+		!flags.has('recorded')
+	)
+		positional.push(...bench_files(config));
 	const [min, max] = spec.args;
 	if (positional.length < min) {
 		throw new UsageError(
@@ -723,6 +792,45 @@ function parse(cmd: string, argv: string[]): Parsed {
 		}
 	}
 	return { positional, flags };
+}
+
+/**
+ * The config's `benches`: every file its globs match (from the config's directory, never inside
+ * node_modules), each once, sorted by its path from there, so every machine counts them in one
+ * order. Named from the directory the command runs in. A glob that matches nothing is an error.
+ */
+function bench_files(config: FoundConfig): string[] {
+	const found = new Set<string>();
+	for (const pattern of config.benches ?? []) {
+		const hits = globSync(pattern, {
+			cwd: config.dir,
+			exclude: (p: string) => p.split(/[\\/]/).includes('node_modules')
+		})
+			.map((p) => resolve(config.dir, p))
+			.filter((p) => statSync(p).isFile());
+		if (hits.length === 0)
+			throw new UsageError(`benches: no file matches ${pattern} (${config.file})`);
+		for (const h of hits) found.add(h);
+	}
+	const key = (p: string): string => relative(config.dir, p).split(sep).join('/');
+	return [...found]
+		.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
+		.map((p) => relative(process.cwd(), p) || p);
+}
+
+/**
+ * The config's keys that are flag defaults, set as those flags where the command takes them and
+ * the command line did not give them: `cache`, and `outDir` (as `--out <outDir>/<default name>`).
+ */
+function apply_config(cmd: Command, flags: Map<string, string>, config: FoundConfig): void {
+	const spec = SPECS[cmd];
+	if (config.cache !== undefined && !flags.has('cache') && spec.values.includes('cache'))
+		flags.set('cache', config.cache);
+	const name = DEFAULT_OUT[cmd];
+	if (config.outDir !== undefined && !flags.has('out') && name !== undefined) {
+		mkdirSync(config.outDir, { recursive: true });
+		flags.set('out', join(config.outDir, name));
+	}
 }
 
 /** `--cache dir [--cache-verify n]` (run, growth): incremental counting (cache/). */
@@ -768,20 +876,42 @@ async function main(argv: string[]): Promise<number> {
 		console.log(HELP);
 		return cmd === undefined ? 2 : 0;
 	}
-	if (!(cmd in SPECS)) {
+	if (!Object.hasOwn(SPECS, cmd)) {
 		throw new UsageError(
 			cmd.startsWith('-') ? `give a command before ${cmd}` : `unknown command ${cmd}`
 		);
 	}
-	const { positional, flags } = parse(cmd, rest);
+	const command = cmd as Command;
+	const config = find_config(process.cwd());
+	const { positional, flags } = parse(command, rest, config);
 	if (flags.has('help')) {
 		console.log(HELP);
 		return 0;
 	}
+	if (config !== null) apply_config(command, flags, config);
 	check_dirs(cmd, flags);
+	if (config !== null && process.env[SUPERVISED_ENV] === undefined) {
+		const limit = config.limits?.[command];
+		if (command === 'run' && config.isolate === 'file')
+			return isolate_run(positional, flags, config, limit);
+		if (limit !== undefined) return supervised_command(command, argv, config, limit);
+	}
+	// the config's import, conditions and alias reach the commands that load code (those that
+	// take --import and --conditions); a flag wins over its key
+	const loads_code = SPECS[command].values.includes('import');
 	const svelte = svelte_flag(flags.get('svelte'));
-	conditions(flags.get('conditions'), svelte);
-	await preload(flags.get('import'));
+	conditions(
+		flags.get('conditions') ?? (loads_code ? config?.conditions?.join(',') : undefined),
+		svelte
+	);
+	if (loads_code && config?.alias !== undefined) alias(config.alias);
+	await preload(
+		flags.has('import')
+			? flags.get('import')!.split(',').filter(Boolean)
+			: loads_code
+				? (config?.import ?? [])
+				: []
+	);
 	if (cmd === 'run') {
 		const deps = deps_of(flags.get('deps'), true);
 		const source_from = flags.get('source-from');
@@ -810,7 +940,9 @@ async function main(argv: string[]): Promise<number> {
 		if (report.cache) print_cache(report.cache, 'run');
 		await measure_run(report, positional, flags, appending ? null : out);
 		if (appending) append_report(out, report);
-		if (report.cases.length === 0 && (report.load_errors ?? []).length === 0)
+		// one file of an isolated run: the parent says it when no file had a case
+		const isolated = process.env[SUPERVISED_ENV] === 'file';
+		if (!isolated && report.cases.length === 0 && (report.load_errors ?? []).length === 0)
 			console.error(
 				'heisenbench run: no bench cases (no file calls bench(), or --filter matched none)'
 			);
@@ -988,9 +1120,8 @@ async function main(argv: string[]): Promise<number> {
  * bytes and leak children, blame recounts) loads it first too. The same as setting
  * `NODE_OPTIONS=--import=./a.ts` by hand.
  */
-async function preload(list: string | undefined): Promise<void> {
-	if (list === undefined) return;
-	for (const f of list.split(',').filter(Boolean)) {
+async function preload(files: readonly string[]): Promise<void> {
+	for (const f of files) {
 		const abs = resolve(f);
 		if (!existsSync(abs) || !statSync(abs).isFile())
 			throw new UsageError(`--import ${f}: no such file`);
@@ -1032,7 +1163,135 @@ function append_report(out: string, now: Report): void {
 	if (load_errors.length > 0) merged.load_errors = load_errors;
 	else delete merged.load_errors;
 	write_json(out, merged);
-	console.log(`appended to ${out}: ${merged.cases.length} cases in all`);
+	if (process.env[SUPERVISED_ENV] !== 'file')
+		console.log(`appended to ${out}: ${merged.cases.length} cases in all`);
+}
+
+/** How a limit trip is told: the key that set it, and what was killed. */
+function limit_words(cmd: Command, limit: Limit, config: FoundConfig): string {
+	return `stopped at the limit of ${limit.timeoutMs} ms (limits.${cmd}.timeoutMs in ${config.file}), with every process it started`;
+}
+
+/**
+ * A command under the config's `limits`: the same command line in a child of its own, killed with
+ * its whole tree (proc.ts kill_process_tree) when it runs past the limit. Its exit code is the
+ * child's; past the limit, 1.
+ */
+async function supervised_command(
+	cmd: Command,
+	argv: readonly string[],
+	config: FoundConfig,
+	limit: Limit
+): Promise<number> {
+	const r = await supervise([own_file('cli'), ...argv], {
+		env: { ...process.env, [SUPERVISED_ENV]: '1' },
+		timeout_ms: limit.timeoutMs
+	});
+	if (r.timed_out) {
+		console.error(`heisenbench ${cmd}: ${limit_words(cmd, limit, config)}`);
+		return 1;
+	}
+	return r.code ?? 1;
+}
+
+/**
+ * `isolate: 'file'`: `run` counts each bench file in a process of its own, one after another, each
+ * with `--append` onto one report, so the report is the one `run <file> --append` per file writes,
+ * byte for byte. The files' report is built in a scratch directory beside `--out` and moved into
+ * place at the end (with `--append`, it starts from the report already there): a file that stops
+ * early never leaves the report of an earlier run behind as if it were this one's.
+ *
+ * Under `limits.run`, each file has that long. A file stopped at its limit, or whose process ended
+ * some other way before it wrote, is in the report as a load error that says so, never as a file
+ * with no cases, and the run fails.
+ */
+async function isolate_run(
+	files: readonly string[],
+	flags: Map<string, string>,
+	config: FoundConfig,
+	limit: Limit | undefined
+): Promise<number> {
+	const out = flags.get('out') ?? 'heisenbench-report.json';
+	const root = resolve(flags.get('root') ?? process.cwd());
+	const scratch = mkdtempSync(join(dirname(resolve(out)), '.heisenbench-isolate-'));
+	const merged = join(scratch, basename(out));
+	// Ctrl-C exits from its handler (proc.ts), past the finally below
+	const clean = (): void => rmSync(scratch, { recursive: true, force: true });
+	process.once('exit', clean);
+	try {
+		if (flags.has('append') && existing_report_text(out) !== null) {
+			read_report(out);
+			writeFileSync(merged, readFileSync(out));
+		}
+		const pass: string[] = [];
+		for (const [k, v] of flags) {
+			if (k === 'out' || k === 'append') continue;
+			pass.push(v === '' ? `--${k}` : `--${k}=${v}`);
+		}
+		// files whose process ended before writing: load errors, never files with no cases
+		const stopped: LoadError[] = [];
+		for (const file of files) {
+			const r = await supervise(
+				[own_file('cli'), 'run', file, ...pass, `--out=${merged}`, '--append'],
+				{ env: { ...process.env, [SUPERVISED_ENV]: 'file' }, timeout_ms: limit?.timeoutMs }
+			);
+			const name = relative(root, resolve(file)).split(sep).join('/');
+			if (r.timed_out) {
+				console.error(`heisenbench run: ${file}: ${limit_words('run', limit!, config)}`);
+				stopped.push({
+					file: name,
+					error: `stopped at the limit of ${limit!.timeoutMs} ms (limits.run.timeoutMs)`
+				});
+			} else if (r.code === 2) return 2;
+			else if (r.code !== 0 && r.code !== 1) {
+				// `run` exits 0 or 1 once its report is written: anything else ended before that
+				const how = r.signal !== null ? `was killed (${r.signal})` : `exited with ${r.code}`;
+				console.error(`heisenbench run: ${file}: its process ${how} before its cases were written`);
+				stopped.push({ file: name, error: `its process ${how} before its cases were written` });
+			}
+		}
+		if (!existsSync(merged)) {
+			console.error('heisenbench run: no file wrote a report');
+			return 1;
+		}
+		const report = read_report(merged);
+		if (stopped.length > 0) {
+			const names = new Set(stopped.map((e) => e.file));
+			report.load_errors = [
+				...(report.load_errors ?? []).filter((e) => !names.has(e.file)),
+				...stopped
+			];
+			write_json(merged, report);
+		}
+		renameSync(merged, out);
+		console.log(
+			`wrote ${out}: ${report.cases.length} cases from ${files.length} file(s), each in a process of its own`
+		);
+		if (report.cases.length === 0 && (report.load_errors ?? []).length === 0)
+			console.error(
+				'heisenbench run: no bench cases (no file calls bench(), or --filter matched none)'
+			);
+		const bad =
+			report.cases.length === 0 ||
+			(report.load_errors ?? []).length > 0 ||
+			report.cases.some((c) => c.error !== null || c.measure?.errors !== undefined);
+		return bad ? 1 : 0;
+	} finally {
+		process.off('exit', clean);
+		clean();
+	}
+}
+
+/**
+ * The config's `alias`: the code under test's imports resolved through it (loader/alias.ts), in
+ * this process and, through HEISENBENCH_ALIAS and the resolve loader, every process it starts.
+ */
+function alias(map: AliasMap): void {
+	if (Object.keys(map).length === 0) return;
+	if (/\s/.test(own_file('loader/conditions')))
+		throw new UsageError('alias: Heisenbench is installed at a path with a space');
+	process.env[ALIAS_ENV] = JSON.stringify(map);
+	register_alias(map);
 }
 
 /** `--svelte client|server`: the output `.svelte` files compile to, for this command (loader/svelte.ts). */
@@ -1103,7 +1362,7 @@ function message_of(e: unknown): string {
 
 const argv = process.argv.slice(2);
 const debug = argv.includes('--debug') || process.env.HEISENBENCH_DEBUG === '1';
-const command = argv[0] !== undefined && argv[0] in SPECS ? argv[0] : null;
+const command = argv[0] !== undefined && Object.hasOwn(SPECS, argv[0]) ? argv[0] : null;
 const prefix = command ? `heisenbench ${command}` : 'heisenbench';
 let stray = 0;
 // Code a bench file started and nobody awaited (a rejected promise, a throwing timer) is reported

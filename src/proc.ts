@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { with_conditions } from './loader/conditions-env.ts';
 
@@ -9,7 +9,9 @@ import { with_conditions } from './loader/conditions-env.ts';
  * - each one is tracked while it runs; Ctrl-C or a kill of the parent (SIGINT, SIGTERM, SIGHUP)
  *   kills every tracked child, with its own children (its process group), before the parent exits;
  * - a child watches its parent and exits when the parent is gone (a SIGKILL that no handler sees);
- * - a child that runs past its time limit is killed with its whole group.
+ * - a child that runs past its time limit is killed with its whole group;
+ * - a command run under a config limit (supervise) is killed with its whole tree: every process
+ *   below it, in any process group, Heisenbench's own detached children included.
  */
 
 const live = new Set<ChildProcess>();
@@ -183,6 +185,133 @@ export function run_process(
 					? `was killed (${signal})`
 					: `exited with ${code}`;
 			reject(new ProcessError(why, { stdout, stderr, code, signal, timed_out }));
+		});
+	});
+}
+
+/** One row of the process table. */
+interface Row {
+	pid: number;
+	ppid: number;
+	pgid: number;
+}
+
+/** The process table (pid, parent, group), or null when `ps` cannot give it. */
+function process_table(): Row[] | null {
+	let out: string;
+	try {
+		out = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore']
+		});
+	} catch {
+		return null;
+	}
+	const rows: Row[] = [];
+	for (const line of out.split('\n')) {
+		const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number);
+		if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgid))
+			rows.push({ pid: pid!, ppid: ppid!, pgid: pgid! });
+	}
+	return rows;
+}
+
+function signal(target: number, sig: NodeJS.Signals): void {
+	try {
+		process.kill(target, sig);
+	} catch {
+		// already gone, or never ours
+	}
+}
+
+/** How many times the tree is read again while it still grows. */
+const TREE_ROUNDS = 50;
+
+/**
+ * Kill `root` and every process below it, whatever process group each one leads. Each process
+ * found is stopped first (SIGSTOP), so it cannot start another one, and the table is read again
+ * until nothing new turns up; then each one, and each group led by one of them, gets SIGKILL.
+ *
+ * Bounds: a process whose parent exited before the first read hangs from pid 1, not from the tree,
+ * and is reached only through a group that is (the root's own, or one a stopped process leads).
+ * Without `ps`, only the root's group is killed. On Windows, `taskkill /T` does the work.
+ */
+export function kill_process_tree(root: number): void {
+	if (!POSIX) {
+		try {
+			execFileSync('taskkill', ['/pid', String(root), '/T', '/F'], { stdio: 'ignore' });
+		} catch {
+			// already gone
+		}
+		return;
+	}
+	signal(root, 'SIGSTOP');
+	const found = new Map<number, number>([[root, root]]);
+	for (let round = 0; round < TREE_ROUNDS; round++) {
+		const table = process_table();
+		if (table === null) break;
+		let grew = false;
+		const queue = [root];
+		const seen = new Set<number>(queue);
+		while (queue.length > 0) {
+			const p = queue.pop()!;
+			for (const r of table) {
+				if (r.ppid !== p || seen.has(r.pid)) continue;
+				seen.add(r.pid);
+				queue.push(r.pid);
+				if (!found.has(r.pid)) {
+					found.set(r.pid, r.pgid);
+					signal(r.pid, 'SIGSTOP');
+					grew = true;
+				}
+			}
+		}
+		if (!grew) break;
+	}
+	for (const pgid of new Set(found.values())) if (found.has(pgid)) signal(-pgid, 'SIGKILL');
+	for (const pid of found.keys()) signal(pid, 'SIGKILL');
+}
+
+/** How a supervised command ended. */
+export interface SupervisedExit {
+	code: number | null;
+	signal: NodeJS.Signals | null;
+	/** It ran past its limit and its tree was killed. */
+	timed_out: boolean;
+}
+
+/**
+ * Run `args` with this Node (same flags), output passed through, in a process group of its own,
+ * tracked; past `timeout_ms` (when given) it is killed with its whole tree (kill_process_tree).
+ */
+export function supervise(
+	args: readonly string[],
+	o: { env?: NodeJS.ProcessEnv; timeout_ms?: number; cwd?: string } = {}
+): Promise<SupervisedExit> {
+	return new Promise((resolve, reject) => {
+		const child = track(
+			spawn(process.execPath, [...process.execArgv, ...args], {
+				cwd: o.cwd,
+				env: o.env ?? process.env,
+				stdio: 'inherit',
+				detached: POSIX
+			})
+		);
+		let timed_out = false;
+		const timer =
+			o.timeout_ms === undefined
+				? null
+				: setTimeout(() => {
+						timed_out = true;
+						if (child.pid !== undefined) kill_process_tree(child.pid);
+					}, o.timeout_ms);
+		child.once('error', (e) => {
+			if (timer) clearTimeout(timer);
+			reject(e);
+		});
+		child.once('close', (code, sig) => {
+			if (timer) clearTimeout(timer);
+			resolve({ code, signal: sig, timed_out });
 		});
 	});
 }
