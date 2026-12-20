@@ -255,6 +255,54 @@ test('config define: a global read the config defines is its literal before coun
 	assert.match(report(join(dir, 'n.json')).cases[0]!.error!, /__DEV__ is not defined/);
 });
 
+test('config define: CommonJS code and dependencies see it too, counted or not, in every build', () => {
+	const dir = temp_dir('heisenbench-config-define-cjs-');
+	const read = 'return [__DEV__, __LEVEL__];';
+	write_files(dir, {
+		'package.json': JSON.stringify({ name: 'p', private: true, type: 'module' }),
+		'node_modules/esmdep/package.json': JSON.stringify({
+			name: 'esmdep',
+			version: '1.0.0',
+			type: 'module',
+			exports: './index.js'
+		}),
+		'node_modules/esmdep/index.js': `export function dev() { ${read} }\n`,
+		// no "type": CommonJS
+		'node_modules/cjsdep/package.json': JSON.stringify({ name: 'cjsdep', version: '1.0.0' }),
+		'node_modules/cjsdep/index.js': `exports.dev = function () { ${read} };\n`,
+		'src/local.cjs': `module.exports.dev = function () { ${read} };\n`,
+		'src/required.cjs': `module.exports.dev = function () { ${read} };\n`,
+		'x.bench.ts':
+			`import { createRequire } from 'node:module';\nimport { bench } from ${BENCH_API};\n` +
+			`import { dev as esm } from 'esmdep';\nimport cjs from 'cjsdep';\nimport local from './src/local.cjs';\n` +
+			`const required = createRequire(import.meta.url)('./src/required.cjs');\n` +
+			`bench('define', () => {\n` +
+			`\tconst seen = JSON.stringify([esm(), cjs.dev(), local.dev(), required.dev()]);\n` +
+			`\tif (seen !== '[[false,3],[false,3],[false,3],[false,3]]') throw new Error('saw ' + seen);\n` +
+			`\treturn seen.length;\n` +
+			`});\n`,
+		[CONFIG_FILE]: config(`{ define: { __DEV__: false, __LEVEL__: 3 } }`)
+	});
+	for (const args of [
+		['--deps', 'all', '--measure', 'time,bytes', '--time-ms', '20'],
+		['--deps', 'none', '--measure', 'time', '--time-ms', '20']
+	]) {
+		const r = heisenbench(['run', 'x.bench.ts', ...args, '--out', 'r.json'], dir);
+		const c = report(join(dir, 'r.json')).cases[0]!;
+		assert.equal(c.error, null, args.join(' '));
+		assert.equal(
+			c.measure?.errors,
+			undefined,
+			`${args.join(' ')}: ${JSON.stringify(c.measure?.errors)}`
+		);
+		assert.equal(r.code, 0, r.err);
+	}
+	// the engine's own build
+	const h = heisenbench(['health', 'x.bench.ts', '--out', 'h.json'], dir);
+	assert.equal(h.code, 0, h.err + h.out);
+	assert.doesNotMatch(h.out + h.err, /is not defined|saw \[/);
+});
+
 test('config cache: run reuses unchanged counts from the config directory; --cache wins', () => {
 	const dir = temp_dir('heisenbench-config-cache-');
 	write_files(dir, {
