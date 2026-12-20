@@ -367,6 +367,40 @@ test('history: a counter change is marked, a changed input is left out, a gap na
 	assert.equal(marked.lines[1].last?.counter_changed, true);
 });
 
+test('history: a run counted with prices v5 does not reprice a line that calls splice or fill', () => {
+	const dir = temp_dir('heisenbench-history-v5-');
+	git(dir, 'init', '-q');
+	const a = `export function f(xs: number[]): number[] {\n\treturn xs.splice(0, 0, 1);\n}\n`;
+	const c1 = commit(
+		dir,
+		{ 'src/a.ts': a, 'bench/x.bench.ts': 'export const n = 1;\n' },
+		'one (#1)'
+	);
+	const c2 = commit(dir, { 'other.txt': '2\n' }, 'two (#2)');
+	// v5 kept a splice's length after the call as its size; v6 reads the size as the elements moved
+	const old = (sha: string, key: string): HistoryRun => {
+		const r = report(sha, 120);
+		r.prices = { version: 5, hash: 'v5' };
+		r.unit_terms = [];
+		const lines = r.cases[0].functions[0].lines;
+		lines[0].units = {};
+		lines[1].units = { [`bi.${key}.calls`]: 1, [`bi.${key}.n`]: 9 };
+		return run_of({ meta: { sha, heisenbench: 'A' }, head: r }, `${sha}.json`)!;
+	};
+	const now = run_of({ meta: { sha: c2, heisenbench: 'A' }, head: report(c2, 130) }, `${c2}.json`)!;
+	for (const key of ['Array.prototype.splice', 'Array.prototype.fill']) {
+		const r = build_history({
+			repo: dir,
+			file: 'src/a.ts',
+			rev: c2,
+			runs: [old(c1, key), now]
+		});
+		assert.equal(r.runs[0].prices, 'partly recounted', key);
+		assert.equal(r.runs[0].unpriced_lines, 1, `${key}: the line that calls it, not the other`);
+		assert.equal(r.lines[1].events[0]?.unpriced, true, `${key}: no change measured across v5`);
+	}
+});
+
 test('history --reports reads the results branch: whole run files and manifests of shards', () => {
 	const root = temp_dir('heisenbench-history-results-');
 	const [a, b, c] = ['1', '2', '3'].map((d) => d.repeat(40));

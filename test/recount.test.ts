@@ -19,7 +19,10 @@ const SOURCE = `export function work(rows: Array<{ id: number; tags: string[] }>
 }
 `;
 
-const rows = Array.from({ length: 12 }, (_, i) => ({ id: i, tags: ['a', 'b' + i] }));
+const rows = Array.from({ length: 12 }, (_, i) => ({
+	id: i,
+	tags: ['a', 'b' + i]
+}));
 
 function report_of(c: CaseReport, prices = load_prices()): Report {
 	return {
@@ -32,7 +35,10 @@ function report_of(c: CaseReport, prices = load_prices()): Report {
 	};
 }
 
-function variant(change: (p: Prices) => void): { prices: Prices; hash: string } {
+function variant(change: (p: Prices) => void): {
+	prices: Prices;
+	hash: string;
+} {
 	const p = structuredClone(load_prices().prices);
 	p.version += 1;
 	change(p);
@@ -117,7 +123,10 @@ test('a built-in priced by a second size: split by its parts, recounted exactly 
 	const split = now.prices.builtins['String.prototype.split'];
 	const per = (split.terms?.parts ?? 0) + 40;
 	const v2 = variant((p) => {
-		p.builtins['String.prototype.split'] = { ...split, terms: { ...split.terms, parts: per } };
+		p.builtins['String.prototype.split'] = {
+			...split,
+			terms: { ...split.terms, parts: per }
+		};
 	});
 	const re = recount(report_of(r), v2).cases[0];
 	const after = re.functions.find((f) => f.path === 'cut')!;
@@ -144,7 +153,10 @@ test('two calls of one built-in on one line are recounted apart, not both charge
 		true
 	);
 	const v2 = variant((p) => {
-		p.builtins['Array.prototype.map'] = { ...p.builtins['Array.prototype.map'], base: 40 };
+		p.builtins['Array.prototype.map'] = {
+			...p.builtins['Array.prototype.map'],
+			base: 40
+		};
 	});
 	const before = fn_of(r, 'twice').builtins;
 	const after = recount(report_of(r), v2).cases[0].functions.find((f) => f.path === 'twice')!;
@@ -212,11 +224,19 @@ export function plain(xs: number[]) {
 }
 `);
 	// prices v5 kept a splice's length after the call and a fill's whole length as their size
-	const v5 = (r: CaseReport): Report => ({ ...report_of(r), prices: { version: 5, hash: 'v5' } });
+	const v5 = (r: CaseReport): Report => ({
+		...report_of(r),
+		prices: { version: 5, hash: 'v5' }
+	});
 	const edit = await measure(() => m.edit([1, 2, 3, 4] as never), true);
 	assert.throws(() => recount(v5(edit)), /no units to recount from/);
 	const line = fn_of(edit, 'edit').lines.find((l) => l.line === 2)!;
 	assert.equal(recount_units(line.units, load_prices().prices, [...SIZE_TERMS], 5), null);
+	// each one on its own: a line calling only fill is not recounted either
+	const fill = fn_of(edit, 'edit').lines.find((l) => l.line === 3)!;
+	assert.ok(Object.keys(fill.units!).some((k) => k.startsWith('bi.Array.prototype.fill.')));
+	assert.ok(!Object.keys(fill.units!).some((k) => k.startsWith('bi.Array.prototype.splice.')));
+	assert.equal(recount_units(fill.units, load_prices().prices, [...SIZE_TERMS], 5), null);
 	assert.equal(
 		recount_units(line.units, load_prices().prices, [...SIZE_TERMS], load_prices().prices.version),
 		line.steps,

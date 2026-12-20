@@ -382,9 +382,30 @@ export function append(xs: number[]) {
 export function truncate(xs: number[]) {
 	return xs.splice(4);
 }
+export function drop_last(xs: number[]) {
+	return xs.splice(-1, 1);
+}
+export function bare(xs: number[]) {
+	return xs.splice();
+}
+export function negative_count(xs: number[]) {
+	return xs.splice(0, -1);
+}
+export function past_end(xs: number[]) {
+	return xs.splice(xs.length - 2, 3, 7, 8, 9);
+}
 `);
 	const charged = async (
-		name: 'front' | 'drop_first' | 'swap' | 'append' | 'truncate',
+		name:
+			| 'front'
+			| 'drop_first'
+			| 'swap'
+			| 'append'
+			| 'truncate'
+			| 'drop_last'
+			| 'bare'
+			| 'negative_count'
+			| 'past_end',
 		n: number
 	) => {
 		const r = await measure(() => m[name](Array.from({ length: n }, (_, i) => i) as never), true);
@@ -413,6 +434,14 @@ export function truncate(xs: number[]) {
 		assert.equal(await charged('swap', n), cost('Array.prototype.splice', 2));
 		// nothing after the end to move
 		assert.equal(await charged('append', n), cost('Array.prototype.splice', 1));
+		// a negative start counts back from the end: the last one is deleted, nothing moves
+		assert.equal(await charged('drop_last', n), cost('Array.prototype.splice', 1));
+		// no arguments: nothing deleted, nothing moves
+		assert.equal(await charged('bare', n), cost('Array.prototype.splice', 0));
+		// a negative delete count deletes nothing, so nothing moves
+		assert.equal(await charged('negative_count', n), cost('Array.prototype.splice', 0));
+		// a delete count past the end deletes only the 2 there; 3 inserted; nothing after to move
+		assert.equal(await charged('past_end', n), cost('Array.prototype.splice', 5));
 	}
 });
 
@@ -429,13 +458,25 @@ export function slide(xs: number[]) {
 export function head(xs: number[]) {
 	return xs.fill(0, 0, 4);
 }
+export function put_none(xs: number[]) {
+	return xs.unshift();
+}
+export function last_slot(xs: number[]) {
+	return xs.copyWithin(xs.length - 1, 0);
+}
+export function tail(xs: number[]) {
+	return xs.fill(0, xs.length - 10);
+}
 `);
-	type Name = 'take' | 'put' | 'slide' | 'head';
+	type Name = 'take' | 'put' | 'slide' | 'head' | 'put_none' | 'last_slot' | 'tail';
 	const builtin: Record<Name, string> = {
 		take: 'shift',
 		put: 'unshift',
 		slide: 'copyWithin',
-		head: 'fill'
+		head: 'fill',
+		put_none: 'unshift',
+		last_slot: 'copyWithin',
+		tail: 'fill'
 	};
 	const charged = async (name: Name, n: number) => {
 		const r = await measure(() => m[name](Array.from({ length: n }, (_, i) => i) as never), true);
@@ -461,5 +502,11 @@ export function head(xs: number[]) {
 		assert.equal(await charged('slide', n), cost('Array.prototype.copyWithin', n - 1));
 		// four filled, whatever the length
 		assert.equal(await charged('head', n), cost('Array.prototype.fill', 4));
+		// no arguments: nothing moves
+		assert.equal(await charged('put_none', n), cost('Array.prototype.unshift', 0));
+		// only one fits after the target, whatever the length
+		assert.equal(await charged('last_slot', n), cost('Array.prototype.copyWithin', 1));
+		// the last ten filled, from the start given
+		assert.equal(await charged('tail', n), cost('Array.prototype.fill', 10));
 	}
 });
