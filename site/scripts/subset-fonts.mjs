@@ -9,6 +9,9 @@
  * - Archivo, the display face: its width pinned at 62 (the most condensed cut), weights 600 to 800.
  * - Instrument Sans, the body: normal width, weights 400 to 650.
  * - JetBrains Mono, code and labels: weights 400 to 600.
+ *
+ * It also cuts the faces the share cards draw with into src/lib/og/fonts/. The card renderer reads
+ * WOFF, not WOFF2, and one fixed weight per file, so each of those has every axis pinned.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import subsetFont from 'subset-font';
@@ -36,6 +39,13 @@ const faces = [
 	}
 ];
 
+// the share cards: the title face, the summary face, and the label face
+const card_faces = [
+	{ source: faces[0].source, out: 'archivo-condensed-800', axes: { wdth: 62, wght: 800 } },
+	{ source: faces[1].source, out: 'instrument-sans-400', axes: { wdth: 100, wght: 400 } },
+	{ source: faces[2].source, out: 'jetbrains-mono-500', axes: { wght: 500 } }
+];
+
 function text_of(range) {
 	let text = '';
 	for (const part of range.split(',')) {
@@ -59,4 +69,18 @@ for (const face of faces) {
 	});
 	await writeFile(new URL(`${face.out}.woff2`, out_dir), subset);
 	console.log(`${face.out.padEnd(20)} ${String(source.length).padStart(6)} → ${subset.length} B`);
+}
+
+const card_dir = new URL('../src/lib/og/fonts/', import.meta.url);
+await mkdir(card_dir, { recursive: true });
+for (const face of card_faces) {
+	const source = await readFile(new URL(face.source, modules));
+	const subset = await subsetFont(source, text, {
+		targetFormat: 'woff',
+		variationAxes: face.axes,
+		keepFeatures: FEATURES,
+		noHinting: true
+	});
+	await writeFile(new URL(`${face.out}.woff`, card_dir), subset);
+	console.log(`${face.out.padEnd(22)} ${String(source.length).padStart(6)} → ${subset.length} B`);
 }

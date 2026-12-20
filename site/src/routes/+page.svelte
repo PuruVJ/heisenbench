@@ -7,6 +7,8 @@
 	import Tally from '#lib/ledger/Tally.svelte';
 	import Ledger from '#lib/home/Ledger.svelte' with { wake: 'visible' };
 	import { version } from '#lib/version.ts';
+	import ShareMeta from '#lib/og/ShareMeta.svelte';
+	import { HomeCard } from '#lib/og/cards.ts';
 
 	const title = 'heisenbench: count the work, not the clock';
 	const description =
@@ -33,10 +35,8 @@
 <svelte:head>
 	<title>{title}</title>
 	<meta name="description" content={description} />
-	<meta property="og:title" content={title} />
-	<meta property="og:description" content={description} />
-	<meta property="og:url" content="https://heisenbench.puruvj.dev/" />
 </svelte:head>
+<ShareMeta {title} {description} image={HomeCard({})} />
 
 <div class="home">
 	<div class="page">
