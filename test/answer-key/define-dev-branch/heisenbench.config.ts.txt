@@ -1,0 +1,3 @@
+import { defineConfig } from 'heisenbench/config';
+
+export default defineConfig({ define: { __DEV__: true } });

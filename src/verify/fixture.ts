@@ -1,5 +1,12 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -36,15 +43,20 @@ export function write_all(dir: string, files: Files): void {
 	}
 }
 
-/** A key's `lib.ts` of `variant`, with the bench file of `base` (its API path filled in). */
+/**
+ * A key's `lib.ts` of `variant`, with the bench file of `base` (its API path filled in), and the
+ * variant's `heisenbench.config.ts` when it has one.
+ */
 export function key_files(key: string, variant: string, lib = 'lib.ts'): Files {
 	const bench = readFileSync(join(KEYS, key, 'base', 'lib.bench.ts.txt'), 'utf8').replace(
 		'HEISENBENCH_BENCH',
 		BENCH_API
 	);
+	const config = join(KEYS, key, variant, 'heisenbench.config.ts.txt');
 	return {
 		[lib]: readFileSync(join(KEYS, key, variant, 'lib.ts.txt'), 'utf8'),
-		'lib.bench.ts': bench
+		'lib.bench.ts': bench,
+		...(existsSync(config) && { 'heisenbench.config.ts': readFileSync(config, 'utf8') })
 	};
 }
 

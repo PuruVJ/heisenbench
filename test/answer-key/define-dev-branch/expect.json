@@ -1,0 +1,4 @@
+{
+	"what": "slowdown behind a config define: a loop that runs only when __DEV__ is defined true",
+	"planted": [[11, 13]]
+}

@@ -2,6 +2,8 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { instrument } from '../transform/instrument.ts';
+import { define_for } from '../transform/env.ts';
+import { ALIAS_ENV, parse_alias } from '../loader/alias.ts';
 import {
 	define_env,
 	env_for,
@@ -346,6 +348,8 @@ export interface KeyOptions {
 
 /** The parts every key of one run shares. */
 export function global_parts(o: KeyOptions, hasher: TreeHasher): Record<string, unknown> {
+	const define = define_for(join(o.root, 'package.json'));
+	const alias = parse_alias(process.env[ALIAS_ENV]);
 	return {
 		schema: CACHE_SCHEMA,
 		engine: engine_version(),
@@ -357,7 +361,10 @@ export function global_parts(o: KeyOptions, hasher: TreeHasher): Record<string, 
 		flags: node_flags(o.root, hasher),
 		node_env: process.env.NODE_ENV ?? null,
 		// what `import.meta.env` reads (dependencies and .svelte files are keyed by their bytes)
-		import_meta_env: env_for(join(o.root, 'package.json'))
+		import_meta_env: env_for(join(o.root, 'package.json')),
+		// the config's `define` and `alias`, only when set: a key without them stays what it was
+		...(Object.keys(define).length > 0 && { define }),
+		...(Object.keys(alias).length > 0 && { alias })
 	};
 }
 

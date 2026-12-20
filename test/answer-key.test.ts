@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -40,7 +40,13 @@ function files_of(dir: string): Record<string, string> {
 		'HEISENBENCH_BENCH',
 		BENCH_API
 	);
-	return { 'lib.ts': readFileSync(join(dir, 'lib.ts.txt'), 'utf8'), 'lib.bench.ts': bench };
+	// a variant may bring its heisenbench.config.ts (a `define` the PR adds)
+	const config = join(dir, 'heisenbench.config.ts.txt');
+	return {
+		'lib.ts': readFileSync(join(dir, 'lib.ts.txt'), 'utf8'),
+		'lib.bench.ts': bench,
+		...(existsSync(config) && { 'heisenbench.config.ts': readFileSync(config, 'utf8') })
+	};
 }
 
 function write_all(dir: string, files: Record<string, string>): void {

@@ -5,6 +5,7 @@ import { parseSync } from 'oxc-parser';
 import remapping from '@jridgewell/remapping';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
 import { CONFIG_FILE, read_config, type EnvValue, type ImportMetaEnv } from '../config.ts';
+import { define_edits, define_roots } from './define.ts';
 
 /*
  * `import.meta.env`, the way Vite gives it to code it builds. Vite replaces it statically (its
@@ -30,6 +31,9 @@ import { CONFIG_FILE, read_config, type EnvValue, type ImportMetaEnv } from '../
  * (src/config.ts), merged over the default; the nearest one above a file is the one it reads:
  *
  *   export default defineConfig({ importMetaEnv: { SSR: true, VITE_API: '/api' } });
+ *
+ * The same config's `define` (define.ts) is applied in the same pass: global names and dotted
+ * names replaced by literals, with the same padding and maps. With no `define`, nothing changes.
  */
 
 /** The config key a package sets its env with. */
@@ -46,16 +50,24 @@ export const DEFAULT_ENV: ImportMetaEnv = Object.freeze({
 	SSR: false
 });
 
-/** The env each directory's code sees (from the nearest heisenbench.config.ts). */
-const env_of_dir = new Map<string, ImportMetaEnv>();
+/** How a directory's code is built, from the nearest heisenbench.config.ts above it. */
+interface Settings {
+	env: ImportMetaEnv;
+	define: Readonly<Record<string, EnvValue>>;
+}
 
-/** The env a file's `import.meta.env` reads. */
-export function env_for(filename: string): ImportMetaEnv {
+const NO_DEFINE: Readonly<Record<string, EnvValue>> = Object.freeze({});
+const DEFAULT_SETTINGS: Settings = Object.freeze({ env: DEFAULT_ENV, define: NO_DEFINE });
+
+/** The settings each directory's code sees (from the nearest heisenbench.config.ts). */
+const settings_of_dir = new Map<string, Settings>();
+
+function settings_for(filename: string): Settings {
 	const walked: string[] = [];
 	let dir = dirname(filename);
-	let found: ImportMetaEnv | undefined;
+	let found: Settings | undefined;
 	while (found === undefined) {
-		const known = env_of_dir.get(dir);
+		const known = settings_of_dir.get(dir);
 		if (known !== undefined) {
 			found = known;
 			break;
@@ -63,12 +75,26 @@ export function env_for(filename: string): ImportMetaEnv {
 		walked.push(dir);
 		refuse_package_field(join(dir, 'package.json'));
 		const config = read_config(dir);
-		if (config !== null) found = Object.freeze({ ...DEFAULT_ENV, ...config.importMetaEnv });
-		else if (dirname(dir) === dir) found = DEFAULT_ENV;
+		if (config !== null)
+			found = Object.freeze({
+				env: Object.freeze({ ...DEFAULT_ENV, ...config.importMetaEnv }),
+				define: Object.freeze({ ...config.define })
+			});
+		else if (dirname(dir) === dir) found = DEFAULT_SETTINGS;
 		else dir = dirname(dir);
 	}
-	for (const d of walked) env_of_dir.set(d, found);
+	for (const d of walked) settings_of_dir.set(d, found);
 	return found;
+}
+
+/** The env a file's `import.meta.env` reads. */
+export function env_for(filename: string): ImportMetaEnv {
+	return settings_for(filename).env;
+}
+
+/** The `define` a file's code is built with (empty when its config sets none). */
+export function define_for(filename: string): Readonly<Record<string, EnvValue>> {
+	return settings_for(filename).define;
 }
 
 /** An error when a package.json still sets `heisenbench.importMetaEnv`, which is no longer read. */
@@ -155,17 +181,20 @@ function object_literal(env: ImportMetaEnv): string {
 
 /**
  * JavaScript `code` (TypeScript already stripped or compiled, Svelte already compiled) with
- * `import.meta.env` replaced by `env`, and the map from it back to the source: `map` (the map
- * `code` already has, or null) chained with the rewrite's own when a replacement changed a length.
- * Unchanged, the same `code` and `map` come back.
+ * `import.meta.env` replaced by `env` and the reads `define` names by its literals, and the map
+ * from it back to the source: `map` (the map `code` already has, or null) chained with the
+ * rewrite's own when a replacement changed a length. Unchanged, the same `code` and `map` come back.
  */
 export function define_env(
 	code: string,
 	filename: string,
 	map: SourceMapInput | null = null,
-	env: ImportMetaEnv = env_for(filename)
+	env: ImportMetaEnv = env_for(filename),
+	define: Readonly<Record<string, EnvValue>> = define_for(filename)
 ): { code: string; map: SourceMapInput | null } {
-	if (!MAY_READ.test(code)) return { code, map };
+	const reads_env = MAY_READ.test(code);
+	const reads_define = [...define_roots(define)].some((r) => code.includes(r));
+	if (!reads_env && !reads_define) return { code, map };
 	const parsed = parseSync(filename, code, { sourceType: 'module', lang: 'js' });
 	if (parsed.errors.length > 0) return { code, map };
 	const edits: Array<[number, number, string]> = [];
@@ -198,7 +227,12 @@ export function define_env(
 				walk(child, n, written, writes(n, k, written));
 		}
 	};
-	walk(parsed.program, null, false, false);
+	if (reads_env) walk(parsed.program, null, false, false);
+	// a define read is never inside an `import.meta.env` one: those hold no names but import.meta
+	if (reads_define)
+		edits.push(
+			...define_edits(parsed.program as unknown as Parameters<typeof define_edits>[0], define)
+		);
 	if (edits.length === 0) return { code, map };
 	const s = new MagicString(code);
 	let moved = false;

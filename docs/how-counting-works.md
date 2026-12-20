@@ -118,12 +118,18 @@ the nearest config above a file is the one the file reads (`SSR: true` for serve
 keys the code reads):
 
 ```ts
-import { defineConfig } from 'heisenbench';
+import { defineConfig } from 'heisenbench/config';
 export default defineConfig({ importMetaEnv: { SSR: true, VITE_API_URL: '/api' } });
 ```
 
 Values are strings, numbers, booleans or `null`. A module reads the env once, when it loads, so it
 is one per project, not one per case. The env is part of a cached case's key.
+
+The same config's `define` is applied in the same pass (`src/transform/define.ts`): a read of a
+global name (`__DEV__`) or a dotted name off one (`process.env.NODE_ENV`) becomes its literal,
+with the same padding and map. Only a read of the global is replaced: a name the module declares
+itself is left alone where that declaration is in scope, and so are writes and property names.
+With no `define`, every module is left as it was. A `define` is part of a cached case's key.
 
 ## Prices
 
