@@ -15,28 +15,63 @@ import type { CaseReport, FunctionReport, Report } from './report.ts';
  */
 
 /**
+ * Built-ins whose size (`bi.<key>.n`) means something else from a price version on. A report
+ * counted with an older price file kept the old size, and a price from that version on would read
+ * it as the new one:
+ *
+ *   splice  v6  the elements it moves, inserts and deletes (before: the length after the call)
+ *   fill    v6  the elements it fills (before: the whole length)
+ */
+const RESIZED: Record<string, number> = {
+	'Array.prototype.splice': 6,
+	'Array.prototype.fill': 6
+};
+
+/**
+ * Whether units of a report counted with price version `from` keep a size that `prices` would
+ * misread: a call of a built-in resized after `from`, at or before `prices.version`.
+ */
+function resized_in(u: Units, from: number | undefined, prices: Prices): boolean {
+	if (from === undefined) return false;
+	for (const k of Object.keys(u)) {
+		if (!k.startsWith('bi.')) continue;
+		const since = RESIZED[k.slice(3, k.lastIndexOf('.'))];
+		if (since !== undefined && from < since && prices.version >= since) return true;
+	}
+	return false;
+}
+
+/**
  * Whether the report's units say everything `prices` charges for: units on every function, and
  * every size term the prices use kept by the run (a report from before `parts` were kept has no
- * parts to price, and would read as cheaper than the same run counted today).
+ * parts to price, and would read as cheaper than the same run counted today), and no size kept
+ * the way an older price file measured it (RESIZED).
  */
 function has_units(r: Report, prices: Prices): boolean {
 	const kept = new Set(r.unit_terms ?? []);
 	for (const t of priced_size_terms(prices)) if (!kept.has(t)) return false;
-	return r.cases.every((c) => c.functions.every((f) => f.units !== undefined));
+	return r.cases.every((c) =>
+		c.functions.every(
+			(f) => f.units !== undefined && !resized_in(f.units, r.prices.version, prices)
+		)
+	);
 }
 
 /**
  * One set of units (a line's, a function's) priced with `prices`, or null when the report did not
  * keep what they charge for: a built-in whose price uses a size term the report's `unit_terms`
- * lack. A report too old to recount as a whole still recounts every line that calls no such
+ * lack, or one whose size the report (counted with price version `from`) kept the old way
+ * (RESIZED). A report too old to recount as a whole still recounts every line that calls no such
  * built-in, exactly (`heisenbench history` reads old runs this way).
  */
 export function recount_units(
 	u: Units | undefined,
 	prices: Prices,
-	kept: readonly string[] | undefined
+	kept: readonly string[] | undefined,
+	from?: number
 ): number | null {
 	if (u === undefined) return null;
+	if (resized_in(u, from, prices)) return null;
 	const have = new Set(kept ?? []);
 	for (const k of Object.keys(u)) {
 		if (!k.startsWith('bi.')) continue;

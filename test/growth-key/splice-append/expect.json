@@ -1,0 +1,4 @@
+{
+	"what": "no-op: rank() adds each score with a splice at the end of its list; nothing moves, so it stays linear",
+	"flags": []
+}

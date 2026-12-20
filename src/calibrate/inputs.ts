@@ -68,6 +68,30 @@ function numbers(n: number): number[] {
 	return out;
 }
 
+/**
+ * `numbers(n)` with room for a few more: an insert then times the elements it moves, not a new
+ * backing store (which an array that grows by push pays for once per 1.5x, not per insert).
+ */
+function roomy(n: number): number[] {
+	const xs = numbers(n);
+	xs.push(0, 0, 0, 0);
+	xs.length = n;
+	return xs;
+}
+
+/**
+ * The shapes of a `splice` on `n` numbers: an insert and a delete at the front, a delete of
+ * everything, an insert in the middle (each moving or copying about n elements, or half), and a
+ * same-size replacement in the middle (moving none).
+ */
+const SPLICES: Array<(n: number) => BuiltinInput> = [
+	(n) => ({ self: roomy(n), args: [0, 0, -1] }),
+	(n) => ({ self: roomy(n), args: [0, 1] }),
+	(n) => ({ self: roomy(n), args: [0, n] }),
+	(n) => ({ self: roomy(n), args: [n >> 1, 0, -1] }),
+	(n) => ({ self: roomy(n), args: [n >> 1, 1, -1] })
+];
+
 function text(n: number): string {
 	return 'abcdefghij,'.repeat(Math.ceil(n / 11)).slice(0, n);
 }
@@ -200,7 +224,27 @@ export const INPUTS: Record<string, InputMaker> = {
 	'Array.prototype.sort': arr(() => [(a: number, b: number) => a - b], true),
 	'Array.prototype.toSorted': arr(() => [(a: number, b: number) => a - b]),
 	'Array.prototype.slice': arr(),
-	'Array.prototype.splice': arr((n) => [0, n], true),
+	// every element moves or none does: one line through all five shapes
+	'Array.prototype.splice': {
+		make: (n, shape = 0) => SPLICES[shape](n),
+		shapes: SPLICES.length,
+		fresh: true,
+		models: LINEAR
+	},
+	// timed where V8 moves the rest (`--sizes 16,64,16384,32768,65536`): between 100 and about
+	// 16,000 elements it can move where the array starts instead, depending on the collector's
+	// state, not on the code (calibration/results.md, prices v6)
+	'Array.prototype.shift': {
+		make: (n) => ({ self: numbers(n).map((x) => ({ x })), args: [] }),
+		fresh: true,
+		models: LINEAR
+	},
+	'Array.prototype.unshift': {
+		make: (n) => ({ self: roomy(n), args: [-1] }),
+		fresh: true,
+		models: LINEAR
+	},
+	'Array.prototype.copyWithin': { ...arr(() => [0, 1]), models: LINEAR },
 	'Array.prototype.map': arr(() => [(x: number) => x + 1]),
 	'Array.prototype.filter': arr(() => [(x: number) => (x & 1) === 0]),
 	'Array.prototype.reduce': arr(() => [(a: number, b: number) => a + b, 0]),

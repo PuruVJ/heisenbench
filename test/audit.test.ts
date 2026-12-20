@@ -152,7 +152,8 @@ test('audit: a bent round cannot make a finding the others do not', () => {
 });
 
 test('audit: a planted underpriced built-in is found', () => {
-	// splice is priced as a constant; here each call moves n elements, and n grows with the input
+	// each call moves n elements, n grows with the input, and each element takes 0.4 ns more than
+	// the price says (about 4x its price)
 	const plant: Plant = {
 		units: (k) => ({
 			...ops(k, OPS),

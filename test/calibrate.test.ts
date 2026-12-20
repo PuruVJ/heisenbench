@@ -4,14 +4,21 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nnls, r_squared } from '../src/calibrate/nnls.ts';
-import { fit_curve, format_prices, next_prices, write_prices } from '../src/calibrate/prices.ts';
+import {
+	fit_curve,
+	format_prices,
+	next_prices,
+	time_builtins,
+	write_prices
+} from '../src/calibrate/prices.ts';
+import { agree_files } from '../src/calibrate/agree.ts';
 import type { PricePoint } from '../src/calibrate/prices.ts';
 import { FEATURES, fit_weights, load_weights, write_weights } from '../src/calibrate/weights.ts';
 import type { CorpusPoint } from '../src/calibrate/weights.ts';
 import { calibrate_prices, calibrate_weights } from '../src/calibrate/index.ts';
 import { INPUTS } from '../src/calibrate/inputs.ts';
 import { estimate_case, with_measured } from '../src/calibrate/estimate.ts';
-import { load_prices } from '../src/prices.ts';
+import { builtin_cost, load_prices } from '../src/prices.ts';
 import type { Prices } from '../src/prices.ts';
 import type { CaseReport } from '../src/report.ts';
 import { temp_dir, write_files } from './helpers.ts';
@@ -79,7 +86,9 @@ test('prices.json: same layout when written back; the version goes up only on a 
 	});
 	assert.equal(same.changed, false);
 	assert.equal(same.prices.version, current.version);
-	const moved = next_prices(current, { 'Array.prototype.sort': { model: 'n2', base: 1, k: 1 } });
+	const moved = next_prices(current, {
+		'Array.prototype.sort': { model: 'n2', base: 1, k: 1 }
+	});
 	assert.equal(moved.changed, true);
 	assert.equal(moved.prices.version, current.version + 1);
 });
@@ -135,7 +144,12 @@ function point(
 }
 
 test('weights: NNLS over op kinds; R^2 per family; a family steps cannot explain is time-led', () => {
-	const truth: Record<string, number> = { call: 3, prop_read: 0.5, arith: 0.25, alloc: 6 };
+	const truth: Record<string, number> = {
+		call: 3,
+		prop_read: 0.5,
+		arith: 0.25,
+		alloc: 6
+	};
 	const pts: CorpusPoint[] = [];
 	const jit: CorpusPoint[] = [];
 	for (const n of [10, 40, 160, 640]) {
@@ -241,4 +255,25 @@ test('a node: built-in and a constructor are timed as the wrappers run them, and
 	const p = prices_from_fits({ URL: fit, 'node:crypto.createHash': fit }, 0.0997);
 	assert.equal(p.URL.construct, true);
 	assert.equal(p['node:crypto.createHash'].construct, undefined);
+});
+
+test('calibration sizes a splice by the length before the call, as the runtime charges it', async () => {
+	const key = 'Array.prototype.splice';
+	// the first shape inserts one at the front of 16: all 16 move up, one is inserted
+	const points = await time_builtins([key], [16], { time_ms: 1, warmup_ms: 1 });
+	assert.equal(points[0].n, 17, 'prices are fitted to the size the runtime charges');
+	// the price-file check prices the same shapes: 4096 moved up, one inserted
+	const dir = temp_dir('heisenbench-agree-splice-');
+	const a = load_prices().prices;
+	const b = structuredClone(a);
+	b.builtins[key] = { ...b.builtins[key], k: (b.builtins[key].k ?? 1) * 2 };
+	write_files(dir, {
+		'a.json': JSON.stringify(a),
+		'b.json': JSON.stringify(b)
+	});
+	const r = agree_files(join(dir, 'a.json'), join(dir, 'b.json'));
+	const row = r.worst.find((w) => w.name === `${key} @4096 #0`);
+	assert.ok(row, r.worst.map((w) => w.name).join(', '));
+	assert.equal(row.a_ns, builtin_cost(a.builtins[key], 4097));
+	assert.equal(row.b_ns, builtin_cost(b.builtins[key], 4097));
 });

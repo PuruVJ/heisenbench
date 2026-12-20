@@ -139,6 +139,60 @@ const array_search_len: Size = (self, args, result) => {
 		typeof result === 'number' ? result : (reflect_apply(array_index_of, self, args) as number);
 	return at >= 0 ? at - from + 1 : n - from;
 };
+
+/**
+ * An index argument as the array built-ins read it against a length of `n` (ToIntegerOrInfinity,
+ * then clamped: a negative one counts back from the end). `missing`: what an absent one means.
+ */
+function relative(v: unknown, n: number, missing: number): number {
+	if (v === undefined) return missing;
+	const p = position(v);
+	return p < 0 ? Math.max(0, n + p) : Math.min(p, n);
+}
+
+/** The length of the receiver before the call, for a built-in that changes it. */
+const length_before: Start = (self) => len(self);
+
+/**
+ * What a `splice` touches, on an array that was `from` long: the elements it deletes, the ones it
+ * inserts, and, when those two counts differ, every element after them, which moves. A same-size
+ * replacement moves nothing, whatever the length; an insert at the front moves them all.
+ */
+const splice_len: Size = (_self, args, _result, from = 0) => {
+	const start = relative(args[0], from, 0);
+	const deleted =
+		args.length === 0
+			? 0
+			: args.length === 1
+				? from - start
+				: Math.min(Math.max(position(args[1]), 0), from - start);
+	const inserted = Math.max(0, args.length - 2);
+	const moved = inserted !== deleted ? from - start - deleted : 0;
+	return moved + inserted + deleted;
+};
+
+/** A `shift` takes the first element and moves every other one down: the length it had. */
+const shift_len: Size = (_self, _args, _result, from = 0) => from;
+
+/** An `unshift` moves every element up and puts its arguments in front (none: nothing moves). */
+const unshift_len: Size = (_self, args, _result, from = 0) =>
+	args.length > 0 ? from + args.length : 0;
+
+/** A `copyWithin(target, start, end)` copies `end - start` elements, as many as fit after target. */
+const copy_within_len: Size = (self, args) => {
+	const n = len(self);
+	const to = relative(args[0], n, 0);
+	const start = relative(args[1], n, 0);
+	const end = relative(args[2], n, n);
+	return Math.max(0, Math.min(end - start, n - to));
+};
+
+/** A `fill(value, start, end)` writes the elements from start to end, not the whole array. */
+const fill_len: Size = (self, args) => {
+	const n = len(self);
+	return Math.max(0, relative(args[2], n, n) - relative(args[1], n, 0));
+};
+
 const result_keys: Size = (_self, _args, result) =>
 	result != null && typeof result === 'object' ? object_keys(result).length : 0;
 
@@ -226,6 +280,9 @@ export const BUILTIN_RESULTS: Record<string, BuiltinResult> = {
 	'Array.prototype.toSorted': 'new',
 	'Array.prototype.slice': 'new',
 	'Array.prototype.splice': 'new', // the removed elements, in a new array (empty or not)
+	'Array.prototype.shift': 'existing', // the first element
+	'Array.prototype.unshift': 'none', // the new length
+	'Array.prototype.copyWithin': 'existing', // the receiver
 	'Array.prototype.map': 'new',
 	'Array.prototype.filter': 'new',
 	// the accumulator: the initial value, an element, or what the callback returned
@@ -362,6 +419,11 @@ export function result_bytes(key: string, self: unknown, args: unknown[], result
 /** What drives each built-in's work. Anything priced but not listed is sized by `this.length`. */
 const SIZES: Record<string, Size> = {
 	'Array.prototype.slice': result_len,
+	'Array.prototype.splice': splice_len,
+	'Array.prototype.shift': shift_len,
+	'Array.prototype.unshift': unshift_len,
+	'Array.prototype.copyWithin': copy_within_len,
+	'Array.prototype.fill': fill_len,
 	'Array.prototype.flat': result_len,
 	'Array.prototype.concat': result_len,
 	'Array.prototype.join': join_len,
@@ -536,8 +598,20 @@ export function builtin_terms(
 /** Built-ins whose size depends on state the call changes: read before the call. */
 const STARTS: Record<string, Start> = {
 	'RegExp.prototype.exec': regex_start,
-	'RegExp.prototype.test': regex_start
+	'RegExp.prototype.test': regex_start,
+	'Array.prototype.splice': length_before,
+	'Array.prototype.shift': length_before,
+	'Array.prototype.unshift': length_before
 };
+
+/**
+ * What a priced built-in's START reads before the call (0 when it has none): run it on the
+ * receiver and arguments before the call, and pass it to builtin_size after.
+ */
+export function builtin_start(key: string, self: unknown, args: unknown[]): number {
+	const start = STARTS[key];
+	return start === undefined ? 0 : start(self, args);
+}
 
 /**
  * The size a priced built-in is charged for (what calibration fits its curve against). `from` is
