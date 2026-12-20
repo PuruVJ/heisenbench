@@ -1,6 +1,7 @@
 import '../v8-flags.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { register_plain } from './plain.ts';
+import { build_root } from '../transform/env.ts';
 import { load_cases } from './cases.ts';
 import { compare_time, time_case } from './time.ts';
 import type { CompareOptions, TimeOptions } from './time.ts';
@@ -58,6 +59,9 @@ async function each<T>(
 
 async function main(): Promise<void> {
 	const job = JSON.parse(readFileSync(process.argv[2], 'utf8')) as Job;
+	// the build settings of the process that started this one, else the config of the job's
+	// root, wherever this child runs (transform/env.ts)
+	if (job.roots.length > 0) build_root(job.roots[0]);
 	register_plain({ roots: job.roots });
 	const o = job.options ?? {};
 	let result: unknown;

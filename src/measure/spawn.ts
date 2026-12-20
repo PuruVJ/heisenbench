@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run_process } from '../proc.ts';
 import { own_file } from '../own.ts';
+import { build_root } from '../transform/env.ts';
 import type { ProcessError } from '../proc.ts';
 
 /**
@@ -45,6 +46,10 @@ export async function run_child<T>(
 	job: { kind: string } & Record<string, unknown>,
 	opts: { cwd?: string; timeout_ms?: number } = {}
 ): Promise<T> {
+	// the child builds with the config of the job's root, unless a command set one: wherever
+	// this process runs, and whatever root it worked on before (transform/env.ts)
+	const roots = job.roots as readonly string[] | undefined;
+	if (roots !== undefined && roots.length > 0) build_root(roots[0]);
 	const dir = mkdtempSync(join(tmpdir(), 'heisenbench-job-'));
 	const job_file = join(dir, 'job.json');
 	const out = join(dir, 'out.json');

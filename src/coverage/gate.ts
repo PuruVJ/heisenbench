@@ -9,6 +9,7 @@ import {
 	ts_to_js
 } from '../transform/index.ts';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
+import { build_for } from '../transform/env.ts';
 import { load_prices } from '../prices.ts';
 import type { Report } from '../report.ts';
 import { cell, code } from '../md.ts';
@@ -62,6 +63,7 @@ export interface SourceInventory {
  */
 export function source_inventory(root: string, files: readonly string[]): SourceInventory {
 	const prices = load_prices();
+	const build = build_for(root);
 	const functions: SourceFunction[] = [];
 	const errors: SourceInventory['errors'] = [];
 	const contracts: Contract[] = [];
@@ -80,7 +82,7 @@ export function source_inventory(root: string, files: readonly string[]): Source
 				code = out.code;
 				input_map = out.map;
 			}
-			({ code, map: input_map } = define_env(code, file, input_map));
+			({ code, map: input_map } = define_env(code, file, input_map, build.env, build.define));
 			const id = module_id(file, root);
 			const r = transform(code, { filename: file, id, input_map, prices, expose: false });
 			const declared = read_contracts(source, file, id, r.meta.functions);

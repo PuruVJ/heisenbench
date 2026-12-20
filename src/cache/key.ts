@@ -2,17 +2,10 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { instrument } from '../transform/instrument.ts';
-import { define_for } from '../transform/env.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 import { ALIAS_ENV, parse_alias } from '../loader/alias.ts';
 import { internal_env } from '../loader/internal-env.ts';
-import {
-	define_env,
-	env_for,
-	is_svelte_module,
-	is_ts,
-	module_id,
-	strip_types
-} from '../transform/index.ts';
+import { define_env, is_svelte_module, is_ts, module_id, strip_types } from '../transform/index.ts';
 import { load_prices } from '../prices.ts';
 import { OWN_DIR, PACKAGE_DIR } from '../own.ts';
 import { CONDITIONS_ENV, parse_conditions } from '../loader/conditions-env.ts';
@@ -124,8 +117,12 @@ export class TreeHasher {
 	#norm = new Map<string, { hash: string; table: LineTable } | null>();
 	#io = new Map<string, string>();
 
+	/** The run's `import.meta.env` and `define`: those of its root (transform/env.ts build_for). */
+	readonly build: BuildSettings;
+
 	constructor(root: string) {
 		this.root = root;
+		this.build = build_for(root);
 	}
 
 	source(abs: string): Source {
@@ -146,7 +143,7 @@ export class TreeHasher {
 			}
 			// what the run executes reads `import.meta.env` as its literals
 			if (kind_of(abs, true) === 'code' && !abs.startsWith(OWN_DIR))
-				code = define_env(code, abs).code;
+				code = define_env(code, abs, null, this.build.env, this.build.define).code;
 			s = { raw: sha256(bytes), code };
 		}
 		this.#sources.set(abs, s);
@@ -356,7 +353,7 @@ export interface KeyOptions {
 
 /** The parts every key of one run shares. */
 export function global_parts(o: KeyOptions, hasher: TreeHasher): Record<string, unknown> {
-	const define = define_for(join(o.root, 'package.json'));
+	const { env: import_meta_env, define } = hasher.build;
 	// path targets named from the root, like every other part: the same project in another
 	// folder has the same key
 	const alias = Object.fromEntries(
@@ -376,7 +373,7 @@ export function global_parts(o: KeyOptions, hasher: TreeHasher): Record<string, 
 		flags: node_flags(o.root, hasher),
 		node_env: process.env.NODE_ENV ?? null,
 		// what `import.meta.env` reads (dependencies and .svelte files are keyed by their bytes)
-		import_meta_env: env_for(join(o.root, 'package.json')),
+		import_meta_env,
 		// the config's `define` and `alias`, only when set: a key without them stays what it was
 		...(Object.keys(define).length > 0 && { define }),
 		...(Object.keys(alias).length > 0 && { alias })

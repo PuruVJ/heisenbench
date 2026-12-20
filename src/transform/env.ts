@@ -1,4 +1,5 @@
 import MagicString from 'magic-string';
+import { resolve } from 'node:path';
 import { parseSync } from 'oxc-parser';
 import remapping from '@jridgewell/remapping';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
@@ -66,20 +67,44 @@ export function build_of(
 	});
 }
 
-let current: BuildSettings | null = null;
+/*
+ * Who set this process's build settings. A command (the CLI, set_build) or the process that
+ * started this one (HEISENBENCH_BUILD in its environment) sets them for the whole process: no
+ * root changes them. Without either, an entry that takes a root (runBenches, measureLayers,
+ * registerHeisenbench, engineHealth, ...) sets them from the config of that root (build_root), and
+ * the processes it starts get the same through HEISENBENCH_BUILD. Kept on `globalThis`, like the
+ * variables themselves (internal-env.ts), so every copy of this module reads the same.
+ */
+const ROOT_SET = Symbol.for('heisenbench.build-root');
+
+function root_set(): string | undefined {
+	return (globalThis as unknown as Record<symbol, string | undefined>)[ROOT_SET];
+}
+
+function mark_root(root: string | undefined): void {
+	(globalThis as unknown as Record<symbol, string | undefined>)[ROOT_SET] = root;
+}
+
+let parsed: { json: string; build: BuildSettings } | null = null;
+let fallback: BuildSettings | null = null;
+
+function from_json(json: string): BuildSettings {
+	if (parsed?.json !== json) {
+		const v = JSON.parse(json) as { env: ImportMetaEnv; define: Record<string, EnvValue> };
+		parsed = { json, build: build_of({ importMetaEnv: v.env, define: v.define }) };
+	}
+	return parsed.build;
+}
 
 /**
- * This process's build settings: the ones its command set (set_build, HEISENBENCH_BUILD from the
- * process that started it), else the config of `root` (build_root), else of the directory it runs in.
+ * This process's build settings: the ones its command, the process that started it, or an entry
+ * given a root set (HEISENBENCH_BUILD); else, for code that calls the transform with no root at
+ * all, the config of the directory this process runs in.
  */
 function settings(): BuildSettings {
-	if (current !== null) return current;
 	const json = internal_env(BUILD_ENV);
-	if (json !== undefined) {
-		const v = JSON.parse(json) as { env: ImportMetaEnv; define: Record<string, EnvValue> };
-		current = build_of({ importMetaEnv: v.env, define: v.define });
-	} else current = build_of(find_config(process.cwd()));
-	return current;
+	if (json !== undefined) return from_json(json);
+	return (fallback ??= build_of(find_config(process.cwd())));
 }
 
 /**
@@ -87,16 +112,36 @@ function settings(): BuildSettings {
  * it starts (through HEISENBENCH_BUILD, internal-env.ts). The CLI calls it once, before any code loads.
  */
 export function set_build(config: FoundConfig | null): void {
-	current = build_of(config);
-	set_internal_env(BUILD_ENV, JSON.stringify({ env: current.env, define: current.define }));
+	const build = build_of(config);
+	mark_root(undefined);
+	set_internal_env(BUILD_ENV, JSON.stringify({ env: build.env, define: build.define }));
 }
 
 /**
- * A run of `root` without a command (runBenches): the config at or above `root` sets the build,
- * unless this process's command already set it.
+ * Work on `root` without a command (runBenches, measureLayers, registerHeisenbench, a layer
+ * child given a job's root): the config at or above `root` sets the build, in this process and
+ * every process it starts, wherever this process runs. A command's settings, or those of the
+ * process that started this one, are kept. A process that works on several roots without a
+ * command builds with the config of the root it was last given; a loader keeps the settings of
+ * its own root (build_for).
  */
 export function build_root(root: string): void {
-	if (internal_env(BUILD_ENV) === undefined) set_build(find_config(root));
+	const owner = root_set();
+	if (internal_env(BUILD_ENV) !== undefined && owner === undefined) return;
+	const abs = resolve(root);
+	const build = build_of(find_config(abs));
+	set_internal_env(BUILD_ENV, JSON.stringify({ env: build.env, define: build.define }));
+	mark_root(abs);
+}
+
+/**
+ * The build settings of work on `root`: build_root's, without changing this process's. A loader
+ * holds them, so the modules it loads are built with its root's config whatever runs after it.
+ */
+export function build_for(root: string): BuildSettings {
+	const json = internal_env(BUILD_ENV);
+	if (json !== undefined && root_set() === undefined) return from_json(json);
+	return build_of(find_config(resolve(root)));
 }
 
 /** The env the run's `import.meta.env` reads (one per run: `filename` does not change it). */

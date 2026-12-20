@@ -11,6 +11,7 @@ import type { CaseReport, Report } from '../report.ts';
 import { recount } from '../blame/recount.ts';
 import { mirror_tree, remove_tree } from '../blame/tree.ts';
 import { find_package_dir, package_diffs } from './packages.ts';
+import { build_root } from '../transform/env.ts';
 
 /*
  * What a dependency upgrade costs (spec: dependency upgrade diffs). A PR that changes a version in
@@ -327,6 +328,9 @@ export async function upgrade_diff(o: UpgradeOptions): Promise<UpgradeResult> {
 	const log = o.log ?? (() => {});
 	const given_root = resolve(o.root);
 	const root = realpathSync(given_root);
+	// one config per run, found from the root wherever this process runs; the processes it
+	// starts get the same (transform/env.ts)
+	build_root(root);
 	const base_root = realpathSync(resolve(o.base_root));
 	const found = find_bumps(o.base, o.pr);
 	const wanted = o.packages ? new Set(o.packages) : null;

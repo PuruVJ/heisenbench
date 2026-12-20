@@ -24,6 +24,7 @@ import type {
 } from './types.ts';
 import { is_cold } from './diff.ts';
 import { svelte_output } from '../loader/svelte.ts';
+import { build_root } from '../transform/env.ts';
 
 const CHILD = own_file('engine/child');
 
@@ -490,6 +491,9 @@ export function analyze(child: Child, name: string, file: string): EngineCase {
  */
 export async function engine_health(opts: HealthOptions): Promise<EngineReport> {
 	const root = resolve(opts.root ?? process.cwd());
+	// one config per run, found from the root wherever this process runs; the processes it
+	// starts get the same (transform/env.ts)
+	build_root(root);
 	const log = opts.log ?? (() => {});
 	const warmup = opts.warmup ?? 20;
 	const runs = opts.runs ?? 3;

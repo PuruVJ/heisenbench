@@ -400,6 +400,10 @@ With that file, `npx heisenbench run` needs no arguments. Each key has its own p
   of the git repository (or the filesystem root outside git). That one config gives every setting
   of the run, for every file it loads and every process it starts; a config nearer to some file
   does not change how that file is built.
+- The API works the same way: a function given a root (`runBenches`, `measureLayers`,
+  `registerHeisenbench`, `engineHealth`, `runGrowth`, ...) builds the code with the config of that
+  root, wherever the process runs. Of the keys, only `importMetaEnv` and `define` reach the API;
+  the others go with their flags, which only the CLI has.
 - Paths in the file are relative to the file.
 - A flag on the command line replaces the key it matches; the two never merge: files given
   replace `benches`, `--import` replaces `import`, `--conditions` replaces `conditions`, `--cache`

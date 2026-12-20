@@ -10,6 +10,7 @@ import type { Report } from '../report.ts';
 import { analyze_audit, kind_of } from './fit.ts';
 import type { AuditInput, AuditReport } from './fit.ts';
 import type { SizeTimes } from './time.ts';
+import { build_root } from '../transform/env.ts';
 
 /*
  * `heisenbench audit`: the prices checked against measured time (fit.ts has the method). Steps at
@@ -44,6 +45,9 @@ export async function run_audit(o: AuditOptions): Promise<AuditReport> {
 	const repeats = o.repeats ?? DEFAULT_REPEATS;
 	const log = o.log ?? (() => {});
 	const root = resolve(o.root ?? process.cwd());
+	// one config per run, found from the root wherever this process runs; the processes it
+	// starts get the same (transform/env.ts)
+	build_root(root);
 	const growth = o.growth ?? (await run_growth({ ...o, sizes, scaled: o.scaled, log }));
 	const files = o.files.map((f) => relative(root, resolve(f)).split(sep).join('/'));
 	const rounds = new Map<string, number[][]>();

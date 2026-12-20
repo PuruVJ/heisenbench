@@ -8,6 +8,7 @@ import type { TimeOptions, TimeStats } from './time.ts';
 import type { BytesOptions, BytesResult } from './alloc.ts';
 import type { LeakOptions, LeakResult } from './leak.ts';
 import { compare_bytes } from './elision.ts';
+import { build_root } from '../transform/env.ts';
 
 /*
  * The plain-build layers over a counted report: each layer runs its own child (spawn.ts) over the
@@ -66,6 +67,9 @@ function fail(c: CaseReport, layer: Layer, error: string): void {
 
 /** Run the plain-build layers and add what they found to the report's cases (in place). */
 export async function measure_layers(report: Report, o: MeasureOptions): Promise<Report> {
+	// one config per run, found from the root wherever this process runs; the processes it
+	// starts get the same (transform/env.ts)
+	build_root(o.root);
 	const key = (c: CaseReport) => `${c.file} > ${c.name}`;
 	if (o.layers.includes('time')) {
 		const r = await layer<TimeStats>('time', o, o.time, report);

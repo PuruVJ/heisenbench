@@ -6,7 +6,6 @@ import { dirname, join, relative, sep } from 'node:path';
 import {
 	VIRTUAL_PREFIX,
 	compile_svelte,
-	define_commonjs,
 	define_env,
 	inline_map,
 	is_svelte_module,
@@ -21,6 +20,7 @@ import type { SourceMapInput } from '@jridgewell/trace-mapping';
 import { load_prices } from '../prices.ts';
 import { OWN_DIR } from '../own.ts';
 import { svelte_output } from './svelte.ts';
+import { build_for, build_root, type BuildSettings } from '../transform/env.ts';
 
 export interface LoaderConfig {
 	/** Report paths are relative to this directory. */
@@ -164,6 +164,23 @@ export class LoaderCore {
 
 	constructor(config: LoaderConfig) {
 		this.config = config;
+		// one config per run, found from the root, wherever this process runs (unless a command
+		// or the process that started this one set it); the processes it starts get the same
+		build_root(config.root);
+		this.#build = build_for(config.root);
+	}
+
+	/** The `import.meta.env` and `define` this loader builds with: its root's. */
+	#build: BuildSettings;
+
+	/** `code` with this loader's `import.meta.env` and `define` applied (transform/env.ts). */
+	#define(
+		code: string,
+		file: string,
+		map: SourceMapInput | null,
+		commonjs: boolean
+	): { code: string; map: SourceMapInput | null } {
+		return define_env(code, file, map, this.#build.env, this.#build.define, commonjs);
 	}
 
 	/**
@@ -308,7 +325,7 @@ export class LoaderCore {
 	plain_typescript(url: string): string {
 		const file = fileURLToPath(url);
 		const ts = ts_to_js(this.read(url), file);
-		const out = define_env(ts.code, file, ts.map);
+		const out = this.#define(ts.code, file, ts.map, false);
 		const code = this.config.virtual_paths ? virtualize_meta(out.code, file) : out.code;
 		return out.map === null ? code : code + inline_map(out.map as object);
 	}
@@ -324,11 +341,11 @@ export class LoaderCore {
 		const file = fileURLToPath(url);
 		if (this.is_own(file)) return null;
 		if (format === 'commonjs') {
-			const out = define_commonjs(source, file);
+			const out = this.#define(source, file, null, true);
 			if (out.code === source) return null;
 			return out.map === null ? out.code : out.code + inline_map(out.map as object);
 		}
-		const out = define_env(source, file);
+		const out = this.#define(source, file, null, false);
 		const code = this.meta_only(url, format) ? virtualize_meta(out.code, file) : out.code;
 		if (code === source) return null;
 		return out.map === null ? code : code + inline_map(out.map as object);
@@ -377,9 +394,7 @@ export class LoaderCore {
 			return null;
 		}
 		// CommonJS gets `define` only: `import.meta` is a syntax error in it
-		({ code, map: input_map } = commonjs
-			? define_commonjs(code, filename, input_map)
-			: define_env(code, filename, input_map));
+		({ code, map: input_map } = this.#define(code, filename, input_map, commonjs));
 		let r: ReturnType<typeof transform>;
 		try {
 			r = transform(code, {

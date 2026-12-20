@@ -13,6 +13,7 @@ import {
 	is_ts,
 	ts_to_js
 } from '../transform/index.ts';
+import { build_root } from '../transform/env.ts';
 import { OWN_DIR } from '../own.ts';
 import { register_source_resolve } from '../loader/resolve.ts';
 import { record_transform } from './record-transform.ts';
@@ -177,6 +178,8 @@ export function register_record_hooks(
 	expose_under?: string
 ): void {
 	const prefix = expose_under === undefined ? null : expose_under.replace(/\/?$/, '/');
+	// the run's config, found from the root wherever this process runs (transform/env.ts)
+	if (expose_under !== undefined) build_root(expose_under);
 	// first, so the hooks below see `./x.js` resolved to `./x.ts` and `./core` to `./core.ts`,
 	// as the counting loader does (loader/resolve.ts)
 	register_source_resolve();
@@ -241,6 +244,8 @@ export async function replay_records(
 	records: readonly FunctionRecord[],
 	log: (line: string) => void = () => {}
 ): Promise<ReplayResult[]> {
+	// the run's config, found from the root wherever this process runs (transform/env.ts)
+	build_root(root);
 	const by_module = new Map<string, FunctionRecord[]>();
 	for (const r of records) {
 		const m = module_of(r.id);
