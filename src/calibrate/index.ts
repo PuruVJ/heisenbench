@@ -7,6 +7,7 @@ import { fit_weights, measure_corpus, write_weights } from './weights.ts';
 import type { CorpusPoint, Weights } from './weights.ts';
 import { machine_info } from './points.ts';
 import type { Machine } from './points.ts';
+import { measuring } from '../loader/one-root.ts';
 
 /*
  * The calibration entry points behind `heisenbench calibrate prices|weights` (and scripts/calibrate.ts).
@@ -32,19 +33,26 @@ export interface CalibrateWeightsOptions {
 	log?: (line: string) => void;
 }
 
+/**
+ * Fit the weights to the corpus points, measured here unless given. Measuring is one call at a
+ * time: while another measures in this process, it is refused at once (loader/one-root.ts).
+ */
 export async function calibrate_weights(
 	o: CalibrateWeightsOptions = {}
 ): Promise<{ weights: Weights; points: CorpusPoint[] }> {
+	const root = o.root ?? CORPUS_ROOT;
 	const points =
 		o.points ??
-		(await measure_corpus({
-			root: o.root ?? CORPUS_ROOT,
-			files: o.files ?? CORPUS_FILES,
-			filter: o.filter,
-			time_ms: o.time_ms,
-			repeats: o.repeats,
-			log: o.log
-		}));
+		(await measuring(root, () =>
+			measure_corpus({
+				root,
+				files: o.files ?? CORPUS_FILES,
+				filter: o.filter,
+				time_ms: o.time_ms,
+				repeats: o.repeats,
+				log: o.log
+			})
+		));
 	const fit = { ...fit_weights(points), ...(o.machine ? { machine: o.machine } : {}) };
 	const weights = o.out ? write_weights(o.out, fit) : { version: 0, ...fit };
 	for (const [fam, f] of Object.entries(weights.families)) {
@@ -56,9 +64,10 @@ export async function calibrate_weights(
 }
 
 /**
- * The time one step takes on typical code: the median ns per step over the corpus cases that call
- * no priced built-in, at the largest size. One hot loop alone is no reference (the JIT can fold it
- * to a fraction of a nanosecond per step); the median over many kinds of code is.
+ * The time one step takes on typical code (the caller holds the measuring guard,
+ * loader/one-root.ts): the median ns per step over the corpus cases that call no priced built-in,
+ * at the largest size. One hot loop alone is no reference (the JIT can fold it to a fraction of a
+ * nanosecond per step); the median over many kinds of code is.
  */
 export async function step_ns(o: { time_ms?: number; repeats?: number } = {}): Promise<number> {
 	const points = await measure_corpus({
@@ -86,7 +95,23 @@ export interface CalibratePricesOptions {
 	log?: (line: string) => void;
 }
 
-export async function calibrate_prices(o: CalibratePricesOptions = {}): Promise<{
+/**
+ * Time every priced built-in in a child and write the prices. Measuring `step_ns` on the corpus
+ * is measuring in this process, one call at a time: while another measures, it is refused at once
+ * (loader/one-root.ts), and while it measures the timing child is part of the call. Given
+ * `o.step_ns`, it only starts the timing child.
+ */
+export function calibrate_prices(o: CalibratePricesOptions = {}): Promise<{
+	fits: Record<string, CurveFit>;
+	step_ns: number;
+	version: number;
+	changed: boolean;
+}> {
+	if (o.step_ns !== undefined) return calibrate_prices_held(o);
+	return measuring(CORPUS_ROOT, () => calibrate_prices_held(o));
+}
+
+async function calibrate_prices_held(o: CalibratePricesOptions): Promise<{
 	fits: Record<string, CurveFit>;
 	step_ns: number;
 	version: number;

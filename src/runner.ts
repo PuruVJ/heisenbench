@@ -24,7 +24,7 @@ import { CaseCache, RUN_LAYER, run_incremental } from './cache/index.ts';
 import type { CaseWatch } from './cache/index.ts';
 import { svelte_output } from './loader/svelte.ts';
 import { canonical_path } from './canonical.ts';
-import { claim_root } from './loader/one-root.ts';
+import { claim_root, measuring } from './loader/one-root.ts';
 
 export interface RunOptions {
 	files: string[];
@@ -307,7 +307,16 @@ export async function run_case(
 	return { a, b, stable: same_counts(a.snap, b.snap) };
 }
 
-export async function run_benches(opts: RunOptions): Promise<Report> {
+/**
+ * Count the cases of `opts.files` in this process. One call at a time: while another measures in
+ * this process, it is refused at once (loader/one-root.ts).
+ */
+export function run_benches(opts: RunOptions): Promise<Report> {
+	return measuring(opts.root ?? process.cwd(), () => run_benches_held(opts));
+}
+
+/** {@link run_benches}, for an entry that already holds the measuring guard. */
+export async function run_benches_held(opts: RunOptions): Promise<Report> {
 	const root = canonical_path(opts.root ?? process.cwd());
 	const log = opts.log ?? (() => {});
 	const source_from = opts.source_from ? source_commit(root, opts.source_from) : undefined;

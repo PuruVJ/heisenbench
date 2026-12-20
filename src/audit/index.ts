@@ -1,6 +1,6 @@
 import { relative, sep } from 'node:path';
 import { case_key } from '../cases.ts';
-import { DEFAULT_SIZES, run_growth } from '../growth/index.ts';
+import { DEFAULT_SIZES, run_growth_held } from '../growth/index.ts';
 import type { GrowthReport } from '../growth/index.ts';
 import type { LoadOptions } from '../growth/measure.ts';
 import { run_child } from '../measure/spawn.ts';
@@ -12,6 +12,7 @@ import type { AuditInput, AuditReport } from './fit.ts';
 import type { SizeTimes } from './time.ts';
 import { build_for } from '../transform/env.ts';
 import { canonical_path } from '../canonical.ts';
+import { measuring } from '../loader/one-root.ts';
 
 /*
  * `heisenbench audit`: the prices checked against measured time (fit.ts has the method). Steps at
@@ -41,7 +42,20 @@ export function reusable_growth(r: Report | null, sizes: number[]): GrowthReport
 	return g.cases.every((c) => c.error !== null || c.units?.length === sizes.length) ? g : null;
 }
 
-export async function run_audit(o: AuditOptions): Promise<AuditReport> {
+/**
+ * Grow and time every case of `o.files`. Growing is measuring in this process, one call at a
+ * time: while another measures, it is refused at once (loader/one-root.ts), and while it
+ * measures its timing children are part of the call. Given `o.growth`, it only starts timing
+ * children, and two such calls on two roots run at once.
+ */
+export function run_audit(o: AuditOptions): Promise<AuditReport> {
+	// @why with growth given nothing loads or measures here (test: config-root.test.ts › runAudit
+	// on two roots at once times each root with its own root config)
+	if (o.growth) return audit_held(o);
+	return measuring(o.root ?? process.cwd(), () => audit_held(o));
+}
+
+async function audit_held(o: AuditOptions): Promise<AuditReport> {
 	const sizes = o.sizes ?? DEFAULT_SIZES;
 	const repeats = o.repeats ?? DEFAULT_REPEATS;
 	const log = o.log ?? (() => {});
@@ -49,7 +63,7 @@ export async function run_audit(o: AuditOptions): Promise<AuditReport> {
 	// one config per run, found from the root wherever this process runs, read once: every
 	// timing child gets the same (transform/env.ts)
 	const build = build_for(root);
-	const growth = o.growth ?? (await run_growth({ ...o, sizes, scaled: o.scaled, log }));
+	const growth = o.growth ?? (await run_growth_held({ ...o, sizes, scaled: o.scaled, log }));
 	const files = o.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 	const rounds = new Map<string, number[][]>();
 	const failed: AuditReport['failed'] = [];
