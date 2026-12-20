@@ -19,3 +19,54 @@ One line per event: agent started, review verdict, merge, decision. Newest last.
 - 2026-12-20: PR #23 merged (8ce48eb).
 - 2026-12-20: #1 implementer done: PR #25 (Map#get/find/reduce/reduceRight no longer charged; Kyle fixture 100 allocs -> 0). Filed #26 (unsized fresh results reported as 0 B). Opus round 1 reviewer started.
 - 2026-12-20: PR #21 merged (c28cb5d). AGENTS.md, decisions, log and ws.mjs now on main.
+- 2026-12-20: #4 implementer done: PR #28 (config, 9 keys, heisenbench/config entry). Ctrl-C group-only kill noted on #15; filed #29 (replay ignores --import). Opus round 1 reviewer started on #28.
+- 2026-12-20: PR #27 merged (agent launch, trailer, issue-reference rules).
+- 2026-12-20: PR #28 round 1 (Opus) blocked (4): limits/isolate orphan runs, define skips CJS, internal env visible to code, untested cache-key/alias/exclude. Opus fixer started.
+- 2026-12-20: decided #4 design details: define strings are code (bundler semantics); a flag replaces its key; one config per run, nearest at or above --root, no higher than git top; config errors exit 2 and --help ignores a broken config; alias README matches code.
+- 2026-12-20: PR #25 round 1 (Opus) blocked (2): 37 `new` entries unguarded; unlisted custom-price key silently 0. Filed #30 (a + b not an alloc site), #31 (equal fresh string free), #32 (test fails at concurrency 4). Opus fixer started.
+- 2026-12-20: decided: a built-in in a custom price file but not in BUILTIN_RESULTS keeps the old shape-based estimate (may overcharge, never silently 0). No price-file format change.
+- 2026-12-20: PR #25 round 1 fixes pushed (e00283e): table test guards all 35 sized new keys, UNSIZED_RESULTS pinned, unlisted key keeps old estimate. Opus round 2 reviewer started.
+- 2026-12-20: PR #25 round 2 (Opus) pass at e00283e. Merged. #1 closed. Docs-wording nits queued for a docs PR.
+- 2026-12-20: started Opus implementer for #3 (realpath root, missed match not a zero; new report field only with owner yes).
+- 2026-12-20: PR #28 round 1 fixes pushed (9ca3761). Opus round 2 reviewer started.
+- 2026-12-20: PR #28 round 2 (Opus) blocked (2): non-runBenches entries read config from cwd; spaced install path breaks NODE_OPTIONS --import. Filed #33 (shell HEISENBENCH_SUPERVISED). Opus fixer started. Next failed round = stop and tell owner.
+- 2026-12-20: #3 implementer done: PR #34 (realpath at 18 sites; unattributed bytes/leaks -> measure.errors, run exits 1). Owner asks listed in body (per-function unknown, byte totals, fail-or-report). Opus round 1 reviewer started.
+- 2026-12-20: PR #34 CI format:check failed: fuzz-out/ committed by accident. Coordinator removed it and added fuzz-out/ to .gitignore (4b1fb7c).
+- 2026-12-20: owner allowed 3 agents (was 2). Started Opus agent for the docs site (site/, heisenbench.puruvj.dev, ogygia content layer + docs shell). Language levels = Puru's plain-writing standard (from the puruvj.dev thread), forwarded to the site agent and the neotraverse/neosanitize threads.
+- 2026-12-20: PR #28 round 2 fixes pushed (bc3afd2): every root-taking entry builds with its root's config; NODE_OPTIONS loader as file URL. Round 3 (last) reviewer started.
+- 2026-12-20: PR #34 round 1 (Opus) blocked (4): flaky p50 test, unknown_bytes no bar, fuzz-out (fixed 4b1fb7c), exit 1 for unknown built without owner yes (pnpm workspace siblings now exit 1). Asked owner.
+- 2026-12-20: owner decided (PR #34): bytes/leaks that cannot be placed are noted in a new report field measure.notes, run exits 0; bytes unknown only when unplaced > 1% of sampled. Opus fixer started.
+- 2026-12-20: PR #28 round 3 (Opus) blocked (1): process-wide build_root races with two roots at once. Third failed round: stopped, took the design question to the owner.
+- 2026-12-20: owner chose redesign in PR #28: no process-wide build setting; each call passes its root's settings to every child; interleaving model test with planted shared-global bug. Opus redesigner started.
+- 2026-12-20: PR #34 round 1 fixes pushed (8731776): measure.notes, UNKNOWN_SHARE 1% bar, planted workspace-sibling case, flake fixed. Diff result also carries notes (optional field): accepted as part of the owner's note-it decision. Opus round 2 reviewer started.
+- 2026-12-20: PR #34 round 2 (Opus) blocked (2), both text: changeset two sentences, body overclaimed time fix. Coordinator fixed (85432d5). Filed #36 (diff leak base unknown). Sonnet round 3 on the text delta started.
+- 2026-12-20: PR #34 round 3 (Sonnet, text delta) pass at 85432d5. Waiting on CI to merge.
+- 2026-12-20: PR #28 redesign pushed (9f38385): build_root removed, build argument required on every spawn, interleaving model (4,200 orders) with planted shared-value bug. Opus round 4 reviewer started.
+- 2026-12-20: started Opus implementer for #2 (splice and other mutators priced by elements moved; price-file format change only with owner yes).
+- 2026-12-20: site agent done: PR #37 (site/, lab-ledger theme, seeded tallies, ~228 KB gz per page). Sonnet round 1 reviewer started. Deploy needs owner (cf auth login, pnpm deploy in site/).
+- 2026-12-20: PR #34 merged. #3 closed.
+- 2026-12-20: PR #28 round 4 (Opus) blocked (1): separate in-process loader guards let runBenches(A)+replayRecords(B) share config. Filed #38 (time base-vs-PR config). Opus fixer started (also merges main after #34).
+- 2026-12-20: PR #37 round 1 (Sonnet) blocked (3): em dash in titles, config page 320px scroll, report measure note wrong. Reviewer ran 'pnpm deploy' by mistake (died mid-build); heisenbench.puruvj.dev has no DNS and serves nothing; owner asked to check the Cloudflare account. Sonnet fixer started.
+- 2026-12-20: the site agent's thread was re-run directly (outside the coordinator) and deployed PR #37's branch with cf deploy: heisenbench.puruvj.dev is live (200). It pushed e6e13be (preview URLs). Coordinator error: force-removed that agent's worktree earlier while T3 still used it (its node_modules vanished). Rule kept: remove a worktree only after the agent's thread is done and not re-opened.
+- 2026-12-20: PR #37 round 1 fixes pushed (1e92fbd, includes e6e13be preview URLs). Sonnet round 2 started.
+- 2026-12-20: ogygia TLA coordinator (thread 017295e6) asked, for the owner, for a formal-model audit of Heisenbench: list order-sensitive places, rank, bring top 1 to 3 before building; everystate dep needs owner yes. Queued for the next free agent slot.
+- 2026-12-20: owner allowed a 4th agent slot for the formal-model audit. Opus research agent started (report only, no models or deps).
+- 2026-12-20: PR #37 round 2 (Sonnet) pass at 1e92fbd; three nits queued for a site follow-up. Merging when CI is green.
+- 2026-12-20: PR #28 round 4 fixes + main merge pushed (50d1171): shared claim_root guard, model covers build:null children, standalone-children test. Filed #39 (runBenches+runGrowth empty growth), #40 (hooks root not real path). Opus round 5 reviewer started.
+- 2026-12-20: PR #37 (docs site) merged.
+- 2026-12-20: told the blog thread to point puruvj.dev's heisenbench entry at heisenbench.puruvj.dev.
+- 2026-12-20: puruvj.dev PR #16 merged with the owner's OK: heisenbench entry and shelf toy link to heisenbench.puruvj.dev.
+- 2026-12-20: formal-model audit done (report in coordinator scratchpad audit/). Top picks: measuring window + process holder; cache store across processes; process-tree kill. Filed https://github.com/PuruVJ/heisenbench/issues/41 (S1 setup timer in window, silent), https://github.com/PuruVJ/heisenbench/issues/42 (S3+S4 cache races), https://github.com/PuruVJ/heisenbench/issues/43 (S5 orphan survives kill_process_tree, PR #28), https://github.com/PuruVJ/heisenbench/issues/44 (blame --jobs). Owner calls pending: S2 concurrent same-root runBenches; concurrent --append.
+- 2026-12-20: owner decided: a second concurrent runBenches (same root, one process) is refused with a clear error. Filed https://github.com/PuruVJ/heisenbench/issues/45, after #28.
+- 2026-12-20: owner said yes to adding everystate (devDependency) and a pnpm formal script, with the first model. First model waits for the ogygia coordinator's check of pick 1.
+- 2026-12-20: site preview version 8938be5a (main 398ee95) uploaded, not promoted. Filed #47, #48. Started Opus fixer for #28 round 5 findings and Opus cold reviewer for #46 round 1.
+- 2026-12-20: #28 round 5 fixes pushed (head 6006ffe). Started Opus round 6 review.
+- 2026-12-20: #46 round 1 (Opus) blocked (2): untested index guards in size fns; v5 recount/history guard untested. Started Opus fixer (tests only). Asked owner shift pricing.
+- 2026-12-20: Owner: shift is priced by the copy (charge every element moved), PR #46 as is. Goes in decisions.md.
+- 2026-12-20: #46 test fixes pushed (head 0b7cb3f, all mutants now caught). Started Opus round 2 review.
+- 2026-12-20: #28 round 6 (Opus) blocked (1): startsWith mutant. Fixed myself in faa24bd (sub-folder claim refused test); filed #50 (hooks thread symlink test). Moved site owner-feedback commit (pushed to merged #37 branch) to new PR #49; Sonnet review started.
+- 2026-12-20: Owner: PR #28 gets one more review (round 7) after 3 failed rounds post-redesign; merge if it passes. Round 7 Opus started on faa24bd.
+- 2026-12-20: #46 round 2 pass; merged cea491a, closed #2. #49 round 1 pass (Sonnet); merged 6511d33. Filed #51 (site nits).
+- 2026-12-20: #28 round 7 (Opus) pass on faa24bd. Waiting on CI to merge.
+- 2026-12-20: #28 merged 0ee3acf (checked locally on top of #46: 565 tests, verify ok). Closed #4. Unblocks #45, #5, #24.
+- 2026-12-20: Started Opus implementers for #41 (setup timer in window) and #45 (refuse two measuring calls at once).
