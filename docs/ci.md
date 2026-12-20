@@ -1,5 +1,9 @@
 # Heisenbench in CI
 
+> This page describes the ogygia suite, which lives in [ogygiajs/bench](https://github.com/ogygiajs/bench).
+> There, "this repository" means ogygiajs/bench and `packages/heisenbench` is where the engine used to live
+> before it moved to its own repository (PuruVJ/heisenbench).
+
 Heisenbench runs on ogygia's source from this repository. The bench files live in the ogygia repository
 next to the code they measure; this repository holds the engine and the job that runs it.
 

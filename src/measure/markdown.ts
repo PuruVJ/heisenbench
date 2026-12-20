@@ -1,4 +1,4 @@
-import { markOf, range } from '@bench/compare';
+import { markOf, range } from '../compare/index.ts';
 import type { DiffResult } from '../diff/index.ts';
 import type { TimeComparison, TimeMetric } from './time.ts';
 import { fmt_ns } from './time.ts';

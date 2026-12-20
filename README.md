@@ -6,8 +6,9 @@ run of its base are enough to tell which line got slower.
 
 The name is a nod to Heisenberg and the Heisenbug: a benchmark with no uncertainty.
 
-Heisenbench was built for [ogygia](https://github.com/ogygiajs/ogygia) and runs on every ogygia PR. It
-lives in this repository as `packages/heisenbench` and is on npm as `heisenbench`.
+Heisenbench was built for [ogygia](https://github.com/ogygiajs/ogygia) and runs on every ogygia PR from
+[ogygiajs/bench](https://github.com/ogygiajs/bench). This repository is the engine; it is on npm
+as `heisenbench`.
 
 ```bash
 npm i -D heisenbench
@@ -535,7 +536,7 @@ For a PR, Heisenbench checks out the PR commit and the commit it branched from, 
 whose import graph reaches a changed file, and on both trees counts them, checks engine health and
 grows the cases that declare a scaler. Then it times both trees in one process. A push to ogygia's
 main and a nightly run count every bench file with every layer. Results go to the `results` branch
-of this repository under `heisenbench/`. [docs/ci.md](docs/ci.md) has the details, and
+of [ogygiajs/bench](https://github.com/ogygiajs/bench) under `heisenbench/`. [docs/ci.md](docs/ci.md) has the details, and
 [docs/sample-comment.md](docs/sample-comment.md) is a real comment.
 
 The step table shows any change, down to one step: counts do not need a noise floor. The time table
@@ -760,7 +761,7 @@ how the machine was checked for quiet first.
 
 ### The fuzzer
 
-In a clone of this repository, `pnpm --filter heisenbench fuzz -- --seed N --runs M --time T` generates programs from a seed and
+In a clone of this repository, `pnpm fuzz -- --seed N --runs M --time T` generates programs from a seed and
 checks the counting build against things it does not control:
 
 - **Semantics.** The counted program logs the same values, in the same order, and returns or

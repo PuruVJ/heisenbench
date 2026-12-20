@@ -55,7 +55,7 @@ model needs. Version 2 is the quieter run.
 
 The same 475 pairs (the same planted pairs, the same 19 ogygia commits with the same bench
 files), timed on a fresh GitHub-hosted runner where nothing else ran: the hand-run workflow
-[`training-data.yml`](../../../../.github/workflows/training-data.yml) (`version 2`, the default
+[`training-data.yml`](https://github.com/ogygiajs/bench/blob/main/.github/workflows/training-data.yml) (`version 2`, the default
 `from` and `to`, `--retime-above 3`), one job of 78 minutes, 42 of them timing. AMD EPYC (4
 cores), Linux, Node 26.13.0, 7 rounds of 150 ms a side, Heisenbench at `30b05cf`. The two
 `feel.json` and `ranges.json` models are trained on it.

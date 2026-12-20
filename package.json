@@ -12,13 +12,12 @@
 		"typescript",
 		"v8"
 	],
-	"homepage": "https://github.com/ogygiajs/bench/tree/main/packages/heisenbench#readme",
-	"bugs": "https://github.com/ogygiajs/bench/issues",
+	"homepage": "https://github.com/PuruVJ/heisenbench#readme",
+	"bugs": "https://github.com/PuruVJ/heisenbench/issues",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/ogygiajs/bench.git",
-		"directory": "packages/heisenbench"
+		"url": "git+https://github.com/PuruVJ/heisenbench.git"
 	},
 	"bin": {
 		"heisenbench": "./src/cli.ts"
@@ -135,23 +134,32 @@
 		"calibrate": "node scripts/calibrate.ts",
 		"feel": "node src/cli.ts feel train",
 		"fuzz": "node fuzz/cli.ts",
-		"typecheck": "tsc --noEmit -p ."
+		"typecheck": "tsc --noEmit -p .",
+		"lint": "oxlint",
+		"format": "oxfmt .",
+		"format:check": "oxfmt --check .",
+		"changeset": "changeset",
+		"ci:version": "changeset version",
+		"ci:release": "changeset publish"
 	},
 	"dependencies": {
 		"@jridgewell/remapping": "2.3.5",
 		"@jridgewell/trace-mapping": "0.3.31",
 		"magic-string": "1.4.5",
-		"oxc-parser": "catalog:",
-		"tinybench": "catalog:measure"
+		"oxc-parser": "0.157.0",
+		"tinybench": "6.2.3"
 	},
 	"devDependencies": {
-		"@bench/compare": "workspace:*",
+		"@changesets/changelog-github": "^1.0.1",
+		"@changesets/cli": "^3.0.3",
 		"@types/node": "26.1.2",
 		"devalue": "5.9.4",
-		"playwright": "catalog:measure",
-		"rolldown": "catalog:",
+		"oxfmt": "^0.75.0",
+		"oxlint": "~1.91.0",
+		"playwright": "1.62.1",
+		"rolldown": "1.2.2",
 		"svelte": "5.57.3",
-		"tsdown": "catalog:",
+		"tsdown": "~0.23.7",
 		"typescript": "6.0.3"
 	},
 	"peerDependencies": {
@@ -172,5 +180,6 @@
 	},
 	"engines": {
 		"node": ">=26.4"
-	}
+	},
+	"packageManager": "pnpm@12.16.1"
 }

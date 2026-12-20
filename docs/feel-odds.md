@@ -142,7 +142,6 @@ changes under 3% showed. One slope in case size fits both ends less well than it
 ## Retraining
 
 ```bash
-cd packages/heisenbench
 node src/cli.ts feel train                    # dataset v2: writes feel.json, prints the tables above
 node src/cli.ts feel train --data-version 1   # the busy laptop's dataset, for comparison
 node src/cli.ts feel check                    # fits again: exit 1 unless the bytes are the same

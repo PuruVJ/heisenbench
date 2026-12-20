@@ -1,6 +1,6 @@
 import { Bench } from 'tinybench';
-import { judge } from '@bench/compare';
-import type { Rule, Verdict } from '@bench/compare';
+import { judge } from '../compare/index.ts';
+import type { Rule, Verdict } from '../compare/index.ts';
 import type { BenchCase } from '../bench.ts';
 import { is_async_case } from './cases.ts';
 import { pair_cases } from '../cases.ts';
@@ -18,7 +18,7 @@ import { pair_cases } from '../cases.ts';
  * PR vs base: both builds are loaded in ONE process and take turns; the order flips on every
  * round (base first, then PR first, ...) so warm-up, GC debt and thermal drift land on both sides
  * alike. Each round gives one sample per metric and side; the samples are judged by the no-overlap
- * noise rule of @bench/compare (`judge`), the same rule the app benchmark uses.
+ * noise rule in src/compare (`judge`), the same rule the app benchmark uses.
  *
  * Two things keep identical code from being judged changed (an A/A run on a CI runner flagged
  * cases 3-8% apart, every sample of one side below every sample of the other):

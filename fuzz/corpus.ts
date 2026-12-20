@@ -172,7 +172,7 @@ export async function check_corpus(dirs: string[]): Promise<CorpusResult> {
 
 /** ogygia's packages when the checkout is next door, and the dependencies Heisenbench instruments. */
 function default_dirs(): string[] {
-	const here = fileURLToPath(new URL('../../../', import.meta.url));
+	const here = fileURLToPath(new URL('../', import.meta.url));
 	const ogygia = [
 		join(here, '..', 'sk-islands', 'packages'),
 		process.env.OGYGIA_DIR ? join(process.env.OGYGIA_DIR, 'packages') : ''

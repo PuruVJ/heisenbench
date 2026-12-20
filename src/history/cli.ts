@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { SHARDS_DIR, SHARD_NAME, ShardError, load_result_file } from '@bench/compare';
+import { SHARDS_DIR, SHARD_NAME, ShardError, load_result_file } from '../compare/index.ts';
 import { UsageError } from '../usage.ts';
 import { Git } from './git.ts';
 import { build_history, run_of } from './index.ts';

@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SHARDS_DIR, split_result } from '@bench/compare';
+import { SHARDS_DIR, split_result } from '../src/compare/index.ts';
 import { read_runs } from '../src/history/cli.ts';
 import { align_lines, likeness } from '../src/history/align.ts';
 import { parse_blame } from '../src/history/git.ts';

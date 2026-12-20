@@ -126,7 +126,7 @@ Sets 4 and 5 are committed in `calibration/data/` (`points-corpus-1.json` and `-
 
 ## Running it
 
-On a quiet machine, from `packages/heisenbench`:
+On a quiet machine, from the repository root:
 
 ```bash
 node src/cli.ts calibrate points --repeats 5 --out a.json   # the corpus; add bench files and --root for more
@@ -367,7 +367,7 @@ retrains it and compares). The file is 75 KB (22 KB gzipped) and records the dat
 hash of its two files, the prices it was trained with (a different price file turns it off) and
 the Node version.
 
-**Retrain** from `packages/heisenbench`:
+**Retrain** from the repository root:
 
 ```bash
 node src/cli.ts calibrate ranges                                   # ranges.json from training data 2

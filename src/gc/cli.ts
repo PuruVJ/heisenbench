@@ -1,11 +1,18 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { GcError, apply_gc, parse_drops, plan_gc, render_gc, scan_results } from '@bench/compare';
+import {
+	GcError,
+	apply_gc,
+	parse_drops,
+	plan_gc,
+	render_gc,
+	scan_results
+} from '../compare/index.ts';
 import { UsageError } from '../usage.ts';
 
 /**
  * `heisenbench gc --root <results dir> [--drop policy.json] [--dry-run] [--json gc.json]`: drops
- * the run files the policy names, then every shard no kept run file lists (@bench/compare's
+ * the run files the policy names, then every shard no kept run file lists (src/compare's
  * gc.ts). Nothing is deleted when any run file or shard of the tree cannot be read: exit 1 with
  * the list.
  */
