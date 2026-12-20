@@ -235,14 +235,81 @@ test('config root: runGrowth, runSearch and runAudit build with the config of th
 	root_build('runAudit', audit);
 });
 
-test('config root: the in-process transforms of a root (frame mapper, coverage inventory, cache key) read its config, from any folder', () => {
-	const out = call(
-		'build-for',
-		`import { build_for } from ${SRC('transform/env.ts')};`,
-		`const b = build_for(root);
-	return b.env.MODE + ':' + String(b.define.__DEV__);`
+/*
+ * The in-process builds of a root: the cache key's (TreeHasher), the coverage inventory's
+ * (source_inventory) and the frame mapper's (heisenbench/weight). The root's config defines
+ * `__HOOK__` as a function: built with it, `export const h = __HOOK__;` has a function `h`, and
+ * `import.meta.env.MODE` reads 'proj'. Built with the config of the folder the process runs in,
+ * there is no function and MODE reads 'cwd'.
+ */
+function hook_root(): string {
+	const top = temp_dir('hb-config-hook-');
+	git(top, 'init', '-q');
+	write_files(top, {
+		[CONFIG_FILE]: `${IMPORT}export default defineConfig({ importMetaEnv: { MODE: 'proj' }, define: { __HOOK__: '() => 0' } });\n`,
+		'pkg/src/hook.ts': 'export const m = import.meta.env.MODE;\nexport const h = __HOOK__;\n'
+	});
+	return join(top, 'pkg');
+}
+
+/** Run `body` (with `root` and `file`, the hook root's file, in scope) from the folder with the other config. */
+function call_hook(name: string, imports: string, body: string): string {
+	const root = hook_root();
+	const dir = join(root, '..', 'scripts');
+	mkdirSync(dir, { recursive: true });
+	const script = join(dir, `${name}.ts`);
+	writeFileSync(
+		script,
+		`${imports}
+const root = ${JSON.stringify(root)};
+const file = ${JSON.stringify(join(root, 'src/hook.ts'))};
+const out = await (async () => {
+${body}
+})();
+console.log(JSON.stringify(out));
+`
 	);
-	assert.equal(out, WANT);
+	const r = spawnSync(process.execPath, ['--no-warnings', script], {
+		cwd: project().cwd,
+		encoding: 'utf8'
+	});
+	assert.equal(r.status, 0, `${name} exited ${r.status}\n${r.stdout}\n${r.stderr}`);
+	return r.stdout.trim();
+}
+
+test('config root: the cache key (TreeHasher, global_parts) builds the root sources and env with its config, from any folder', () => {
+	const out = call_hook(
+		'key',
+		`import { TreeHasher, global_parts } from ${SRC('cache/key.ts')};`,
+		`const h = new TreeHasher(root);
+	const parts = global_parts({ root, deps: true, svelte: 'server', fresh: false }, h);
+	return [h.source(file).code.replace(/\\s+/g, ' '), parts.import_meta_env.MODE, Object.keys(parts.define ?? {})];`
+	);
+	assert.deepEqual(JSON.parse(out), [
+		'export const m = "proj" ; export const h = (() => 0); ',
+		'proj',
+		['__HOOK__']
+	]);
+});
+
+test('config root: the coverage inventory (source_inventory) builds each file with its root config, from any folder', () => {
+	const out = call_hook(
+		'inventory',
+		`import { source_inventory } from ${SRC('coverage/gate.ts')};`,
+		`const inv = source_inventory(root, [file]);
+	return [inv.functions.map((f) => f.id), inv.errors];`
+	);
+	assert.deepEqual(JSON.parse(out), [['src/hook.ts > h'], []]);
+});
+
+test('config root: the frame mapper (heisenbench/weight) builds each file with its root config, from any folder', () => {
+	const out = call_hook(
+		'frames',
+		`import { FrameMapper } from ${SRC('weight/frames.ts')};
+import { pathToFileURL } from 'node:url';`,
+		`return new FrameMapper({ root }).map({ url: pathToFileURL(file).href, name: '', line: 2, col: 17 });`
+	);
+	assert.deepEqual(JSON.parse(out), { id: 'src/hook > h', module: 'src/hook.ts', path: 'h' });
 });
 
 test('config root: replayRecords builds the modules it loads with the config of its root, from any folder', () => {
