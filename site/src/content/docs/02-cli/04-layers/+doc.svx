@@ -71,7 +71,9 @@ ok       transformHost: a route page as its island count grows  quadratic (expon
 
 When the two likeliest curves are close, it counts one more size to tell them apart.
 
-## growth from recorded calls
+## recorded growth
+
+Growth from recorded calls.
 
 ```bash
 heisenbench growth --recorded <dir>

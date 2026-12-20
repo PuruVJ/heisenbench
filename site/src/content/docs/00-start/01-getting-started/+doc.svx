@@ -20,11 +20,11 @@ TypeScript is optional. You need it for `heisenbench dts`, and for TypeScript th
 
 There are two more optional ones, `svelte` for `.svelte` files and `playwright` for the app layer. If a command needs one you don't have, it tells you.
 
-## a function to count
+## the function
 
 Put this in `src/rank.ts`:
 
-```ts
+```ts twoslash
 export interface Row {
 	id: number;
 	tags: string[];
@@ -133,7 +133,7 @@ The `≈ +21 ns`, the model range and the 73% are all guesses. None of them deci
 
 If nothing changed, the diff says so, and then shows the PR's own counts instead: the ten heaviest cases, which function and line does the most work in each, and any case that grows faster than linear.
 
-## the first pr in a repo
+## first pr
 
 The PR that adds your bench files has nothing to compare against, because main has no bench files yet. For that one, count the PR's bench files on main's code:
 

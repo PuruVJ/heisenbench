@@ -1,64 +1,94 @@
 <script lang="ts">
 	/**
-	 * The home page's ledger: one row per run of the getting-started case. Every row's steps say
-	 * 897, because that's what the case counts, every time. The time column is a pencil smudge that
-	 * lands somewhere else on each row, because a timer's reading does. "count it again" adds a row
-	 * and a tally stroke. It wakes as an island; without script the first five rows still show.
+	 * The home page's comparison: one function, run again and again, read two ways. The stopwatch
+	 * column is real: the median time per call from `heisenbench run --measure time`, on the
+	 * getting-started case, 24 separate runs on one laptop with nothing changed in between. The
+	 * count column is the same runs' step count, which is 897 every time. "run it again" shows the
+	 * next reading. Without script the first five rows still show.
 	 */
 	import Tally from '#lib/ledger/Tally.svelte';
-	import { smudge } from './smudge.ts';
+
+	/** ns per call, run 1 to 24, in the order they were measured. */
+	const CLOCK = [
+		333, 292, 167, 333, 167, 167, 292, 209, 167, 209, 209, 167, 333, 375, 333, 375, 375, 167, 208,
+		334, 291, 250, 375, 333
+	];
+	const STEPS = 897;
+	const SHOWN = 6;
+	const SCALE = 400;
 
 	let runs = $state(5);
-	const SHOWN = 7;
 	const rows = $derived(
-		Array.from({ length: Math.min(runs, SHOWN) }, (_, i) => runs - Math.min(runs, SHOWN) + i + 1)
+		Array.from({ length: Math.min(runs, SHOWN) }, (_, i) => {
+			const run = runs - Math.min(runs, SHOWN) + i + 1;
+			return { run, ns: CLOCK[(run - 1) % CLOCK.length] };
+		})
 	);
+	const seen = $derived(Array.from({ length: runs }, (_, i) => CLOCK[i % CLOCK.length]));
+	const lo = $derived(Math.min(...seen));
+	const hi = $derived(Math.max(...seen));
 	const pad = (n: number) => String(n).padStart(2, '0');
 </script>
 
-<div class="ledger">
+<div class="compare">
+	<p class="what">the same function, run again and again, nothing changed</p>
 	<div class="cols" aria-hidden="true">
-		<span>run</span><span>steps</span><span>time</span>
+		<span>run</span><span>stopwatch</span><span>heisenbench</span>
 	</div>
 	<ol class="rows" aria-live="polite">
-		{#each rows as run (run)}
+		{#each rows as r (r.run)}
 			<li class="row">
-				<span class="run num">{pad(run)}</span>
-				<span class="steps num">897</span>
-				<span class="time">
-					<svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">
-						<path d={smudge(run).d} />
-					</svg>
-					<span class="vh">a different time on every run</span>
+				<span class="run num">{pad(r.run)}</span>
+				<span class="cell clock">
+					<span class="val num">{r.ns}<small>ns</small></span>
+					<span class="bar" style:width={`${(r.ns / SCALE) * 100}%`}></span>
+				</span>
+				<span class="cell count">
+					<span class="val num">{STEPS}<small>steps</small></span>
+					<span class="bar" style:width="70%"></span>
 				</span>
 			</li>
 		{/each}
 	</ol>
+	<dl class="verdict">
+		<div>
+			<dt>stopwatch</dt>
+			<dd class="num">{lo} to {hi} ns <span>{(hi / lo).toFixed(1)}× apart</span></dd>
+		</div>
+		<div>
+			<dt>heisenbench</dt>
+			<dd class="num">{STEPS} steps <span class="red">0% apart</span></dd>
+		</div>
+	</dl>
 	<div class="foot">
 		<div class="tally" aria-label={`${runs} runs so far`}>
-			<Tally n={Math.min(runs, 40)} seed={0xabac} size="3.2rem" weight={0.08} />
+			<Tally n={Math.min(runs, 40)} seed={0xabac} size="2.6rem" weight={0.08} />
 		</div>
-		<button type="button" class="again" onclick={() => (runs += 1)}>count it again</button>
-	</div>
-	<div class="stamp" aria-hidden="true">
-		<span>897 steps</span>
-		<span class="small">× {runs} runs · no change</span>
+		<button type="button" class="again" onclick={() => (runs += 1)}>run it again</button>
 	</div>
 </div>
 
 <style>
-	.ledger {
+	.compare {
 		position: relative;
 		display: flex;
 		flex-direction: column;
-		height: 100%;
+		padding: 1.5rem 1.5rem 1.25rem;
+		border: 1px solid var(--rule);
+		background: var(--paper);
+		box-shadow: 6px 6px 0 var(--hair);
+	}
+	.what {
+		margin: 0 0 1.1rem;
+		font: 0.75rem/1.4 var(--mono);
+		color: var(--ink-3);
 	}
 	.cols,
 	.row {
 		display: grid;
-		grid-template-columns: 3.2rem 1fr 1.25fr;
+		grid-template-columns: 2rem minmax(0, 1fr) minmax(0, 1fr);
 		align-items: center;
-		gap: 0 1rem;
+		gap: 0 1.25rem;
 	}
 	.cols {
 		padding-bottom: 0.5rem;
@@ -66,21 +96,17 @@
 		font: 0.6875rem/1 var(--mono);
 		color: var(--ink-3);
 	}
-	/* the ruled lines carry on down the page, waiting for more runs */
+	.cols span:last-child {
+		color: var(--red-ink);
+	}
 	.rows {
-		flex: 1;
 		list-style: none;
 		margin: 0;
 		padding: 0;
-		min-height: calc(3.5rem * 5);
-		background: repeating-linear-gradient(
-			to bottom,
-			transparent 0 calc(3.5rem - 1px),
-			var(--line-blue) calc(3.5rem - 1px) 3.5rem
-		);
+		min-height: calc(3.4rem * 5);
 	}
 	.row {
-		height: 3.5rem;
+		height: 3.4rem;
 		border-bottom: 1px solid var(--line-blue);
 	}
 	@media (prefers-reduced-motion: no-preference) {
@@ -96,36 +122,75 @@
 	}
 	.run {
 		font: 0.8125rem/1 var(--mono);
-		color: var(--red-ink);
+		color: var(--ink-3);
 	}
-	.steps {
-		font: 800 2.1rem/1 var(--display);
+	.cell {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		min-width: 0;
+	}
+	.val {
+		font: 800 1.7rem/1 var(--display);
 		letter-spacing: -0.01em;
 		color: var(--ink);
 	}
-	.time svg {
-		display: block;
-		width: 100%;
-		height: 1.6rem;
-		overflow: visible;
+	.val small {
+		margin-left: 0.3em;
+		font: 0.6875rem/1 var(--mono);
+		letter-spacing: 0;
+		color: var(--ink-3);
 	}
-	.time path {
-		fill: none;
-		stroke: var(--ink-3);
-		stroke-width: 3.2;
-		stroke-linecap: round;
-		stroke-linejoin: round;
-		opacity: 0.55;
-		filter: blur(0.6px);
-		vector-effect: non-scaling-stroke;
+	.bar {
+		display: block;
+		height: 4px;
+		max-width: 100%;
+		background: var(--ink-3);
+		opacity: 0.5;
+		transition: width 0.3s ease;
+	}
+	.count .bar {
+		background: var(--red);
+		opacity: 1;
+	}
+	.verdict {
+		display: grid;
+		gap: 0.5rem;
+		margin: 1rem 0 0;
+		padding-top: 1rem;
+		border-top: 1px solid var(--rule);
+	}
+	.verdict div {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.25rem 1rem;
+	}
+	.verdict dt {
+		width: 6.5rem;
+		font: 0.75rem/1.3 var(--mono);
+		color: var(--ink-3);
+	}
+	.verdict dd {
+		margin: 0;
+		font: 700 1.15rem/1.2 var(--display);
+		color: var(--ink);
+	}
+	.verdict dd span {
+		margin-left: 0.5em;
+		font: 0.75rem/1 var(--mono);
+		color: var(--ink-3);
+	}
+	.verdict dd span.red {
+		color: var(--red-ink);
+		font-weight: 600;
 	}
 	.foot {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
-		margin-top: auto;
-		padding-top: 1.5rem;
+		margin-top: 1.25rem;
 	}
 	.tally {
 		min-width: 0;
@@ -153,30 +218,17 @@
 		transform: translate(2px, 2px);
 		box-shadow: 1px 1px 0 var(--red);
 	}
-	/* a rubber stamp, a little crooked, ink missing in places */
-	.stamp {
-		position: absolute;
-		right: 0.5rem;
-		bottom: 5.5rem;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		padding: 0.45rem 0.8rem 0.4rem;
-		border: 2.5px solid var(--red);
-		color: var(--red);
-		transform: rotate(-7deg);
-		font: 800 1.35rem/1 var(--display);
-		text-transform: uppercase;
-		letter-spacing: 0.02em;
-		opacity: 0.85;
-		pointer-events: none;
-		-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='80'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.55' numOctaves='2' seed='3'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -2.6 2.15'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)'/%3E%3C/svg%3E");
-		mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='80'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.55' numOctaves='2' seed='3'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -2.6 2.15'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)'/%3E%3C/svg%3E");
-	}
-	.stamp .small {
-		margin-top: 0.2rem;
-		font: 600 0.625rem/1 var(--mono);
-		letter-spacing: 0.04em;
-		text-transform: lowercase;
+	@media (max-width: 480px) {
+		.compare {
+			padding: 1.1rem 1rem 1rem;
+		}
+		.cols,
+		.row {
+			grid-template-columns: 1.6rem minmax(0, 1fr) minmax(0, 1fr);
+			gap: 0 0.75rem;
+		}
+		.val {
+			font-size: 1.35rem;
+		}
 	}
 </style>

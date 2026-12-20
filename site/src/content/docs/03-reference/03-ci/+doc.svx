@@ -1,5 +1,5 @@
 ---
-title: running it on every pr
+title: ci
 summary: One workflow file gets every PR a comment with exactly which functions and lines changed. It counts the PR and the commit it branched from, then posts the diff.
 ---
 
@@ -100,9 +100,9 @@ jobs:
 
 If your repo pins its other actions to commits (`actions/checkout@<sha> # v4.2.2`), pin these too.
 
-## why it's built like this
+## design
 
-It runs on Node 26 in its own job. Heisenbench needs 26.4 or newer, but your library's own tests can stay on whatever Node it supports. The counts are just as good.
+Why it's built like this. It runs on Node 26 in its own job. Heisenbench needs 26.4 or newer, but your library's own tests can stay on whatever Node it supports. The counts are just as good.
 
 It compares against the merge base, the commit the PR branched from, not the tip of main. Otherwise commits that landed on main since would show up as if the PR made them.
 
@@ -120,7 +120,7 @@ There are two jobs on purpose. The count job runs the PR's code (its install scr
 
 It keeps one comment and updates it. The marker on its first line is how it finds the comment again on the next push.
 
-## next to a timer
+## vs a timer
 
 A small real slowdown can show up in steps and not in time. I planted one extra pass in neotraverse's `forEach`, on an array of 256 objects. It counted 6.3% more steps (342,055 to 363,559). `heisenbench time` on the same two versions said 59.0 to 62.8 µs before and 59.8 to 64.0 µs after, which is within noise.
 

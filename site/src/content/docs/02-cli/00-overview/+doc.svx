@@ -5,7 +5,9 @@ summary: Every command Heisenbench has and what it's for, plus the flags and exi
 
 `heisenbench --help` prints every command with all its flags. This page lists them by what they're for, and each group has its own page.
 
-## the ones you'll use most
+## main commands
+
+The ones you'll use most.
 
 | Command | What it does |
 | --- | --- |
@@ -20,7 +22,7 @@ summary: Every command Heisenbench has and what it's for, plus the flags and exi
 | --- | --- |
 | [`heisenbench health`](/cli/layers#heisenbench-health) | V8 tiers, deopts and inline caches on the plain build. |
 | [`heisenbench growth`](/cli/layers#heisenbench-growth) | Steps at 1x, 10x and 100x the input, the curve class and the odds of each shape. |
-| [`heisenbench growth --recorded`](/cli/layers#growth-from-recorded-calls) | Growth of every function a recorded test run called, over its real input sizes. |
+| [`heisenbench growth --recorded`](/cli/layers#recorded-growth) | Growth of every function a recorded test run called, over its real input sizes. |
 | [`heisenbench contracts`](/cli/layers#heisenbench-contracts) | Each `@heisenbench` complexity contract held against the growth measured. |
 | [`heisenbench search`](/cli/layers#heisenbench-search) | The input that costs the most work per unit of input: shrunk, grown, blamed by line. |
 | [`heisenbench audit`](/cli/layers#heisenbench-audit) | The prices checked against time at every growth size. |
@@ -36,7 +38,9 @@ summary: Every command Heisenbench has and what it's for, plus the flags and exi
 | [`heisenbench history`](/cli/history) | `git blame` for steps: the commit that last changed each line's cost. |
 | [`heisenbench prove`](/cli/prove) | Accepts a faster version only when it behaves the same on every input and costs fewer steps. |
 
-## receipts, real apps and housekeeping
+## the rest
+
+Receipts, real apps and housekeeping.
 
 | Command | What it does |
 | --- | --- |
@@ -49,7 +53,7 @@ summary: Every command Heisenbench has and what it's for, plus the flags and exi
 | [`heisenbench gc`](/cli/tools#heisenbench-gc) | Garbage collection of stored run files. |
 | [`heisenbench calibrate`, `verify`, `feel`](/cli/calibration) | Calibration and proof, from a clone of the engine's repo only. |
 
-## flags every bench command takes
+## shared flags
 
 Every command that loads bench files (`run`, `health`, `growth`, `search`, `audit`, `time`, `blame`, `mutate`, `record`, `prove`) also takes these three:
 

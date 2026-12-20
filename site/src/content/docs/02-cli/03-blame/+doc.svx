@@ -27,9 +27,9 @@ So blame tries the PR with some of its hunks undone and counts again, until it f
 | `--out <file>`, `--md <file>` | Write the result as JSON and as Markdown. |
 | `--weights <files>`, `--requests-per-day <n>` | Also price the change against real traffic. |
 
-## what it can't tell you
+## limits
 
-It finds the smallest set of hunks that carries the extra steps. If some hunks only work together, like a renamed function and the places that call it, they come out as one set.
+What it can't tell you. It finds the smallest set of hunks that carries the extra steps. If some hunks only work together, like a renamed function and the places that call it, they come out as one set.
 
 If the slowdown came from a dependency or the lockfile, blame says it's outside the hunks, because every version it tries uses the PR's `node_modules`. [`heisenbench upgrade`](/cli/upgrades) is the one to use for that.
 

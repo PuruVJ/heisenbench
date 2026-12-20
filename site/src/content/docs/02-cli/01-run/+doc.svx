@@ -31,9 +31,9 @@ ok       rank: twenty rows  897 steps
 | `--svelte client` | Compile `.svelte` files as client code, with the `browser` condition. |
 | `--append` | Add these cases to the report already at `--out`, for the same commit. |
 
-It also takes the [three flags every bench command takes](/cli/overview#flags-every-bench-command-takes).
+It also takes the [three flags every bench command takes](/cli/overview#shared-flags).
 
-## dependencies get counted too
+## dependencies
 
 Your dependencies get counted just like your own code, with their name and version in front: `acorn@8.18.0/dist/acorn.mjs > Parser`. If a dependency does work because your code asked it to, that's your code's work.
 
@@ -41,7 +41,7 @@ After a fix, ogygia's compiler benchmark said it was doing 33 times less work, b
 
 `--deps none` counts only your own code. `--deps devalue,svelte` counts only those two packages. CommonJS packages get counted the same way. Node's own built-in modules never do.
 
-## measure time, bytes and leaks
+## measure
 
 `--measure` also runs your code as it ships, with nothing counted, and puts what it finds in the same report.
 
@@ -51,7 +51,7 @@ After a fix, ogygia's compiler benchmark said it was doing 33 times less work, b
 npx heisenbench run bench/*.bench.ts --measure all --out report.json
 ```
 
-## only counting what changed
+## caching
 
 A case gives the same count every time, so if nothing it runs or reads has changed, why count it again? With `--cache <dir>`, each case gets a key made from everything it ran and read: the functions it went into, the files it read, the prices, the version of Heisenbench and of Node. If the key is already in the cache, the old count gets reused.
 

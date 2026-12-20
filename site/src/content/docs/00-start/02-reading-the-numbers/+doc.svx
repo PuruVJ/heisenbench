@@ -3,7 +3,7 @@ title: reading the numbers
 summary: A report has a few kinds of numbers in it, and only some of them are measured. This page goes through each one, and what can and can't change a count.
 ---
 
-## what a step is
+## steps
 
 A step is one small piece of work. A property read, a comparison, an assignment, some arithmetic. Bigger things cost more. A call costs 4, `new` costs 6, and an `await` costs 20.
 
@@ -23,7 +23,7 @@ You might have noticed counts with fractions, like `4,653,739.13`. That's becaus
 
 The full list of prices is in [how counting works](/concepts/how-counting-works#prices).
 
-## the ns next to a change
+## the ns
 
 When you see `≈ +21 ns`, that's a guess. Heisenbench takes how much each kind of work changed and multiplies it by roughly how long that kind of work takes. Nothing got timed. Only the [time layer](/cli/layers#heisenbench-time) actually times things.
 
@@ -31,15 +31,15 @@ When you see `≈ +21 ns`, that's a guess. Heisenbench takes how much each kind 
 
 `model +48 ns, likely +7.9 to +297` is a second guess, with a range. It comes from a small model trained on changes that were really timed. When it was tested on commits it hadn't seen, the real time landed inside the range at least 80% of the time. It never changes whether something passes or fails.
 
-## the odds it shows on the clock
+## the odds
 
 The `73%` is a bet. Out of step changes like this one, how many did the timer actually notice? The model was trained on changes timed on one quiet 4-core machine, and again, pass or fail never looks at it.
 
 And in getting started, the bet was wrong. That extra loop never showed up on the clock at all. It took 83 to 84 ns before and 84 ns after, because V8 makes that loop almost free. Steps tell you what the code asks for. How cheap V8 makes it is a different question, and that's what the time layer is for.
 
-## why the count never moves
+## same count
 
-While Heisenbench counts, it swaps out everything that could make two runs different:
+**Why the count never moves?** While Heisenbench counts, it swaps out everything that could make two runs different:
 
 - `Date`, `performance.now` and `process.hrtime` read a fake clock. It starts at 2024-01-01 and moves forward 1 ms every time something reads it.
 - `Math.random` and `crypto`'s random numbers all come from one generator with a fixed seed.
@@ -50,7 +50,7 @@ While Heisenbench counts, it swaps out everything that could make two runs diffe
 
 [The same count every time](/concepts/the-same-count) has the details.
 
-## what changes a count
+## changes
 
 Only three things. The code that runs, and how many times each part of it runs. The sizes of what gets passed to built-ins. And the price file.
 

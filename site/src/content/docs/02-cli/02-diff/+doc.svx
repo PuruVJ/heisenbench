@@ -31,14 +31,14 @@ If nothing changed, it says so, and shows the PR's own counts instead: the ten h
 
 There's a full example in [getting started](/start/getting-started#now-change-something), and [reading the numbers](/start/reading-the-numbers) explains each number.
 
-## how it matches functions up
+## matching
 
-First by name. Then through git, if the file got renamed. Then by the shape of the code, if the function itself got renamed (80% of the block prices have to match). A function whose own steps, allocations and bytes didn't change isn't shown at all, however far it moved.
+How it matches functions up. First by name. Then through git, if the file got renamed. Then by the shape of the code, if the function itself got renamed (80% of the block prices have to match). A function whose own steps, allocations and bytes didn't change isn't shown at all, however far it moved.
 
 If a function did change, the lines that didn't change get lined up through `git diff` and compared one to one. Lines inside a changed hunk get compared as a group, so reformatting a line doesn't count as a change.
 
-## when the prices or machines differ
+## mismatches
 
-Each report saves the prices it was counted with. If the two reports used different prices, `diff` recounts both with today's prices before comparing.
+When the prices or machines differ. Each report saves the prices it was counted with. If the two reports used different prices, `diff` recounts both with today's prices before comparing.
 
 Each report also saves the Node and V8 versions, the platform and the weights. If those differ, `diff` says so at the top and leaves engine health out.

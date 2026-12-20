@@ -26,7 +26,6 @@ pnpm deploy     # cf deploy
 
 Two files are generated. Run the script again if you change what it reads:
 
-- `pnpm tallies` writes `src/lib/styles/tallies.css`, the tally marks above each section heading.
 - `pnpm fonts` writes the subset fonts in `src/lib/fonts/`.
 
 ## Deploying
