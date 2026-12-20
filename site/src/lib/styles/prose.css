@@ -31,18 +31,19 @@
 	text-decoration-color: currentColor;
 }
 
-/* section heads: the condensed display face, no rule above */
+/* section heads: the condensed display face, with a ruled line above each one */
 .og-body h2 {
 	position: relative;
 	margin: 3rem 0 1rem;
-	padding: 0;
+	padding: 1.5rem 0 0;
 	border: 0;
+	border-top: 1px solid var(--rule);
 	font: 800 clamp(2rem, 3.4vw, 2.6rem)/0.95 var(--display);
 	letter-spacing: -0.01em;
 	text-wrap: balance;
 }
 .og-body h2:first-child {
-	margin-top: 0;
+	margin-top: 1rem;
 }
 .og-body h3 {
 	margin: 2.5rem 0 0.75rem;

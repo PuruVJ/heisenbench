@@ -16,6 +16,10 @@
 	padding-top: 0;
 	border-top: 0;
 }
+/* the ruled line between sections runs under both columns */
+.og-pair + .og-pair {
+	border-top: 1px solid var(--rule);
+}
 .og-pair:first-child .og-words > p:first-child {
 	font-size: 1.1875rem;
 	line-height: 1.5;
