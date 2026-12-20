@@ -1,5 +1,5 @@
 ---
-title: layers past the count
+title: layers
 summary: Steps tell you what your code asks for, but they can't tell you everything. The layers check the things counting can't see, like V8 giving up on a function or memory that never gets freed.
 ---
 
@@ -17,7 +17,7 @@ So Heisenbench has layers. Engine health, time, real bytes and leaks run your co
 | Real bytes | What V8 really allocates per function, next to the count's guess. | `run --measure bytes` |
 | Leaks | Whether memory keeps growing as the case runs again and again, and what's holding on to it. | `run --measure leaks` |
 | Growth | Whether the work is constant, linear, n log n, quadratic or worse as the input grows. | [`growth`](/cli/layers#heisenbench-growth) |
-| Recorded growth | Which functions grow quadratically on the real inputs your tests give them. | [`growth --recorded`](/cli/layers#growth-from-recorded-calls) |
+| Recorded growth | Which functions grow quadratically on the real inputs your tests give them. | [`growth --recorded`](/cli/layers#recorded-growth) |
 | Contracts | Whether each function grows no faster than its `@heisenbench` comment says it may. | [`contracts`](/cli/layers#heisenbench-contracts) |
 | Price audit | Whether steps grow with the input the way time does, and which price is wrong if not. | [`audit`](/cli/layers#heisenbench-audit) |
 | Worst-case search | Which input makes a function do the most work for its size. | [`search`](/cli/layers#heisenbench-search) |
@@ -29,13 +29,13 @@ So Heisenbench has layers. Engine health, time, real bytes and leaks run your co
 | Proof | Whether a faster version of a function does the same thing on every input, for less. | [`prove`](/cli/prove) |
 | Real-app weight | How often real apps call a function, so changes can be ranked by what they cost. | [`weights`](/cli/real-apps) |
 
-## which ones run on a pr
+## on a pr
 
 In ogygia's CI, PRs get steps, engine health, growth and time. Real bytes, leaks and the price audit run on main and every night. The worst-case search runs on a PR only for changed cases that have a `setup`, for at most 4 minutes, and every night on every case. Blame only runs on a PR when a case grew by at least 1% and 1,000 steps, for at most 60 recounts and 5 minutes.
 
 That's just what ogygia picked. In your own CI you choose.
 
-## one file per commit
+## one file
 
 `health`, `growth`, `search`, `audit` and `contracts` all write into the report you pass with `--out`. So you end up with one JSON file per commit, and `diff` reads everything it needs from it. [The report](/reference/report) shows what's in there.
 

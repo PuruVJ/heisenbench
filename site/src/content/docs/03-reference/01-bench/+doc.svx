@@ -3,7 +3,7 @@ title: the bench() api
 summary: A bench file is a normal TypeScript or JavaScript file that calls bench() once for each case. This page is every option bench() takes, and what a bench file is allowed to import.
 ---
 
-```ts
+```ts twoslash
 import { bench } from 'heisenbench/bench';
 ```
 
@@ -35,7 +35,7 @@ bench<T>(name: string, fn: (ctx: T) => unknown, options?: {
 
 `grammar` can be one of the built-in names (`'html'`, `'markdown'`, `'url'`, `'js'`, `'json'`, `'text'`), your own grammar object, or a map from paths inside the input to either one, like `{ 'page.body': 'html' }`. Strings you don't mention get whichever built-in grammar their text looks like.
 
-## how a case runs
+## running
 
 Each case runs three times. Once to warm up and record any file reads, then twice counted. The two counted runs have to match exactly, or the case gets reported as unstable.
 
@@ -84,7 +84,7 @@ export function rank(rows: Row[]): number[] {
 
 Then `heisenbench growth` and [`heisenbench contracts`](/cli/layers#heisenbench-contracts) hold it to that.
 
-## what a bench file can import
+## imports
 
 TypeScript works, with the types stripped the way Node does it. A file Node can't strip (`enum`, `namespace`, parameter properties) gets compiled with your project's TypeScript, and its lines map back.
 
@@ -96,6 +96,6 @@ A type imported without the `type` keyword is fine too, like `import { Rule, app
 
 `.svelte` components and `.svelte.ts` modules compile with your project's own Svelte.
 
-For anything else Node can't load by itself, like path aliases or modules only your bundler serves, use a preload with `--import` (see [the CLI](/cli/overview#flags-every-bench-command-takes)).
+For anything else Node can't load by itself, like path aliases or modules only your bundler serves, use a preload with `--import` (see [the CLI](/cli/overview#shared-flags)).
 
 If a bench file throws, doesn't parse, or defines no cases, it gets reported on its own, and the other files still run.

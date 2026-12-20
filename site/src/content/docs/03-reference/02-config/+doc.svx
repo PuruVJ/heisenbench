@@ -3,7 +3,7 @@ title: heisenbench.config.ts
 summary: A package keeps its Heisenbench settings in one file next to its package.json. Today it holds one setting, the import.meta.env your code reads.
 ---
 
-```ts
+```ts twoslash
 import { defineConfig } from 'heisenbench';
 
 export default defineConfig({
@@ -29,7 +29,7 @@ A file reads the nearest `heisenbench.config.ts` in its own folder or above it. 
 
 You don't need one at all. Every setting has a default.
 
-## it's read, never run
+## read only
 
 The file gets read as data. Heisenbench never runs it. Its default export (on its own, through `defineConfig(...)`, or with `satisfies` or `as`) has to be an object literal made of literals.
 

@@ -1,5 +1,5 @@
 ---
-title: real apps and the gate
+title: real apps
 summary: A change of 40 steps matters if the function runs 10,000 times a request, and not if it runs once at startup. These commands bring in how real apps use your functions, and check that every function has something measuring it.
 ---
 

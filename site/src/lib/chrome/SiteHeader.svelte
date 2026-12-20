@@ -27,13 +27,14 @@
 		<span class="hb-word">heisenbench</span>
 		<span class="hb-ver">v{version}</span>
 	</a>
-	<nav class="hb-nav" aria-label="Primary">
-		{#each LINKS as l (l.href)}
-			<a href={l.href} aria-current={current(l.href) ? 'page' : undefined}>{l.text}</a>
-		{/each}
+	<div class="hb-search"><Search base="" placeholder="search the docs" /></div>
+	<div class="hb-right">
+		<nav class="hb-nav" aria-label="Primary">
+			{#each LINKS as l (l.href)}
+				<a href={l.href} aria-current={current(l.href) ? 'page' : undefined}>{l.text}</a>
+			{/each}
 	</nav>
-	<div class="hb-tools">
-		<div class="hb-search"><Search base="" placeholder="search the docs" /></div>
+		<div class="hb-tools">
 		<div class="hb-theme"><ThemeToggle label="dark theme" /></div>
 		<a class="hb-gh" href={GITHUB} target="_blank" rel="noreferrer" aria-label="heisenbench on github">
 			<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
@@ -43,5 +44,6 @@
 				/></svg
 			>
 		</a>
+	</div>
 	</div>
 </header>

@@ -1,0 +1,163 @@
+/*
+ * A page with code: pairs. config/pairs.ts cuts each page at its `## ` headings. A section's words
+ * sit in the middle and its code sits in a darker column on the right, with "on this page" at the
+ * top of that column. A narrower window stacks the code under the words. A page with no code in it
+ * is left as one column.
+ */
+
+:root {
+	--code-w: clamp(25rem, 34vw, 36rem);
+}
+.og-words > :first-child {
+	margin-top: 0;
+}
+.og-body .og-words > h2 {
+	margin: 0 0 1rem;
+	padding-top: 0;
+	border-top: 0;
+}
+.og-pair:first-child .og-words > p:first-child {
+	font-size: 1.1875rem;
+	line-height: 1.5;
+	color: var(--ink-2);
+}
+.og-codes:empty {
+	display: none;
+}
+.og-codes pre {
+	margin: 0;
+	background: var(--paper) !important;
+	box-shadow: none;
+}
+
+@media (min-width: 1280px) {
+	.og-shell .og-doc:has(.og-pair) {
+		grid-template-columns: minmax(0, 1fr) var(--code-w);
+		grid-template-rows: min-content min-content min-content 1fr;
+		/* the code column is a strip of darker paper, ruled on its left edge, the whole way down */
+		background: linear-gradient(
+			to left,
+			var(--paper-2) calc(var(--code-w) - 1px),
+			var(--rule) 0 var(--code-w),
+			transparent 0
+		);
+	}
+	.og-shell .og-doc:has(.og-pair)::after {
+		display: none;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-article {
+		display: contents;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-article > * {
+		grid-column: 1;
+		margin-inline: 2.5rem;
+		max-width: none;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-eyebrow {
+		grid-row: 1;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-title {
+		grid-row: 2;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-summary {
+		grid-row: 3;
+		max-width: 44rem;
+	}
+	.og-shell
+		.og-doc:has(.og-pair)
+		.og-article
+		> :is(.og-body, .og-suggested, .og-pager, .og-doc-footer) {
+		grid-column: 1 / -1;
+		margin-inline: 0;
+	}
+	/* the sections sit straight on the page grid: the first one's words go right under the title,
+	   beside "on this page", and its code goes below the outline */
+	.og-shell .og-doc:has(.og-pair) .og-body,
+	.og-pair:first-child {
+		display: contents;
+	}
+	.og-pair:first-child > .og-words {
+		grid-column: 1;
+		grid-row: 4;
+		padding-top: 0;
+	}
+	.og-pair:first-child > .og-codes {
+		grid-column: 2;
+		grid-row: 4;
+		padding-top: 1rem;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-aside {
+		grid-column: 2;
+		grid-row: 1 / 4;
+		position: static;
+		max-height: 22rem;
+		overflow-y: auto;
+		border-left: 0;
+		padding: 2.5rem 1.75rem 1rem;
+		scrollbar-width: thin;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-toc {
+		position: static;
+		max-height: none;
+	}
+	/* the outline is a plain list here: it does not move with the scroll, so there is no marker */
+	.og-shell .og-doc:has(.og-pair) .og-toc-list::before {
+		display: none;
+	}
+	.og-shell .og-doc:has(.og-pair) .og-toc-link.og-active {
+		font-weight: 400;
+		color: var(--ink-3);
+	}
+	.og-pair {
+		display: grid;
+		grid-column: 1 / -1;
+		grid-template-columns: subgrid;
+	}
+	.og-words {
+		min-width: 0;
+		max-width: 48rem;
+		padding: 1rem 2.5rem 2.5rem;
+	}
+	.og-codes {
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 1.25rem;
+		padding: 1.75rem 1.5rem;
+	}
+	.og-pair:not(:first-child) > :is(.og-words, .og-codes) {
+		padding-top: 2.5rem;
+	}
+	.og-codes:empty {
+		display: block;
+		padding: 0;
+	}
+	.og-codes > * {
+		margin: 0;
+	}
+	.og-shell .og-doc:has(.og-pair) :is(.og-doc-footer, .og-suggested, .og-pager) {
+		margin: 0;
+		padding-inline: 2.5rem;
+		background: var(--paper);
+		border-top: 1px solid var(--hair);
+	}
+	.og-shell .og-doc:has(.og-pair) .og-doc-footer {
+		padding-block: 1rem;
+	}
+}
+@media (max-width: 1279px) {
+	.og-codes {
+		display: flex;
+		flex-direction: column;
+		gap: 1.25rem;
+		margin: 1.25rem 0 2.4rem;
+	}
+	.og-pair {
+		padding-top: 2.2rem;
+		margin-top: 2.2rem;
+	}
+	.og-pair:first-child {
+		padding-top: 0;
+		margin-top: 0;
+	}
+}

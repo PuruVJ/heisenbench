@@ -1,10 +1,7 @@
 /*
  * Reading text on the ledger. The body is a quiet sans at a long-page size, headings are the
- * condensed display face in lowercase, and each section is numbered by a tally mark in the margin
- * (tallies.css): one stroke for the first, a struck gate for the fifth.
+ * condensed display face in lowercase.
  */
-@import './tallies.css';
-
 .og-body {
 	font-size: 1.0625rem;
 	line-height: 1.7;
@@ -34,47 +31,18 @@
 	text-decoration-color: currentColor;
 }
 
-/* section heads: a ruled line, the tally in the margin, a condensed title */
+/* section heads: the condensed display face, no rule above */
 .og-body h2 {
 	position: relative;
-	margin: 4rem 0 1.25rem;
-	padding-top: 1.6rem;
-	border-top: 1px solid var(--rule);
+	margin: 3rem 0 1rem;
+	padding: 0;
+	border: 0;
 	font: 800 clamp(2rem, 3.4vw, 2.6rem)/0.95 var(--display);
 	letter-spacing: -0.01em;
 	text-wrap: balance;
 }
 .og-body h2:first-child {
-	margin-top: 1rem;
-	padding-top: 1.6rem;
-	border-top: 1px solid var(--rule);
-}
-/* the tally: upright strokes in ink, the strike of each whole gate in red, inked on the ruled line
-   above the heading. The second section gets two strokes, the fifth gets a gate. */
-.og-body > h2 {
-	padding-top: 3.4rem;
-}
-.og-body > h2::before,
-.og-body > h2::after {
-	content: '';
-	position: absolute;
-	top: 0.95rem;
-	left: 0;
-	height: 1.6rem;
-	-webkit-mask: var(--tally-sprite) 0 0 / auto 100% no-repeat;
-	mask: var(--tally-sprite) 0 0 / auto 100% no-repeat;
-	pointer-events: none;
-}
-.og-body > h2::before {
-	width: calc(var(--tally-w, 0) * 1.6rem);
-	background: var(--ink);
-	opacity: 0.85;
-}
-.og-body > h2::after {
-	width: calc(var(--strike-w, 0) * 1.6rem);
-	background: var(--red);
-	-webkit-mask-image: var(--strike-sprite);
-	mask-image: var(--strike-sprite);
+	margin-top: 0;
 }
 .og-body h3 {
 	margin: 2.5rem 0 0.75rem;

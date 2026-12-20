@@ -1,0 +1,20 @@
+/*
+ * Type hovers (`ts twoslash` code blocks). The rich theme's variables take the ledger's paper and
+ * ink. The popups inside the code are hidden: TypeHover.svelte shows a copy of the one you point
+ * at on top of the page, where the code box's scrolling cannot cut it off.
+ */
+:root {
+	--twoslash-popup-bg: var(--paper);
+	--twoslash-popup-color: var(--ink);
+	--twoslash-border-color: var(--rule);
+	--twoslash-underline-color: color-mix(in srgb, var(--red) 55%, transparent);
+	--twoslash-code-font: var(--mono);
+	--twoslash-docs-font: var(--sans);
+	--twoslash-popup-shadow: none;
+}
+.twoslash .twoslash-hover .twoslash-popup-container {
+	display: none !important;
+}
+.twoslash .twoslash-hover {
+	border-bottom-color: var(--twoslash-underline-color);
+}
