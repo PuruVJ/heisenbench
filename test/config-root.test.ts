@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONFIG_FILE } from '../src/config.ts';
@@ -832,6 +832,28 @@ test('config root: every in-process loader entry shares one root guard: any entr
 			wrong.push(`${key}: ${JSON.stringify(got.get(key))}`);
 	}
 	assert.deepEqual(wrong, []);
+});
+
+test('config root: one root reached through a symbolic link and by its real path is the same root; another root is still refused', () => {
+	const top = temp_dir('hb-one-root-link-');
+	mkdirSync(join(top, 'real'));
+	mkdirSync(join(top, 'other'));
+	symlinkSync(join(top, 'real'), join(top, 'link'), 'dir');
+	const script = `import { claim_root } from ${SRC('loader/one-root.ts')};
+const s = (f) => { try { f(); return 'ok'; } catch (e) { return ['refused', String(e.message)]; } };
+const top = ${JSON.stringify(top)};
+console.log(JSON.stringify([
+	s(() => claim_root(top + '/link')),
+	s(() => claim_root(top + '/real')),
+	s(() => claim_root(top + '/link')),
+	s(() => claim_root(top + '/other'))
+]));
+`;
+	const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], {
+		encoding: 'utf8'
+	});
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(JSON.parse(r.stdout.trim()), ['ok', 'ok', 'ok', ['refused', ONE_ROOT]]);
 });
 
 test('config root: heisenbench/transform with no root builds with the config of the folder the process is in, or the defaults with none, whatever roots other entries worked on', () => {
