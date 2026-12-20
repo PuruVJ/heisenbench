@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fn_of, load_module, measure } from './helpers.ts';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fn_of, load_module, measure, temp_dir, write_files } from './helpers.ts';
 import { array_bytes } from '../src/layout.ts';
 import { builtin_cost, load_prices } from '../src/prices.ts';
 import { BUILTIN_RESULTS, result_bytes } from '../src/runtime/builtins.ts';
@@ -173,4 +177,36 @@ test('a built-in that hands back a value is charged nothing for it, whatever its
 	// the same shapes from a built-in that makes them are charged
 	assert.equal(result_bytes('Array.prototype.slice', [], [], [1, 2, 3]), array_bytes(3));
 	assert.ok(result_bytes('Array.prototype.join', [], [], 'a stored string') > 0);
+});
+
+test('a built-in a custom price file adds, but the table does not know, is still charged for what it returns', () => {
+	// the table cannot say what an unlisted built-in returns: its result keeps the estimate from
+	// its shape (it may overcharge, never a silent zero)
+	const dir = temp_dir('heisenbench-unlisted-');
+	const prices = JSON.parse(
+		readFileSync(fileURLToPath(new URL('../prices.json', import.meta.url)), 'utf8')
+	) as { builtins: Record<string, unknown> };
+	assert.equal(BUILTIN_RESULTS['Array.prototype.toReversed'], undefined, 'not in the table');
+	prices.builtins['Array.prototype.toReversed'] = prices.builtins['Array.prototype.toSorted'];
+	const helpers = pathToFileURL(fileURLToPath(new URL('./helpers.ts', import.meta.url))).href;
+	write_files(dir, {
+		'prices.json': JSON.stringify(prices),
+		'child.ts': `import { fn_of, load_module, measure } from ${JSON.stringify(helpers)};
+const m = await load_module(\`export function flip(xs: number[]): number[] {
+	return xs.toReversed();
+}
+\`);
+const xs = Array.from({ length: 64 }, (_, i) => i);
+const r = await measure(() => m.flip(xs as never), true);
+const f = fn_of(r, 'flip');
+console.log(JSON.stringify(f.builtins.map((b) => [b.name, b.calls, b.allocations, b.bytes])));
+`
+	});
+	const r = spawnSync(process.execPath, [join(dir, 'child.ts')], {
+		cwd: dir,
+		encoding: 'utf8',
+		env: { ...process.env, HEISENBENCH_PRICES: join(dir, 'prices.json') }
+	});
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(JSON.parse(r.stdout), [['toReversed', 1, 1, array_bytes(64)]]);
 });
