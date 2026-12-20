@@ -33,12 +33,13 @@ export function sum(xs: number[]): number {
 }
 `;
 
-const BENCH = `import { bench } from ${SRC('bench.ts')};
+/** A bench file that throws unless the code reads `want`. */
+const bench_source = (want: string) => `import { bench } from ${SRC('bench.ts')};
 import { mode, sum } from './src/lib.ts';
 
 bench('built with the root config', ({ xs }) => {
 	const m = mode();
-	if (m !== ${JSON.stringify(WANT)}) throw new Error('another build: ' + m);
+	if (m !== ${JSON.stringify(want)}) throw new Error('another build: ' + m);
 	return sum(xs);
 }, { setup: () => ({ xs: Array.from({ length: 8 }, (_, i) => i) }) });
 `;
@@ -52,9 +53,11 @@ interface Fixture {
 	cwd: string;
 	/** `heisenbench run` of the root, from the root. */
 	report: string;
+	/** What the code reads under the root's config. */
+	want: string;
 }
 
-let fixture: Fixture | null = null;
+const fixtures = new Map<string, Fixture>();
 
 function git(dir: string, ...args: string[]): string {
 	return execFileSync('git', args, {
@@ -71,16 +74,27 @@ function git(dir: string, ...args: string[]): string {
 	}).trim();
 }
 
+/** The project the single-root tests use: its config says MODE 'proj', __DEV__ true. */
 function project(): Fixture {
-	if (fixture) return fixture;
-	const top = temp_dir('hb-config-root-');
+	return project_of('proj', true);
+}
+
+/**
+ * A project whose config (at the git top level, above the root) says MODE `mode` and __DEV__
+ * `dev`: its code reads `${mode}:${dev}`, and its bench throws on anything else.
+ */
+function project_of(mode: string, dev: boolean): Fixture {
+	const key = `${mode}:${dev}`;
+	const had = fixtures.get(key);
+	if (had) return had;
+	const top = temp_dir(`hb-config-root-${mode}-`);
 	const root = join(top, 'pkg');
 	write_files(top, {
-		[CONFIG_FILE]: `${IMPORT}export default defineConfig({ importMetaEnv: { MODE: 'proj' }, define: { __DEV__: true } });\n`,
+		[CONFIG_FILE]: `${IMPORT}export default defineConfig({ importMetaEnv: { MODE: '${mode}' }, define: { __DEV__: ${dev} } });\n`,
 		'pkg/package.json': JSON.stringify({ name: 'config-root', private: true, type: 'module' }),
 		'pkg/src/lib.ts': LIB,
 		'pkg/src/plain.js': LIB.replace(/: string/g, '').replace(/\(xs: number\[\]\): number/, '(xs)'),
-		'pkg/lib.bench.ts': BENCH
+		'pkg/lib.bench.ts': bench_source(key)
 	});
 	git(top, 'init', '-q');
 	git(top, 'add', '-A');
@@ -95,8 +109,9 @@ function project(): Fixture {
 		encoding: 'utf8'
 	});
 	assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
-	fixture = { top, root, cwd, report };
-	return fixture;
+	const f = { top, root, cwd, report, want: key };
+	fixtures.set(key, f);
+	return f;
 }
 
 /**
@@ -309,15 +324,21 @@ test('config root: mutationScore counts its mutants in scratch copies with the c
 	assert.ok(r.functions.length > 0, out.slice(0, 2000));
 });
 
-test('config root: upgradeDiff recounts both installs with the config of its root, from any folder', () => {
-	const f = project();
+/** Two installs of an app under `f`'s config (slowdep 1.0.0 and 1.1.0), each counted from its own folder. */
+function upgrade_installs(f: Fixture): {
+	base: string;
+	pr: string;
+	root: string;
+	base_root: string;
+} {
 	const slowdep = (v: string) =>
 		fileURLToPath(new URL(`./fixtures/upgrade/slowdep-${v}/`, import.meta.url));
 	const app = (dir: string, v: string): void => {
 		write_files(dir, {
 			'package.json': JSON.stringify({ name: 'config-root-app', private: true, type: 'module' }),
 			'src/words.ts': `import { count_words } from 'slowdep';\n\n${LIB}\nexport function words(text: string): number {\n\treturn count_words(text);\n}\n`,
-			'words.bench.ts': BENCH.replace("'./src/lib.ts'", "'./src/words.ts'")
+			'words.bench.ts': bench_source(f.want)
+				.replace("'./src/lib.ts'", "'./src/words.ts'")
 				.replace('import { mode, sum }', 'import { mode, words }')
 				.replace('return sum(xs);', "return words(xs.join(' '));")
 		});
@@ -337,6 +358,12 @@ test('config root: upgradeDiff recounts both installs with the config of its roo
 	};
 	const base = count(base_root, join(f.top, 'up-base.json'));
 	const pr = count(root, join(f.top, 'up-pr.json'));
+	return { base, pr, root, base_root };
+}
+
+test('config root: upgradeDiff recounts both installs with the config of its root, from any folder', () => {
+	const f = project();
+	const { base, pr, root, base_root } = upgrade_installs(f);
 	const out = call(
 		'upgrade',
 		`import { upgrade_diff } from ${SRC('upgrade/index.ts')};`,
@@ -354,4 +381,307 @@ test('config root: upgradeDiff recounts both installs with the config of its roo
 	assert.deepEqual(r.bumps, ['slowdep'], out);
 	assert.deepEqual(r.failed, [], out);
 	assert.ok(r.cases.length > 0, out);
+});
+
+/*
+ * Two roots at once, in one process. Each entry is called on two roots with `Promise.all`, from a
+ * third folder whose config says something else. Every child each one starts must build with
+ * its own root's config: a child built with the other root's reads the other MODE, and the
+ * bench throws `another build`. A loader in the process (runBenches, runGrowth, replayRecords)
+ * is one root per process: the second root is refused, and the first still builds with its own.
+ * test/model-child-build.test.ts explores the same as a model, over every interleaving.
+ */
+
+/** The two roots: A says MODE 'projA', __DEV__ true; B says MODE 'projB', __DEV__ false. */
+function pair(): [Fixture, Fixture] {
+	return [project_of('projA', true), project_of('projB', false)];
+}
+
+/**
+ * Run `body` in a process of its own, started in a third folder with a config of its own. In
+ * scope: `a` and `b`, each `{ root, file, report() }`. It prints what it found.
+ */
+function call_pair(name: string, imports: string, body: string): string {
+	const [a, b] = pair();
+	const dir = join(a.top, 'scripts');
+	mkdirSync(dir, { recursive: true });
+	const script = join(dir, `pair-${name}.ts`);
+	const side = (f: Fixture) =>
+		`{ root: ${JSON.stringify(f.root)}, file: ${JSON.stringify(join(f.root, 'lib.bench.ts'))}, report: () => JSON.parse(readFileSync(${JSON.stringify(f.report)}, 'utf8')) }`;
+	writeFileSync(
+		script,
+		`${imports}
+import { readFileSync } from 'node:fs';
+const a = ${side(a)};
+const b = ${side(b)};
+const out = await (async () => {
+${body}
+})();
+console.log(JSON.stringify(out));
+`
+	);
+	const r = spawnSync(process.execPath, ['--no-warnings', script], {
+		cwd: a.cwd,
+		encoding: 'utf8',
+		timeout: 600_000
+	});
+	assert.equal(r.status, 0, `${name} exited ${r.status}\n${r.stdout}\n${r.stderr}`);
+	return r.stdout.trim();
+}
+
+/** Neither root's output shows another build, and each ran its case. */
+function both_own(name: string, out: string): void {
+	assert.doesNotMatch(out, /another build|is not defined/, `${name}: ${out.slice(0, 3000)}`);
+	assert.ok(
+		(out.match(/built with the root config/g)?.length ?? 0) >= 2,
+		`${name} ran no case: ${out.slice(0, 3000)}`
+	);
+}
+
+test('config root: engineHealth on two roots at once builds each child with its own root config', () => {
+	const out = call_pair(
+		'health',
+		`import { engine_health } from ${SRC('engine/health.ts')};`,
+		`const [ra, rb] = await Promise.all([
+		engine_health({ files: [a.file], root: a.root, runs: 1, warmup: 2 }),
+		engine_health({ files: [b.file], root: b.root, runs: 1, warmup: 2 })
+	]);
+	return [ra.cases.map((c) => [c.name, c.error]), rb.cases.map((c) => [c.name, c.error])];`
+	);
+	assert.deepEqual(
+		JSON.parse(out),
+		[[['built with the root config', null]], [['built with the root config', null]]],
+		out
+	);
+});
+
+test('config root: measureLayers on two roots at once builds each layer child with its own root config', () => {
+	const out = call_pair(
+		'measure',
+		`import { measure_layers } from ${SRC('measure/index.ts')};`,
+		`const run = async (s) => {
+		const r = s.report();
+		await measure_layers(r, {
+			root: s.root,
+			files: [s.file],
+			layers: ['time', 'bytes'],
+			time: { time_ms: 20, warmup_ms: 5 }
+		});
+		return r.cases.map((c) => [c.name, c.measure?.errors ?? null, Object.keys(c.measure ?? {}).sort()]);
+	};
+	return await Promise.all([run(a), run(b)]);`
+	);
+	both_own('measureLayers', out);
+	for (const [[, errors, keys]] of JSON.parse(out) as Array<Array<[string, unknown, string[]]>>) {
+		assert.equal(errors, null, out);
+		for (const k of ['time', 'bytes']) assert.ok(keys.includes(k), out);
+	}
+});
+
+test('config root: runAudit on two roots at once times each root with its own root config', () => {
+	const [a, b] = pair();
+	// the growth of each root, counted from the root: the audit then only starts timing children
+	const growth = (f: Fixture): string => {
+		const out = join(f.top, 'growth.json');
+		const r = spawnSync(
+			process.execPath,
+			[CLI, 'growth', 'lib.bench.ts', '--sizes', '1,2,4', '--out', out],
+			{ cwd: f.root, encoding: 'utf8' }
+		);
+		assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+		return out;
+	};
+	const ga = growth(a);
+	const gb = growth(b);
+	const out = call_pair(
+		'audit',
+		`import { run_audit } from ${SRC('audit/index.ts')};`,
+		`const g = (p) => JSON.parse(readFileSync(p, 'utf8')).growth;
+	const audit = (s, growth) => run_audit({ files: [s.file], root: s.root, sizes: [1, 2, 4], repeats: 1, time_ms: 5, growth: g(growth) });
+	const [ra, rb] = await Promise.all([audit(a, ${JSON.stringify(ga)}), audit(b, ${JSON.stringify(gb)})]);
+	return [ra.failed, rb.failed, ra.inputs.map((c) => c.name), rb.inputs.map((c) => c.name)];`
+	);
+	const [fa, fb, ca, cb] = JSON.parse(out) as [unknown[], unknown[], string[], string[]];
+	assert.deepEqual([fa, fb], [[], []], out.slice(0, 3000));
+	assert.deepEqual([ca, cb], [['built with the root config'], ['built with the root config']], out);
+});
+
+test('config root: blameRegressions on two roots at once recounts each in scratch copies with its own root config', () => {
+	const fs = pair();
+	const commits = fs.map((f) => {
+		const base = git(f.top, 'rev-parse', 'HEAD');
+		// the head doubles the work of sum
+		write_files(f.root, {
+			'src/lib.ts': LIB.replace(
+				'for (const x of xs) s += x;',
+				'for (const x of xs) s += x;\n\tfor (const x of xs) s += x * 0;'
+			)
+		});
+		git(f.top, 'commit', '-q', '-am', 'head');
+		return { base, head: git(f.top, 'rev-parse', 'HEAD'), pr: join(f.top, 'pr.json') };
+	});
+	try {
+		for (const [i, f] of fs.entries()) {
+			const r = spawnSync(process.execPath, [CLI, 'run', 'lib.bench.ts', '--out', commits[i].pr], {
+				cwd: f.root,
+				encoding: 'utf8'
+			});
+			assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+		}
+		const args = (i: number) => JSON.stringify({ repo: fs[i].top, ...commits[i] });
+		const out = call_pair(
+			'blame',
+			`import { blame_regressions } from ${SRC('blame/index.ts')};`,
+			`const steps = (r) => r.cases[0].totals.steps;
+	const blame = (s, x) => {
+		const pr = JSON.parse(readFileSync(x.pr, 'utf8'));
+		const c = s.report().cases[0];
+		return blame_regressions({
+			repo: x.repo,
+			root: s.root,
+			base: x.base,
+			head: x.head,
+			prefix: 'pkg/',
+			cases: [{ name: c.name, file: c.file, base_steps: steps(s.report()), pr_steps: steps(pr) }],
+			jobs: 1
+		});
+	};
+	const rs = await Promise.all([blame(a, ${args(0)}), blame(b, ${args(1)})]);
+	return rs.map((r) => r.cases.map((c) => [c.case, c.status, c.note]));`
+		);
+		assert.deepEqual(
+			JSON.parse(out),
+			[
+				[['built with the root config', 'found', null]],
+				[['built with the root config', 'found', null]]
+			],
+			out
+		);
+	} finally {
+		for (const [i, f] of fs.entries()) git(f.top, 'reset', '-q', '--hard', commits[i].base);
+	}
+});
+
+test('config root: mutationScore on two roots at once counts each root mutants with its own root config', () => {
+	const out = call_pair(
+		'mutate',
+		`import { mutation_score } from ${SRC('mutation/index.ts')};`,
+		`const score = (s) => mutation_score({
+		root: s.root,
+		files: ['lib.bench.ts'],
+		sources: ['src/lib.ts'],
+		report: s.report(),
+		sample: 'all',
+		sizes: [1, 2, 4],
+		jobs: 1
+	});
+	const rs = await Promise.all([score(a), score(b)]);
+	const sum = (r, k) => Object.values(r.totals).reduce((n, t) => n + t[k], 0);
+	return rs.map((r) => ({ errors: r.errors, failed: r.failed_cases ?? [], load: r.load_errors ?? [], functions: r.functions.length, invalid: sum(r, 'invalid'), judged: sum(r, 'caught') + sum(r, 'missed') }));`
+	);
+	assert.doesNotMatch(out, /another build|is not defined/, out.slice(0, 3000));
+	for (const r of JSON.parse(out) as Array<{
+		errors: unknown[];
+		failed: unknown[];
+		load: unknown[];
+		functions: number;
+		invalid: number;
+		judged: number;
+	}>) {
+		assert.deepEqual([r.errors, r.failed, r.load], [[], [], []], out.slice(0, 3000));
+		// a mutant counted with the other root's build throws: invalid, not caught or missed
+		assert.equal(r.invalid, 0, out.slice(0, 3000));
+		assert.ok(r.functions > 0 && r.judged > 0, out.slice(0, 3000));
+	}
+});
+
+test('config root: upgradeDiff on two roots at once recounts each root installs with its own root config', () => {
+	const sides = pair().map((f) => upgrade_installs(f));
+	const out = call_pair(
+		'upgrade',
+		`import { upgrade_diff } from ${SRC('upgrade/index.ts')};`,
+		`const read = (p) => JSON.parse(readFileSync(p, 'utf8'));
+	const up = (x) => upgrade_diff({ base: read(x.base), pr: read(x.pr), root: x.root, base_root: x.base_root });
+	const rs = await Promise.all([up(${JSON.stringify(sides[0])}), up(${JSON.stringify(sides[1])})]);
+	return rs.map((r) => ({ bumps: r.bumps.map((b) => b.name), cases: r.cases.length, failed: r.failed }));`
+	);
+	assert.doesNotMatch(out, /another build|is not defined/, out);
+	for (const r of JSON.parse(out) as Array<{ bumps: string[]; cases: number; failed: unknown[] }>) {
+		assert.deepEqual(r.bumps, ['slowdep'], out);
+		assert.deepEqual(r.failed, [], out);
+		assert.ok(r.cases > 0, out);
+	}
+});
+
+test('config root: a loader in the process (runBenches, runGrowth, replayRecords) on two roots at once refuses the second and builds the first with its own config', () => {
+	const [a] = pair();
+	const settled = `const s = (p) => p.then((v) => ['ok', v], (e) => ['refused', String(e.message)]);`;
+	const run = call_pair(
+		'loader-run',
+		`import { run_benches } from ${SRC('runner.ts')};`,
+		`${settled}
+	const [ra, rb] = await Promise.all([
+		s(run_benches({ files: [a.file], root: a.root, sha: null })),
+		s(run_benches({ files: [b.file], root: b.root, sha: null }))
+	]);
+	return [ra[0], ra[0] === 'ok' ? ra[1].cases.map((c) => [c.name, c.error]) : ra[1], rb];`
+	);
+	assert.deepEqual(
+		JSON.parse(run),
+		[
+			'ok',
+			[['built with the root config', null]],
+			['refused', 'heisenbench: one process measures one root']
+		],
+		run
+	);
+	const growth = call_pair(
+		'loader-growth',
+		`import { run_growth } from ${SRC('growth/index.ts')};`,
+		`${settled}
+	const [ra, rb] = await Promise.all([
+		s(run_growth({ files: [a.file], root: a.root, sizes: [1, 2, 4] })),
+		s(run_growth({ files: [b.file], root: b.root, sizes: [1, 2, 4] }))
+	]);
+	return [ra[0], ra[0] === 'ok' ? ra[1].failed ?? [] : ra[1], rb];`
+	);
+	assert.deepEqual(
+		JSON.parse(growth),
+		['ok', [], ['refused', 'heisenbench: one process measures one root']],
+		growth
+	);
+	const replay = call_pair(
+		'loader-replay',
+		`import { replay_records } from ${SRC('coverage/replay-run.ts')};`,
+		`${settled}
+	const [ra, rb] = await Promise.all([s(replay_records(a.root, [])), s(replay_records(b.root, []))]);
+	const plain = await import(${JSON.stringify(pathToFileURL(join(a.root, 'src/plain.js')).href)});
+	return [ra[0], rb, plain.mode()];`
+	);
+	assert.deepEqual(
+		JSON.parse(replay),
+		['ok', ['refused', 'heisenbench: one process measures one root'], a.want],
+		replay
+	);
+});
+
+test('config root: heisenbench/transform with no root builds with the config of the folder the process is in, or the defaults with none, whatever roots other entries worked on', () => {
+	const bare = temp_dir('hb-config-bare-');
+	const out = call_pair(
+		'transform-default',
+		`import { define_env } from ${SRC('transform/env.ts')};
+import { run_benches } from ${SRC('runner.ts')};`,
+		`const mode = () => define_env('export const m = import.meta.env.MODE;', '/x/m.js').code.replace(/\\s+/g, ' ').trim();
+	const before = mode();
+	await run_benches({ files: [a.file], root: a.root, sha: null });
+	const after = mode();
+	process.chdir(${JSON.stringify(bare)});
+	const bare = mode();
+	return [before, after, bare];`
+	);
+	assert.deepEqual(
+		JSON.parse(out),
+		['export const m = "cwd" ;', 'export const m = "cwd" ;', 'export const m = "production" ;'],
+		out
+	);
 });
