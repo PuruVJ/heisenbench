@@ -10,12 +10,12 @@ import { resolve_source } from './resolve.ts';
  * (so `@/x` finds `src/x.ts`, as loader/resolve.ts does for `./x`); a package target resolves as
  * that package.
  *
- * The CLI puts the map in HEISENBENCH_ALIAS, with path targets absolute, and the resolve loader
+ * The CLI puts the map in HEISENBENCH_ALIAS (internal-env.ts), with path targets absolute, and the resolve loader
  * (loader/conditions.ts) applies it, in the CLI and in every process it starts. Heisenbench's own
  * imports are never aliased. No side effects here: the cache key reads this module too.
  */
 
-export const ALIAS_ENV = 'HEISENBENCH_ALIAS';
+export { ALIAS_ENV } from './internal-env.ts';
 
 export type AliasMap = Readonly<Record<string, string>>;
 
@@ -24,7 +24,7 @@ export function parse_alias(json: string | undefined): AliasMap {
 	if (json === undefined || json === '') return {};
 	const v = JSON.parse(json) as unknown;
 	if (v === null || typeof v !== 'object' || Array.isArray(v))
-		throw new Error(`heisenbench: ${ALIAS_ENV} is not an object`);
+		throw new Error('heisenbench: HEISENBENCH_ALIAS is not an object');
 	return v as AliasMap;
 }
 

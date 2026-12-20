@@ -168,7 +168,14 @@ export class ProcessError extends Error {
 export function run_process(
 	cmd: string,
 	args: readonly string[],
-	o: { cwd?: string; env?: NodeJS.ProcessEnv; timeout_ms?: number; max_buffer?: number } = {}
+	o: {
+		cwd?: string;
+		env?: NodeJS.ProcessEnv;
+		timeout_ms?: number;
+		max_buffer?: number;
+		/** false: the child gets none of this process's own variables (loader/internal-env.ts). */
+		inherit?: boolean;
+	} = {}
 ): Promise<RunResult> {
 	const max = o.max_buffer ?? 64 * 1024 * 1024;
 	return new Promise((resolve, reject) => {
@@ -176,7 +183,7 @@ export function run_process(
 			spawn(cmd, args, {
 				cwd: o.cwd,
 				// `--conditions` reaches every process this one starts (conditions-env.ts)
-				env: with_conditions(o.env ?? process.env),
+				env: with_conditions(o.env ?? process.env, o.inherit ?? true),
 				stdio: ['ignore', 'pipe', 'pipe'],
 				detached: POSIX
 			})

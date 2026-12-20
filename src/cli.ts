@@ -51,6 +51,7 @@ import {
 	register_conditions
 } from './loader/conditions.ts';
 import { ALIAS_ENV } from './loader/alias.ts';
+import { set_internal_env } from './loader/internal-env.ts';
 import type { AliasMap } from './loader/alias.ts';
 import { SVELTE_ENV } from './loader/svelte.ts';
 import type { SvelteOutput } from './loader/svelte.ts';
@@ -393,6 +394,13 @@ const DEFAULT_OUT: Readonly<Partial<Record<Command, string>>> = {
  * runs the command itself. `file`: one bench file of an isolated `run`.
  */
 const SUPERVISED_ENV = 'HEISENBENCH_SUPERVISED';
+
+/**
+ * This process's HEISENBENCH_SUPERVISED, out of `process.env` before any code under test loads:
+ * code that walks the environment counts the same with and without limits and isolate.
+ */
+const SUPERVISED = process.env[SUPERVISED_ENV];
+delete process.env[SUPERVISED_ENV];
 
 const SPECS: Record<Command, Spec> = {
 	run: {
@@ -883,7 +891,7 @@ async function main(argv: string[]): Promise<number> {
 	}
 	const command = cmd as Command;
 	// a command under limits or isolate: it goes, with its whole tree, when its supervisor does
-	if (process.env[SUPERVISED_ENV] !== undefined) watch_supervisor();
+	if (SUPERVISED !== undefined) watch_supervisor();
 	const config = find_config(process.cwd());
 	const { positional, flags } = parse(command, rest, config);
 	if (flags.has('help')) {
@@ -892,7 +900,7 @@ async function main(argv: string[]): Promise<number> {
 	}
 	if (config !== null) apply_config(command, flags, config);
 	check_dirs(cmd, flags);
-	if (config !== null && process.env[SUPERVISED_ENV] === undefined) {
+	if (config !== null && SUPERVISED === undefined) {
 		const limit = config.limits?.[command];
 		if (command === 'run' && config.isolate === 'file')
 			return isolate_run(positional, flags, config, limit);
@@ -943,7 +951,7 @@ async function main(argv: string[]): Promise<number> {
 		await measure_run(report, positional, flags, appending ? null : out);
 		if (appending) append_report(out, report);
 		// one file of an isolated run: the parent says it when no file had a case
-		const isolated = process.env[SUPERVISED_ENV] === 'file';
+		const isolated = SUPERVISED === 'file';
 		if (!isolated && report.cases.length === 0 && (report.load_errors ?? []).length === 0)
 			console.error(
 				'heisenbench run: no bench cases (no file calls bench(), or --filter matched none)'
@@ -1165,8 +1173,7 @@ function append_report(out: string, now: Report): void {
 	if (load_errors.length > 0) merged.load_errors = load_errors;
 	else delete merged.load_errors;
 	write_json(out, merged);
-	if (process.env[SUPERVISED_ENV] !== 'file')
-		console.log(`appended to ${out}: ${merged.cases.length} cases in all`);
+	if (SUPERVISED !== 'file') console.log(`appended to ${out}: ${merged.cases.length} cases in all`);
 }
 
 /** How a limit trip is told: the key that set it, and what was killed. */
@@ -1292,7 +1299,7 @@ function alias(map: AliasMap): void {
 	if (Object.keys(map).length === 0) return;
 	if (/\s/.test(own_file('loader/conditions')))
 		throw new UsageError('alias: Heisenbench is installed at a path with a space');
-	process.env[ALIAS_ENV] = JSON.stringify(map);
+	set_internal_env(ALIAS_ENV, JSON.stringify(map));
 	register_alias(map);
 }
 
@@ -1301,7 +1308,7 @@ function svelte_flag(value: string | undefined): SvelteOutput | undefined {
 	if (value === undefined) return undefined;
 	if (value !== 'client' && value !== 'server')
 		throw new UsageError(`--svelte takes client or server, not ${JSON.stringify(value)}`);
-	process.env[SVELTE_ENV] = value;
+	set_internal_env(SVELTE_ENV, value);
 	return value;
 }
 
@@ -1321,7 +1328,7 @@ function conditions(list: string | undefined, svelte: SvelteOutput | undefined):
 	if (names.length === 0) return;
 	if (/\s/.test(own_file('loader/conditions')))
 		throw new UsageError('--conditions: Heisenbench is installed at a path with a space');
-	process.env[CONDITIONS_ENV] = names.join(',');
+	set_internal_env(CONDITIONS_ENV, names.join(','));
 	register_conditions(names);
 }
 

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { instrument } from '../transform/instrument.ts';
 import { define_for } from '../transform/env.ts';
 import { ALIAS_ENV, parse_alias } from '../loader/alias.ts';
+import { internal_env } from '../loader/internal-env.ts';
 import {
 	define_env,
 	env_for,
@@ -349,7 +350,7 @@ export interface KeyOptions {
 /** The parts every key of one run shares. */
 export function global_parts(o: KeyOptions, hasher: TreeHasher): Record<string, unknown> {
 	const define = define_for(join(o.root, 'package.json'));
-	const alias = parse_alias(process.env[ALIAS_ENV]);
+	const alias = parse_alias(internal_env(ALIAS_ENV));
 	return {
 		schema: CACHE_SCHEMA,
 		engine: engine_version(),
@@ -357,7 +358,7 @@ export function global_parts(o: KeyOptions, hasher: TreeHasher): Record<string, 
 		node: [process.version, process.versions.v8, process.platform, process.arch],
 		options: { deps: o.deps, svelte: o.svelte, fresh: o.fresh },
 		// `--conditions`: which build of a package the code under test gets
-		conditions: parse_conditions(process.env[CONDITIONS_ENV]),
+		conditions: parse_conditions(internal_env(CONDITIONS_ENV)),
 		flags: node_flags(o.root, hasher),
 		node_env: process.env.NODE_ENV ?? null,
 		// what `import.meta.env` reads (dependencies and .svelte files are keyed by their bytes)

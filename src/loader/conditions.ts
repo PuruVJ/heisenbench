@@ -9,6 +9,7 @@ import {
 } from './conditions-env.ts';
 import { ALIAS_ENV, alias_target, parse_alias, resolve_alias } from './alias.ts';
 import type { AliasMap } from './alias.ts';
+import { internal_env, take_internal_env } from './internal-env.ts';
 
 /*
  * `--conditions svelte,browser`: the export conditions a bundler resolves packages with, for the
@@ -105,8 +106,11 @@ export function register_alias(alias: AliasMap): void {
 	});
 }
 
-register_conditions(parse_conditions(process.env[CONDITIONS_ENV]));
-register_alias(parse_alias(process.env[ALIAS_ENV]));
+// Heisenbench's own variables leave `process.env` before the user's preloads and the bench files
+// run (internal-env.ts): the code under test never sees them
+take_internal_env();
+register_conditions(parse_conditions(internal_env(CONDITIONS_ENV)));
+register_alias(parse_alias(internal_env(ALIAS_ENV)));
 
 // A preload of a process Heisenbench started: out of what the code under test reads, as if never set.
 if (names_loader(process.env.NODE_OPTIONS)) {

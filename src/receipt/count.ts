@@ -96,6 +96,8 @@ async function child(job: object, job_file: string, args: readonly string[]): Pr
 		await run_process(process.execPath, [...args, own_file('receipt/child'), job_file], {
 			cwd: (job as { root: string }).root,
 			env: child_env(),
+			// a receipt counts with the engine alone: none of the command's conditions or alias
+			inherit: false,
 			timeout_ms: CHILD_LIMIT_MS
 		});
 	} catch (e) {
