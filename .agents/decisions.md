@@ -18,3 +18,14 @@ The owner's rulings. Read before asking anything. Newest last.
   `HeisenbenchError` with a `code`), not a subpath and not an instance. Each call runs in a child
   process Heisenbench owns and returns typed results. `runBenches` stays as the same-process
   low-level API.
+- 2026-12-20: Bytes or leaks a layer cannot place are noted in the report's `measure.notes`, and
+  the run exits 0. Bytes read as unknown only when the unplaced bytes are more than 1% of what
+  was sampled (PR #34).
+- 2026-12-20: The config file (PR #28) has no process-wide build setting. Each call passes its
+  own root's settings to every child it starts.
+- 2026-12-20: In one process, only one measuring call runs at a time. A second call while one is
+  measuring is refused at once with a clear error (#45).
+- 2026-12-20: Formal models use TLA+ through `everystate` (a devDependency) with a `pnpm formal`
+  script, added with the first model.
+- 2026-12-20: `Array.prototype.shift` is priced by the elements it moves, even where V8 can
+  avoid the copy (PR #46).
