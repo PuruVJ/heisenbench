@@ -4,6 +4,7 @@ import { relative, resolve, sep } from 'node:path';
 import { run_benches } from '../runner.ts';
 import { load_prices } from '../prices.ts';
 import { run_child } from '../measure/spawn.ts';
+import { build_for } from '../transform/env.ts';
 import type { CaseResult } from '../measure/child.ts';
 import type { TimeStats } from '../measure/time.ts';
 import { case_units, family_key } from './weights.ts';
@@ -85,17 +86,22 @@ export async function measure_points(o: MeasurePointsOptions): Promise<PointSet>
 	const root = resolve(o.root);
 	const repeats = o.repeats ?? 3;
 	const time_ms = o.time_ms ?? 150;
+	// the root's build settings, read once: every timing child gets them (transform/env.ts)
+	const build = build_for(root);
 	const report = await run_benches({ files: o.files, root, filter: o.filter, sha: null });
 	const files = o.files.map((f) => relative(root, resolve(root, f)).split(sep).join('/'));
 	const times = new Map<string, TimeStats[]>();
 	for (let r = 0; r < repeats; r++) {
-		const res = await run_child<Array<CaseResult<TimeStats>>>({
-			kind: 'time',
-			roots: [root],
-			files: [files],
-			filter: o.filter ?? null,
-			options: { time_ms, warmup_ms: o.warmup_ms ?? 50 }
-		});
+		const res = await run_child<Array<CaseResult<TimeStats>>>(
+			{
+				kind: 'time',
+				roots: [root],
+				files: [files],
+				filter: o.filter ?? null,
+				options: { time_ms, warmup_ms: o.warmup_ms ?? 50 }
+			},
+			{ build }
+		);
 		for (const c of res) {
 			if (!c.result) throw new Error(`heisenbench: timing ${c.name} failed: ${c.error}`);
 			const key = `${c.file} > ${c.name}`;

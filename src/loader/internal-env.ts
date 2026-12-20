@@ -1,6 +1,6 @@
 /*
  * Environment variables Heisenbench sets for itself: how `--conditions`, the config's `alias`,
- * `--svelte` and the run's build settings reach every process a command starts. The code under test must never see them (code
+ * `--svelte` and the build settings reach every process Heisenbench starts. The code under test must never see them (code
  * that walks `process.env` would count more steps under one setting than under another), so a
  * process takes them out of its `process.env` before any of that code loads, and keeps them here:
  *
@@ -57,12 +57,36 @@ export function set_internal_env(name: string, value: string | undefined): void 
 	else store().set(name, value);
 }
 
-/** `env` with Heisenbench's variables of this process added: the environment of a process it starts. */
-export function with_internal_env(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** Build settings as they travel in HEISENBENCH_BUILD (transform/env.ts BuildSettings). */
+export interface EncodedBuild {
+	env: Readonly<Record<string, unknown>>;
+	define: Readonly<Record<string, unknown>>;
+}
+
+/** The value of HEISENBENCH_BUILD for `build`. */
+export function encode_build(build: EncodedBuild): string {
+	return JSON.stringify({ env: build.env, define: build.define });
+}
+
+/**
+ * The environment of a process this one starts: `env`, with this process's own `--conditions`,
+ * alias and `--svelte` (the command's, fixed for the process) unless `inherit` is false, and
+ * `build` as its build settings. The build settings always come from the caller, never from this
+ * process: an entry passes those of its own root (transform/env.ts build_for), so two entries on
+ * two roots at once each give their own children their own. With `build` null, the child gets
+ * none and finds its own (from its root, or the directory it runs in).
+ */
+export function with_internal_env(
+	env: NodeJS.ProcessEnv,
+	build: EncodedBuild | null,
+	inherit = true
+): NodeJS.ProcessEnv {
 	take_internal_env();
-	const s = store();
-	if (s.size === 0) return env;
-	return { ...env, ...Object.fromEntries(s) };
+	const own = inherit ? [...store()].filter(([name]) => name !== BUILD_ENV) : [];
+	const out: NodeJS.ProcessEnv = { ...env, ...Object.fromEntries(own) };
+	if (build !== null) out[BUILD_ENV] = encode_build(build);
+	else delete out[BUILD_ENV];
+	return out;
 }
 
 /** Whether `env` holds one of Heisenbench's variables. */

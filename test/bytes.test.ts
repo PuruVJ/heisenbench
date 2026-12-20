@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { run_child } from '../src/measure/spawn.ts';
+import { build_for } from '../src/transform/env.ts';
 import type { CaseResult } from '../src/measure/child.ts';
 import type { BytesResult } from '../src/measure/alloc.ts';
 import { MAX_SAMPLES } from '../src/measure/alloc.ts';
@@ -76,13 +77,16 @@ bench('through', () => lib.through());
 test('real bytes: a case that allocates a lot is sampled at a coarser interval, not crashed', async () => {
 	const dir = temp_dir('heisenbench-big-');
 	files(dir);
-	const r = await run_child<Array<CaseResult<BytesResult>>>({
-		kind: 'bytes',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		filter: 'big',
-		options: { warm: 2, runs: 20, batch: 10 }
-	});
+	const r = await run_child<Array<CaseResult<BytesResult>>>(
+		{
+			kind: 'bytes',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			filter: 'big',
+			options: { warm: 2, runs: 20, batch: 10 }
+		},
+		{ build: build_for(dir) }
+	);
 	const big = r.find((c) => c.name === 'big')!;
 	assert.equal(big.error, null, String(big.error));
 	const res = big.result!;
@@ -97,13 +101,16 @@ test('estimated and real bytes are both per call, over the same code', async () 
 	const dir = temp_dir('heisenbench-scope-');
 	files(dir);
 	const report = await run_benches({ files: [`${dir}/lib.bench.ts`], root: dir, sha: null });
-	const real = await run_child<Array<CaseResult<BytesResult>>>({
-		kind: 'bytes',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		filter: 'parse',
-		options: { warm: 300, runs: 300, batch: 50 }
-	});
+	const real = await run_child<Array<CaseResult<BytesResult>>>(
+		{
+			kind: 'bytes',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			filter: 'parse',
+			options: { warm: 300, runs: 300, batch: 50 }
+		},
+		{ build: build_for(dir) }
+	);
 	const parse_case = report.cases.find((c) => c.name === 'parse')!;
 	const est = parse_case.functions.find((f) => f.path === 'parse')!;
 	// what split, slice and trim return is in the estimate, on their lines
@@ -117,13 +124,16 @@ test('estimated and real bytes are both per call, over the same code', async () 
 	assert.equal(m.elided, false);
 
 	// a dependency's allocations are its own on both sides
-	const through_real = await run_child<Array<CaseResult<BytesResult>>>({
-		kind: 'bytes',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		filter: 'through',
-		options: { warm: 300, runs: 300, batch: 50 }
-	});
+	const through_real = await run_child<Array<CaseResult<BytesResult>>>(
+		{
+			kind: 'bytes',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			filter: 'through',
+			options: { warm: 300, runs: 300, batch: 50 }
+		},
+		{ build: build_for(dir) }
+	);
 	const t = through_real.find((c) => c.name === 'through')!.result!;
 	const caller = t.functions.find((f) => f.id === 'lib.ts > through');
 	assert.ok(

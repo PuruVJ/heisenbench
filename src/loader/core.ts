@@ -20,7 +20,7 @@ import type { SourceMapInput } from '@jridgewell/trace-mapping';
 import { load_prices } from '../prices.ts';
 import { OWN_DIR } from '../own.ts';
 import { svelte_output } from './svelte.ts';
-import { build_for, build_root, type BuildSettings } from '../transform/env.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 
 export interface LoaderConfig {
 	/** Report paths are relative to this directory. */
@@ -165,8 +165,7 @@ export class LoaderCore {
 	constructor(config: LoaderConfig) {
 		this.config = config;
 		// one config per run, found from the root, wherever this process runs (unless a command
-		// or the process that started this one set it); the processes it starts get the same
-		build_root(config.root);
+		// or the process that started this one set it), read once: every module it loads gets it
 		this.#build = build_for(config.root);
 	}
 

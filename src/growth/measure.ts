@@ -4,7 +4,6 @@ import { cases, set_current_file } from '../bench.ts';
 import type { BenchCase } from '../bench.ts';
 import { import_bench_file } from '../fresh.ts';
 import { register_heisenbench } from '../loader/register.ts';
-import { build_root } from '../transform/env.ts';
 import type { LoaderConfig } from '../loader/register.ts';
 import { get_runtime, same_counts } from '../runtime/index.ts';
 import type { Runtime, Snapshot } from '../runtime/index.ts';
@@ -37,8 +36,6 @@ export interface LoadOptions {
 /** Register the counting loader, once per process; the run root. */
 export function register_loader(opts: Pick<LoadOptions, 'root' | 'deps' | 'svelte'>): string {
 	const root = resolve(opts.root ?? process.cwd());
-	// one config per run, found from the root wherever this process runs (transform/env.ts)
-	build_root(root);
 	const g = globalThis as unknown as Record<symbol, string | undefined>;
 	if (g[LOADER] === undefined) {
 		register_heisenbench({ root, deps: opts.deps, svelte: opts.svelte });

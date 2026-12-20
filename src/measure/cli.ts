@@ -5,6 +5,7 @@ import { relative, resolve, sep } from 'node:path';
 import type { Report } from '../report.ts';
 import { measure_layers, parse_layers } from './index.ts';
 import { run_child } from './spawn.ts';
+import { build_for } from '../transform/env.ts';
 import type { TimeComparison } from './time.ts';
 import { render_time } from './markdown.ts';
 import {
@@ -89,13 +90,16 @@ export async function measure_command(
 		// The files are named once and read on both trees; the PR's are the ones that must exist.
 		for (const f of positional)
 			if (!existsSync(resolve(roots[1], f))) throw new UsageError(`no such file in --pr: ${f}`);
-		const t = await run_child<TimeComparison>({
-			kind: 'time_ab',
-			roots,
-			files: [rel(roots[0]), rel(roots[1])],
-			filter: flags.get('filter') ?? null,
-			options: { repeats: num(flags, 'repeats'), time_ms: num(flags, 'time-ms') }
-		});
+		const t = await run_child<TimeComparison>(
+			{
+				kind: 'time_ab',
+				roots,
+				files: [rel(roots[0]), rel(roots[1])],
+				filter: flags.get('filter') ?? null,
+				options: { repeats: num(flags, 'repeats'), time_ms: num(flags, 'time-ms') }
+			},
+			{ build: build_for(roots[0]) }
+		);
 		writeFileSync(
 			flags.get('out') ?? 'heisenbench-time.json',
 			JSON.stringify(t, null, '\t') + '\n'

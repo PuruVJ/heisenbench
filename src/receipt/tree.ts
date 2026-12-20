@@ -93,7 +93,11 @@ const NPM_FLAGS = ['--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=er
 
 async function npm(root: string, args: string[]): Promise<void> {
 	try {
-		await run_process('npm', [...args, ...NPM_FLAGS], { cwd: root, timeout_ms: 10 * 60_000 });
+		await run_process('npm', [...args, ...NPM_FLAGS], {
+			build: null,
+			cwd: root,
+			timeout_ms: 10 * 60_000
+		});
 	} catch (e) {
 		const tail =
 			e instanceof ProcessError

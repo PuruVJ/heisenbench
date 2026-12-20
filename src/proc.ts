@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { with_conditions } from './loader/conditions-env.ts';
+import type { EncodedBuild } from './loader/internal-env.ts';
 import { own_url } from './own.ts';
 
 /*
@@ -161,6 +162,33 @@ export class ProcessError extends Error {
 	}
 }
 
+/** How a process Heisenbench starts is run (run_process). */
+export interface ProcessOptions {
+	/**
+	 * The build settings the child builds code with (`import.meta.env`, `define`): those of the
+	 * root the caller works on, read once when its entry started (transform/env.ts build_for), or
+	 * null for a child that works on no root of the caller's (npm, a command that finds its own
+	 * config). Always given: a child never takes them from a setting of this process, so two
+	 * entries on two roots at once each give their own children their own.
+	 */
+	build: EncodedBuild | null;
+	cwd?: string;
+	env?: NodeJS.ProcessEnv;
+	timeout_ms?: number;
+	max_buffer?: number;
+	/** false: the child gets none of this process's own `--conditions`, alias or `--svelte` (loader/internal-env.ts). */
+	inherit?: boolean;
+}
+
+/**
+ * The environment run_process starts a child with: `env` (default `process.env`) with the
+ * command's own variables, `build` as its build settings, and the resolve loader first in its
+ * NODE_OPTIONS when it has any (conditions-env.ts).
+ */
+export function child_env(o: Pick<ProcessOptions, 'build' | 'env' | 'inherit'>): NodeJS.ProcessEnv {
+	return with_conditions(o.env ?? process.env, o.build, o.inherit ?? true);
+}
+
 /**
  * Run a command to its end, tracked, in its own process group, with a time limit that kills the
  * group. Output is kept up to `max_buffer` bytes per stream (the end is kept).
@@ -168,22 +196,14 @@ export class ProcessError extends Error {
 export function run_process(
 	cmd: string,
 	args: readonly string[],
-	o: {
-		cwd?: string;
-		env?: NodeJS.ProcessEnv;
-		timeout_ms?: number;
-		max_buffer?: number;
-		/** false: the child gets none of this process's own variables (loader/internal-env.ts). */
-		inherit?: boolean;
-	} = {}
+	o: ProcessOptions
 ): Promise<RunResult> {
 	const max = o.max_buffer ?? 64 * 1024 * 1024;
 	return new Promise((resolve, reject) => {
 		const child = track(
 			spawn(cmd, args, {
 				cwd: o.cwd,
-				// `--conditions` reaches every process this one starts (conditions-env.ts)
-				env: with_conditions(o.env ?? process.env, o.inherit ?? true),
+				env: child_env(o),
 				stdio: ['ignore', 'pipe', 'pipe'],
 				detached: POSIX
 			})

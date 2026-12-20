@@ -1,6 +1,11 @@
 import { pathToFileURL } from 'node:url';
 import { own_file } from '../own.ts';
-import { CONDITIONS_ENV, has_internal_env, with_internal_env } from './internal-env.ts';
+import {
+	CONDITIONS_ENV,
+	has_internal_env,
+	with_internal_env,
+	type EncodedBuild
+} from './internal-env.ts';
 
 /*
  * How `--conditions` reaches the processes Heisenbench starts, without the code under test seeing
@@ -50,13 +55,18 @@ export function names_loader(options: string | undefined): boolean {
 }
 
 /**
- * The environment for a process Heisenbench starts: `env` with this process's own variables
- * (internal-env.ts; not with `inherit` false), and when it has any, the loader first in its
- * NODE_OPTIONS, before the user's preloads (their imports get the conditions and the alias too,
- * and none of them sees the variables).
+ * The environment for a process Heisenbench starts: `env` with this process's own variables and
+ * `build` as its build settings (internal-env.ts with_internal_env; the caller always says which
+ * build, null for none), and when it has any, the loader first in its NODE_OPTIONS, before the
+ * user's preloads (their imports get the conditions and the alias too, and none of them sees the
+ * variables).
  */
-export function with_conditions(env: NodeJS.ProcessEnv, inherit = true): NodeJS.ProcessEnv {
-	const all = inherit ? with_internal_env(env) : env;
+export function with_conditions(
+	env: NodeJS.ProcessEnv,
+	build: EncodedBuild | null,
+	inherit = true
+): NodeJS.ProcessEnv {
+	const all = with_internal_env(env, build, inherit);
 	if (!has_internal_env(all)) return all;
 	const options = without_loader(all.NODE_OPTIONS ?? '');
 	return { ...all, NODE_OPTIONS: `${conditions_flag()} ${options}`.trim() };

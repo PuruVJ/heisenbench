@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Report } from '../src/report.ts';
 import { run_child } from '../src/measure/spawn.ts';
+import { build_for } from '../src/transform/env.ts';
 import type { CaseResult } from '../src/measure/child.ts';
 import type { TimeComparison, TimeStats } from '../src/measure/time.ts';
 import { judge_time } from '../src/measure/time.ts';
@@ -62,12 +63,15 @@ test('time layer: tinybench latency, throughput and CPU per call on the plain bu
 			`bench('slow', () => lib.slow());\nbench('fast', () => lib.fast());\nbench('private', () => lib.__heisenbench.spin(10));\n`
 		)
 	});
-	const r = await run_child<Array<CaseResult<TimeStats>>>({
-		kind: 'time',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { time_ms: 60, warmup_ms: 20 }
-	});
+	const r = await run_child<Array<CaseResult<TimeStats>>>(
+		{
+			kind: 'time',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { time_ms: 60, warmup_ms: 20 }
+		},
+		{ build: build_for(dir) }
+	);
 	assert.deepEqual(
 		r.map((c) => [c.name, c.error]),
 		[
@@ -98,12 +102,15 @@ bench('tiny with a costly setup', (x) => x.n + 1, {
 });
 `)
 	});
-	const r = await run_child<Array<CaseResult<TimeStats>>>({
-		kind: 'time',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { time_ms: 60, warmup_ms: 20 }
-	});
+	const r = await run_child<Array<CaseResult<TimeStats>>>(
+		{
+			kind: 'time',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { time_ms: 60, warmup_ms: 20 }
+		},
+		{ build: build_for(dir) }
+	);
 	const [tiny, costly] = r.map((c) => c.result!);
 	assert.ok(tiny.cpu_ns !== null && tiny.cpu_ns > 0, `tiny: ${tiny.cpu_ns}`);
 	assert.ok(costly.cpu_ns === null || costly.cpu_ns > 0, `costly: ${costly.cpu_ns}`);
@@ -138,12 +145,15 @@ test('time PR vs base: turns alternate, judged by the no-overlap rule', async ()
 		'lib.ts': LIB.replace('spin(20000)', 'spin(100000)'),
 		'lib.bench.ts': bench_file(body)
 	});
-	const r = await run_child<TimeComparison>({
-		kind: 'time_ab',
-		roots: [base, pr],
-		files: [['lib.bench.ts'], ['lib.bench.ts']],
-		options: { time_ms: 60, warmup_ms: 20, repeats: 5 }
-	});
+	const r = await run_child<TimeComparison>(
+		{
+			kind: 'time_ab',
+			roots: [base, pr],
+			files: [['lib.bench.ts'], ['lib.bench.ts']],
+			options: { time_ms: 60, warmup_ms: 20, repeats: 5 }
+		},
+		{ build: build_for(base) }
+	);
 	assert.equal(r.errors.length, 0);
 	const work = r.cases.find((c) => c.name === 'work')!;
 	// five rounds, then five more to confirm what looked changed: the order keeps alternating
@@ -177,12 +187,15 @@ test('real bytes: sampled V8 allocations per function; escape analysis shows as 
 			`bench('makes', () => lib.makes(16));\nbench('elided', () => lib.elided(16));\n`
 		)
 	});
-	const r = await run_child<Array<CaseResult<BytesResult>>>({
-		kind: 'bytes',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { warm: 3000, runs: 2000 }
-	});
+	const r = await run_child<Array<CaseResult<BytesResult>>>(
+		{
+			kind: 'bytes',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { warm: 3000, runs: 2000 }
+		},
+		{ build: build_for(dir) }
+	);
 	const makes = r.find((c) => c.name === 'makes')!.result!;
 	const f = makes.functions.find((x) => x.id === 'lib.ts > makes');
 	assert.ok(f, JSON.stringify(makes));
@@ -253,12 +266,15 @@ const kept: Array<{ at: number }> = [];
 bench('held by the bench file', () => kept.push({ at: m.tidy(1) }));
 `
 	});
-	const r = await run_child<Array<CaseResult<LeakResult>>>({
-		kind: 'leaks',
-		roots: [dir],
-		files: [['leaky.bench.ts']],
-		options: { calls: 1000 }
-	});
+	const r = await run_child<Array<CaseResult<LeakResult>>>(
+		{
+			kind: 'leaks',
+			roots: [dir],
+			files: [['leaky.bench.ts']],
+			options: { calls: 1000 }
+		},
+		{ build: build_for(dir) }
+	);
 	const by = (n: string) => {
 		const c = r.find((x) => x.name === n)!;
 		assert.equal(c.error, null, c.error ?? '');
@@ -363,12 +379,15 @@ bench('bounded commonjs cache', () => m.tidy_cjs());
 bench('bounded es module log', () => m.tidy_esm());
 `
 	});
-	const r = await run_child<Array<CaseResult<LeakResult>>>({
-		kind: 'leaks',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { calls: 1000 }
-	});
+	const r = await run_child<Array<CaseResult<LeakResult>>>(
+		{
+			kind: 'leaks',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { calls: 1000 }
+		},
+		{ build: build_for(dir) }
+	);
 	const by = (n: string) => {
 		const c = r.find((x) => x.name === n)!;
 		assert.equal(c.error, null, c.error ?? '');

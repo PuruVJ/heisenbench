@@ -20,6 +20,7 @@ import { package_of } from '../identity.ts';
 import { own_file, own_url } from '../own.ts';
 import { CONDITIONS_ENV } from '../loader/conditions-env.ts';
 import { ProcessError, run_process } from '../proc.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 import { one_line } from '../report.ts';
 import type { Report } from '../report.ts';
 import { remove_tree } from '../blame/tree.ts';
@@ -540,6 +541,9 @@ async function run_script(
 	try {
 		stdout = (
 			await run_process(process.execPath, ['--no-warnings', 'repro.ts'], {
+				// standalone: none of the command's conditions, alias or build settings
+				build: null,
+				inherit: false,
 				cwd: dir,
 				env: { ...plain_env(env), REPRO_TIME_MS: String(time_ms) },
 				timeout_ms: 10 * 60_000
@@ -569,7 +573,8 @@ async function count_script(dir: string, bench: string, env: NodeJS.ProcessEnv):
 		await run_process(
 			process.execPath,
 			['--no-warnings', own_file('cli'), 'run', 'count.bench.ts', '--root', dir, '--out', out],
-			{ cwd: dir, env: plain_env(env), timeout_ms: 10 * 60_000 }
+			// a command of its own: it finds its own config, from its own folder
+			{ build: null, inherit: false, cwd: dir, env: plain_env(env), timeout_ms: 10 * 60_000 }
 		);
 	} catch (e) {
 		const tail =
@@ -590,7 +595,8 @@ async function record_input(
 	module: string,
 	path: string,
 	work: string,
-	o: DraftOptions
+	o: DraftOptions,
+	build: BuildSettings
 ): Promise<Sample> {
 	const file = join(pkg_dir, ...module.slice(label.length + 1).split('/'));
 	if (!existsSync(file)) fail(`${module} is not installed at ${pkg_dir}`);
@@ -612,6 +618,7 @@ async function record_input(
 			process.execPath,
 			[...(o.node_args ?? process.execArgv), own_file('upstream/child'), job],
 			{
+				build,
 				cwd: r.root,
 				env: o.env ?? process.env,
 				timeout_ms: 10 * 60_000
@@ -636,6 +643,9 @@ async function record_input(
 export async function draft_upstream(o: DraftOptions): Promise<Draft> {
 	const log = o.log ?? (() => {});
 	const r = o.upgrade;
+	// the build settings of the upgrade's root, read once: the recording child gets them
+	// (transform/env.ts)
+	const build = build_for(r.root);
 	const { c, f, bump } = pick_finding(r, o);
 	if (!bump.dirs.from || !bump.dirs.to)
 		fail(
@@ -726,7 +736,8 @@ export async function draft_upstream(o: DraftOptions): Promise<Draft> {
 				entry_module,
 				entry_path,
 				work,
-				o
+				o,
+				build
 			);
 			const got = input_source(sample, {
 				roots: [r.root, r.base_root],

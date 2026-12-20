@@ -24,7 +24,7 @@ import type {
 } from './types.ts';
 import { is_cold } from './diff.ts';
 import { svelte_output } from '../loader/svelte.ts';
-import { build_root } from '../transform/env.ts';
+import { build_for, type BuildSettings } from '../transform/env.ts';
 
 const CHILD = own_file('engine/child');
 
@@ -97,7 +97,8 @@ async function spawn_child(
 	dir: string,
 	config: Omit<ChildConfig, 'out'>,
 	tag: string,
-	timeout_ms: number
+	timeout_ms: number,
+	build: BuildSettings
 ): Promise<Child> {
 	const out = join(dir, `${tag}.json`);
 	const logfile = join(dir, `${tag}.log`);
@@ -107,7 +108,7 @@ async function spawn_child(
 		await run_process(
 			process.execPath,
 			[...HEALTH_FLAGS, `--logfile=${logfile}`, CHILD, config_file],
-			{ cwd: config.root, timeout_ms, max_buffer: 1 << 26 }
+			{ build, cwd: config.root, timeout_ms, max_buffer: 1 << 26 }
 		);
 	} catch (e) {
 		if (e instanceof ProcessError && e.timed_out)
@@ -491,9 +492,9 @@ export function analyze(child: Child, name: string, file: string): EngineCase {
  */
 export async function engine_health(opts: HealthOptions): Promise<EngineReport> {
 	const root = resolve(opts.root ?? process.cwd());
-	// one config per run, found from the root wherever this process runs; the processes it
-	// starts get the same (transform/env.ts)
-	build_root(root);
+	// one config per run, found from the root wherever this process runs, read once: every
+	// child gets the same (transform/env.ts)
+	const build = build_for(root);
 	const log = opts.log ?? (() => {});
 	const warmup = opts.warmup ?? 20;
 	const runs = opts.runs ?? 3;
@@ -519,7 +520,7 @@ export async function engine_health(opts: HealthOptions): Promise<EngineReport> 
 	const timeout = opts.timeout_ms ?? CHILD_TIMEOUT_MS;
 	const retries = opts.retries ?? 2;
 	try {
-		const listed = await spawn_child(dir, base, 'list', timeout);
+		const listed = await spawn_child(dir, base, 'list', timeout, build);
 		const seen = new Map<string, number>();
 		let tag = 0;
 		for (const c of listed.result.cases) {
@@ -528,7 +529,7 @@ export async function engine_health(opts: HealthOptions): Promise<EngineReport> 
 			if (opts.filter && !c.name.includes(opts.filter)) continue;
 			const config = { ...base, case: { name: c.name, index } };
 			const once = async (): Promise<EngineCase> => {
-				const child = await spawn_child(dir, config, `case${tag}`, timeout);
+				const child = await spawn_child(dir, config, `case${tag}`, timeout, build);
 				rmSync(join(dir, `case${tag++}.log`), { force: true });
 				return analyze(child, c.name, c.file);
 			};

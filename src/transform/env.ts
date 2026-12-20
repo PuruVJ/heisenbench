@@ -4,7 +4,7 @@ import { parseSync } from 'oxc-parser';
 import remapping from '@jridgewell/remapping';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
 import { find_config, type EnvValue, type FoundConfig, type ImportMetaEnv } from '../config.ts';
-import { BUILD_ENV, internal_env, set_internal_env } from '../loader/internal-env.ts';
+import { BUILD_ENV, encode_build, internal_env, set_internal_env } from '../loader/internal-env.ts';
 import { define_edits, define_roots } from './define.ts';
 
 /*
@@ -67,26 +67,9 @@ export function build_of(
 	});
 }
 
-/*
- * Who set this process's build settings. A command (the CLI, set_build) or the process that
- * started this one (HEISENBENCH_BUILD in its environment) sets them for the whole process: no
- * root changes them. Without either, an entry that takes a root (runBenches, measureLayers,
- * registerHeisenbench, engineHealth, ...) sets them from the config of that root (build_root), and
- * the processes it starts get the same through HEISENBENCH_BUILD. Kept on `globalThis`, like the
- * variables themselves (internal-env.ts), so every copy of this module reads the same.
- */
-const ROOT_SET = Symbol.for('heisenbench.build-root');
-
-function root_set(): string | undefined {
-	return (globalThis as unknown as Record<symbol, string | undefined>)[ROOT_SET];
-}
-
-function mark_root(root: string | undefined): void {
-	(globalThis as unknown as Record<symbol, string | undefined>)[ROOT_SET] = root;
-}
-
 let parsed: { json: string; build: BuildSettings } | null = null;
-let fallback: BuildSettings | null = null;
+/** The no-root fallback: the config of each directory this process has run the transform in. */
+const by_cwd = new Map<string, BuildSettings>();
 
 function from_json(json: string): BuildSettings {
 	if (parsed?.json !== json) {
@@ -96,60 +79,69 @@ function from_json(json: string): BuildSettings {
 	return parsed.build;
 }
 
+/*
+ * Build settings never live in one process-wide value that roots take turns setting. There are
+ * two kinds:
+ *
+ *   - the command's: the CLI sets them once, from its run's config, before any code loads
+ *     (set_build); a process Heisenbench started gets them in its environment (HEISENBENCH_BUILD).
+ *     They are fixed for the life of the process, and they win over any root.
+ *   - a root's (build_for): an entry that takes a root (runBenches, measureLayers, engineHealth,
+ *     blameRegressions, ...) reads them once, when it starts, and hands that value to every
+ *     process it starts (proc.ts run_process `build`) and to every loader it registers. Two
+ *     entries on two roots at once, in one process, each keep their own.
+ *
+ * Only a call that has no root at all (`heisenbench/transform`: define_env, define_commonjs with
+ * no settings given) uses a default (settings()): the command's, else the config of the
+ * directory the process is in at the call.
+ */
+
+/** The command's build settings (set_build, or HEISENBENCH_BUILD from the process that started this one), or null. */
+export function command_build(): BuildSettings | null {
+	const json = internal_env(BUILD_ENV);
+	return json === undefined ? null : from_json(json);
+}
+
 /**
- * This process's build settings: the ones its command, the process that started it, or an entry
- * given a root set (HEISENBENCH_BUILD); else, for code that calls the transform with no root at
- * all, the config of the directory this process runs in.
+ * The build settings of a call with no root: the command's, else the config at or above the
+ * directory this process is in (`process.cwd()` at the call), else the defaults.
  */
 function settings(): BuildSettings {
-	const json = internal_env(BUILD_ENV);
-	if (json !== undefined) return from_json(json);
-	return (fallback ??= build_of(find_config(process.cwd())));
+	const own = command_build();
+	if (own !== null) return own;
+	const cwd = process.cwd();
+	let b = by_cwd.get(cwd);
+	if (b === undefined) by_cwd.set(cwd, (b = build_of(find_config(cwd))));
+	return b;
 }
 
 /**
  * The run's config (null: none) sets how every file is built, in this process and every process
- * it starts (through HEISENBENCH_BUILD, internal-env.ts). The CLI calls it once, before any code loads.
+ * it starts. The CLI calls it once, before any code loads.
  */
 export function set_build(config: FoundConfig | null): void {
-	const build = build_of(config);
-	mark_root(undefined);
-	set_internal_env(BUILD_ENV, JSON.stringify({ env: build.env, define: build.define }));
+	set_internal_env(BUILD_ENV, encode_build(build_of(config)));
 }
 
 /**
- * Work on `root` without a command (runBenches, measureLayers, registerHeisenbench, a layer
- * child given a job's root): the config at or above `root` sets the build, in this process and
- * every process it starts, wherever this process runs. A command's settings, or those of the
- * process that started this one, are kept. A process that works on several roots without a
- * command builds with the config of the root it was last given; a loader keeps the settings of
- * its own root (build_for).
- */
-export function build_root(root: string): void {
-	const owner = root_set();
-	if (internal_env(BUILD_ENV) !== undefined && owner === undefined) return;
-	const abs = resolve(root);
-	const build = build_of(find_config(abs));
-	set_internal_env(BUILD_ENV, JSON.stringify({ env: build.env, define: build.define }));
-	mark_root(abs);
-}
-
-/**
- * The build settings of work on `root`: build_root's, without changing this process's. A loader
- * holds them, so the modules it loads are built with its root's config whatever runs after it.
+ * The build settings of work on `root`: the command's when it set them, else the config at or
+ * above `root`, wherever this process runs. Changes nothing: an entry reads it once and passes
+ * the value on (to run_process, to the loader it registers).
  */
 export function build_for(root: string): BuildSettings {
-	const json = internal_env(BUILD_ENV);
-	if (json !== undefined && root_set() === undefined) return from_json(json);
-	return build_of(find_config(resolve(root)));
+	return command_build() ?? build_of(find_config(resolve(root)));
 }
 
-/** The env the run's `import.meta.env` reads (one per run: `filename` does not change it). */
+/**
+ * The env `import.meta.env` reads in a call with no root (`heisenbench/transform`): the
+ * command's, else that of the config at or above the directory this process is in, else the
+ * default. `filename` does not change it (one config per run).
+ */
 export function env_for(_filename?: string): ImportMetaEnv {
 	return settings().env;
 }
 
-/** The `define` the run's code is built with (empty when its config sets none; one per run). */
+/** The `define` of a call with no root, found as {@link env_for} finds its env (empty when the config sets none). */
 export function define_for(_filename?: string): Readonly<Record<string, EnvValue>> {
 	return settings().define;
 }

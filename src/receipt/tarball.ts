@@ -85,6 +85,7 @@ export async function npm_dist(
 ): Promise<{ integrity: string; tarball: string } | null> {
 	try {
 		const { stdout } = await run_process('npm', ['view', `${name}@${version}`, 'dist', '--json'], {
+			build: null,
 			timeout_ms: 60_000
 		});
 		if (stdout.trim() === '') return null;
@@ -112,6 +113,7 @@ export async function fetch_tarball(spec: string, dir: string): Promise<Tarball>
 	const before = new Set(readdirSync(dir));
 	try {
 		await run_process('npm', ['pack', spec, '--pack-destination', dir, '--silent'], {
+			build: null,
 			timeout_ms: 5 * 60_000
 		});
 	} catch (e) {

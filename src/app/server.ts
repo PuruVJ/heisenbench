@@ -88,7 +88,8 @@ export class CountedServer {
 			fork(CHILD, [], {
 				cwd: o.cwd,
 				execArgv: ['--no-warnings'],
-				env: with_conditions({ ...process.env, NODE_ENV: 'production' }),
+				// Vite built the app: `import.meta.env` and `define` are its business, not Heisenbench's
+				env: with_conditions({ ...process.env, NODE_ENV: 'production' }, null),
 				stdio: ['ignore', 'pipe', 'pipe', 'ipc']
 			})
 		);

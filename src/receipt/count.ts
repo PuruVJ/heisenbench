@@ -96,8 +96,10 @@ async function child(job: object, job_file: string, args: readonly string[]): Pr
 		await run_process(process.execPath, [...args, own_file('receipt/child'), job_file], {
 			cwd: (job as { root: string }).root,
 			env: child_env(),
-			// a receipt counts with the engine alone: none of the command's conditions or alias
+			// a receipt counts with the engine alone: none of the command's conditions, alias or
+			// build settings
 			inherit: false,
+			build: null,
 			timeout_ms: CHILD_LIMIT_MS
 		});
 	} catch (e) {
@@ -192,6 +194,9 @@ export async function count_tree(o: CountOptions): Promise<TreeCount> {
 			job_file: join(o.work, `count-${i}.job.json`),
 			node_args: args,
 			env: child_env(),
+			// a receipt counts with the engine alone, from its own scratch tree: no build settings
+			// of the caller's (the child finds those of the tree, which has no config)
+			build: null,
 			timeout_ms: CHILD_LIMIT_MS
 		});
 		const r = got.report?.cases.find((x) => x.name === c.name && x.file === c.file);
