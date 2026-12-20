@@ -1,4 +1,5 @@
 import { own_file } from '../own.ts';
+import { ALIAS_ENV } from './alias.ts';
 
 /*
  * How `--conditions` reaches the processes Heisenbench starts, without the code under test seeing
@@ -44,11 +45,12 @@ export function names_loader(options: string | undefined): boolean {
 }
 
 /**
- * The environment for a process Heisenbench starts: with HEISENBENCH_CONDITIONS set, the loader
- * first in its NODE_OPTIONS, before the user's preloads (their imports get the conditions too).
+ * The environment for a process Heisenbench starts: with HEISENBENCH_CONDITIONS or
+ * HEISENBENCH_ALIAS set, the loader first in its NODE_OPTIONS, before the user's preloads (their
+ * imports get the conditions and the alias too).
  */
 export function with_conditions(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	if (parse_conditions(env[CONDITIONS_ENV]).length === 0) return env;
+	if (parse_conditions(env[CONDITIONS_ENV]).length === 0 && !env[ALIAS_ENV]) return env;
 	const options = without_loader(env.NODE_OPTIONS ?? '');
 	return { ...env, NODE_OPTIONS: `${conditions_flag()} ${options}`.trim() };
 }
