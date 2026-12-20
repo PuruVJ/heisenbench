@@ -1,6 +1,6 @@
 /*
- * Environment variables Heisenbench sets for itself: how `--conditions`, the config's `alias` and
- * `--svelte` reach every process a command starts. The code under test must never see them (code
+ * Environment variables Heisenbench sets for itself: how `--conditions`, the config's `alias`,
+ * `--svelte` and the run's build settings reach every process a command starts. The code under test must never see them (code
  * that walks `process.env` would count more steps under one setting than under another), so a
  * process takes them out of its `process.env` before any of that code loads, and keeps them here:
  *
@@ -20,8 +20,11 @@ export const ALIAS_ENV = 'HEISENBENCH_ALIAS';
 /** `--svelte`: the output `.svelte` files compile to. */
 export const SVELTE_ENV = 'HEISENBENCH_SVELTE';
 
+/** How the run's code is built (the config's `importMetaEnv` and `define`, transform/env.ts), as JSON. */
+export const BUILD_ENV = 'HEISENBENCH_BUILD';
+
 /** Every variable Heisenbench keeps for itself. */
-export const INTERNAL_ENV: readonly string[] = [CONDITIONS_ENV, ALIAS_ENV, SVELTE_ENV];
+export const INTERNAL_ENV: readonly string[] = [CONDITIONS_ENV, ALIAS_ENV, SVELTE_ENV, BUILD_ENV];
 
 const STORE = Symbol.for('heisenbench.internal-env');
 

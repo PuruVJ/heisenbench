@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { CONFIG_FILE, define_config, find_config, read_config } from '../src/config.ts';
 import { alias_target } from '../src/loader/alias.ts';
 import { defineConfig } from '../src/index.ts';
-import { DEFAULT_ENV, env_for } from '../src/transform/env.ts';
+import { DEFAULT_ENV, build_of } from '../src/transform/env.ts';
 import { temp_dir, write_files } from './helpers.ts';
 
 const IMPORT = `import { defineConfig } from 'heisenbench';\n`;
@@ -18,7 +18,10 @@ test('config: the file is heisenbench.config.ts, and defineConfig hands back wha
 	assert.equal(define_config, defineConfig);
 });
 
-test('config: the nearest heisenbench.config.ts is found and its env applied over the default', () => {
+/** The env a run of `root` builds its code with. */
+const env_at = (root: string) => build_of(find_config(root)).env;
+
+test("config: a run's config is the nearest at or above its root, and its env is applied over the default", () => {
 	const dir = temp_dir('heisenbench-config-found-');
 	write_files(dir, {
 		'package.json': JSON.stringify({ name: 'root' }),
@@ -27,18 +30,38 @@ test('config: the nearest heisenbench.config.ts is found and its env applied ove
 		'packages/b/package.json': JSON.stringify({ name: 'b' }),
 		[`packages/b/${CONFIG_FILE}`]: `export default { importMetaEnv: { MODE: 'staging', N: -1, X: null } };\n`
 	});
-	assert.deepEqual(env_for(join(dir, 'packages/a/src/x.ts')), {
+	assert.deepEqual(env_at(join(dir, 'packages/a/src')), {
 		...DEFAULT_ENV,
 		SSR: true,
 		VITE_API: '/api'
 	});
 	// the nearest config wins whole: b's does not merge with the root's
-	assert.deepEqual(env_for(join(dir, 'packages/b/deep/x.ts')), {
+	assert.deepEqual(env_at(join(dir, 'packages/b/deep')), {
 		...DEFAULT_ENV,
 		MODE: 'staging',
 		N: -1,
 		X: null
 	});
+});
+
+test("config: the search stops at the git top level; a config above the repository is not the run's", () => {
+	const dir = temp_dir('heisenbench-config-git-top-');
+	write_files(dir, {
+		[CONFIG_FILE]: `export default { importMetaEnv: { MODE: 'outside' } };\n`,
+		'repo/.git/HEAD': 'ref: refs/heads/main\n',
+		'repo/src/x.ts': ''
+	});
+	assert.equal(find_config(join(dir, 'repo/src')), null);
+	assert.deepEqual(env_at(join(dir, 'repo/src')), DEFAULT_ENV);
+	// a config at the top level itself is found; a worktree's or submodule's `.git` file counts
+	write_files(dir, {
+		[`repo/${CONFIG_FILE}`]: `export default { importMetaEnv: { MODE: 'top' } };\n`,
+		'repo/sub/.git': 'gitdir: ../.git/modules/sub\n'
+	});
+	assert.equal(env_at(join(dir, 'repo/src')).MODE, 'top');
+	assert.equal(find_config(join(dir, 'repo/sub/deep')), null);
+	// outside git, up to the filesystem root
+	assert.equal(env_at(join(dir, 'elsewhere')).MODE, 'outside');
 });
 
 test('config: a key the config sets wins over the default env', () => {
@@ -47,7 +70,7 @@ test('config: a key the config sets wins over the default env', () => {
 		'package.json': JSON.stringify({ name: 'p' }),
 		[CONFIG_FILE]: `export default {\n\timportMetaEnv: { SSR: true, DEV: true, MODE: "test", BASE_URL: \`/app/\` }\n} satisfies object;\n`
 	});
-	assert.deepEqual(env_for(join(dir, 'x.ts')), {
+	assert.deepEqual(env_at(dir), {
 		...DEFAULT_ENV,
 		SSR: true,
 		DEV: true,
@@ -60,7 +83,7 @@ test('config: no config file anywhere is fine, and the env is the default', () =
 	const dir = temp_dir('heisenbench-config-none-');
 	write_files(dir, { 'package.json': JSON.stringify({ name: 'p' }), 'src/x.ts': '' });
 	assert.equal(read_config(dir), null);
-	assert.deepEqual(env_for(join(dir, 'src/x.ts')), DEFAULT_ENV);
+	assert.deepEqual(env_at(join(dir, 'src')), DEFAULT_ENV);
 });
 
 test('config: an empty config and one without importMetaEnv read the default env', () => {
@@ -70,8 +93,8 @@ test('config: an empty config and one without importMetaEnv read the default env
 		[`b/${CONFIG_FILE}`]: `export default {} as const;\n`
 	});
 	assert.deepEqual(read_config(join(dir, 'a')), {});
-	assert.deepEqual(env_for(join(dir, 'a/x.ts')), DEFAULT_ENV);
-	assert.deepEqual(env_for(join(dir, 'b/x.ts')), DEFAULT_ENV);
+	assert.deepEqual(env_at(join(dir, 'a')), DEFAULT_ENV);
+	assert.deepEqual(env_at(join(dir, 'b')), DEFAULT_ENV);
 });
 
 test('config: the default export is read as data, never run, and anything else fails out loud', () => {
@@ -93,13 +116,13 @@ test('config: the default export is read as data, never run, and anything else f
 	];
 	for (const [name, text, error] of cases) {
 		write_files(dir, { [`${name}/${CONFIG_FILE}`]: text });
-		assert.throws(() => env_for(join(dir, name, 'x.ts')), error, name);
+		assert.throws(() => find_config(join(dir, name)), error, name);
 	}
 	// it was never run: a side effect at the top level does nothing
 	write_files(dir, {
 		[`effect/${CONFIG_FILE}`]: `globalThis.__ran = true;\nexport default { importMetaEnv: { SSR: true } };\n`
 	});
-	assert.equal(env_for(join(dir, 'effect/x.ts')).SSR, true);
+	assert.equal(env_at(join(dir, 'effect')).SSR, true);
 	assert.equal((globalThis as { __ran?: boolean }).__ran, undefined);
 });
 
@@ -108,7 +131,7 @@ test('config: the old package.json heisenbench.importMetaEnv field is refused, p
 	write_files(dir, {
 		'package.json': JSON.stringify({ heisenbench: { importMetaEnv: { SSR: true } } })
 	});
-	assert.throws(() => env_for(join(dir, 'x.ts')), /heisenbench\.config\.ts/);
+	assert.throws(() => find_config(dir), /heisenbench\.config\.ts/);
 });
 
 test('config: heisenbench/config exports defineConfig, in the source and the published exports', async () => {

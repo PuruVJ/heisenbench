@@ -16,6 +16,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { exit_on_signals, exit_when_idle, supervise, watch_supervisor } from './proc.ts';
 import { find_config } from './config.ts';
+import { set_build } from './transform/env.ts';
 import type { Command, FoundConfig, Limit } from './config.ts';
 import type { LoadError } from './report.ts';
 import { UsageError } from './usage.ts';
@@ -216,14 +217,16 @@ its bundler does (svelte for a Svelte project; Heisenbench's own imports keep No
 imports of TypeScript sources (./x.js for x.ts, ./x for x.ts or x/index.ts), and imports with no
 extension inside a package (./helpers for helpers.js), resolve without one.
 
-Config: heisenbench.config.ts, the nearest one at or above the directory a command runs in, read as
-data (never run). Each key is the default of its flag, and the flag wins:
+Config: heisenbench.config.ts, one per run: the nearest at or above --root (or the directory the
+command runs in), up to the git top level, read as data (never run); a bad one exits 2. Each key
+is the default of its flag, and the flag replaces it:
   benches     globs of bench files, for run, health, growth, search, audit, record and mutate
               given no files
   import      preloads, as --import          conditions   export conditions, as --conditions
   cache       as --cache (run, growth)       outDir       where reports go without --out
   alias       import specifiers the code under test resolves elsewhere ({ '@': './src' })
-  define      global names replaced by literals ({ __DEV__: false }), like importMetaEnv
+  define      global names replaced, as a bundler does ({ __DEV__: false }; a string is code:
+              '"production"' is the string), like importMetaEnv
   isolate     'file': run counts each bench file in a process of its own, merged with --append
   limits      { run: { timeoutMs: 600000 } }: a command past it is killed with every process it
               started, and fails (with isolate, each file has that long)
@@ -715,7 +718,8 @@ function check_number(name: string, v: string): void {
 	}
 }
 
-function parse(cmd: Command, argv: string[], config: FoundConfig | null = null): Parsed {
+/** The command line's files and flags, before the config is read (so `--help` needs no valid config). */
+function parse_flags(cmd: Command, argv: string[]): Parsed {
 	const spec = SPECS[cmd];
 	const positional: string[] = [];
 	const flags = new Map<string, string>();
@@ -762,7 +766,16 @@ function parse(cmd: Command, argv: string[], config: FoundConfig | null = null):
 			throw new UsageError(`--${name} takes ${choices.join(' or ')}, not ${JSON.stringify(value)}`);
 		flags.set(name, value);
 	}
-	if (flags.has('help')) return { positional, flags };
+	return { positional, flags };
+}
+
+/**
+ * The files and flags checked, the config's `benches` standing in for files where the command
+ * takes them and none were given.
+ */
+function check_args(cmd: Command, parsed: Parsed, config: FoundConfig | null): Parsed {
+	const spec = SPECS[cmd];
+	const { positional, flags } = parsed;
 	if (
 		positional.length === 0 &&
 		config?.benches !== undefined &&
@@ -892,12 +905,15 @@ async function main(argv: string[]): Promise<number> {
 	const command = cmd as Command;
 	// a command under limits or isolate: it goes, with its whole tree, when its supervisor does
 	if (SUPERVISED !== undefined) watch_supervisor();
-	const config = find_config(process.cwd());
-	const { positional, flags } = parse(command, rest, config);
-	if (flags.has('help')) {
+	const parsed = parse_flags(command, rest);
+	if (parsed.flags.has('help')) {
 		console.log(HELP);
 		return 0;
 	}
+	// one config per run: the nearest at or above the run's root, for every setting and every file
+	const config = find_config(resolve(parsed.flags.get('root') ?? process.cwd()));
+	set_build(config);
+	const { positional, flags } = check_args(command, parsed, config);
 	if (config !== null) apply_config(command, flags, config);
 	check_dirs(cmd, flags);
 	if (config !== null && SUPERVISED === undefined) {
@@ -1394,7 +1410,7 @@ try {
 } catch (e) {
 	if (e instanceof UsageError) {
 		console.error(
-			`${prefix}: ${e.message}\nRun \`heisenbench --help\` for every command and option.`
+			`${prefix}: ${message_of(e)}\nRun \`heisenbench --help\` for every command and option.`
 		);
 		code = 2;
 	} else {

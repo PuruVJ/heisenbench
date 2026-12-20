@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Report } from '../src/report.ts';
@@ -310,6 +310,47 @@ test('config define: CommonJS code and dependencies see it too, counted or not, 
 	const h = heisenbench(['health', 'x.bench.ts', '--out', 'h.json'], dir);
 	assert.equal(h.code, 0, h.err + h.out);
 	assert.doesNotMatch(h.out + h.err, /is not defined|saw \[/);
+});
+
+test("config: one config per run, from its root: every file is built with the run's config, whatever config sits nearer the file", () => {
+	const outer = temp_dir('heisenbench-config-one-per-run-');
+	// a config above the repository is never the run's
+	write_files(outer, {
+		[CONFIG_FILE]: config(`{ define: { __WHERE__: '"above the repository"' } }`)
+	});
+	const dir = join(outer, 'repo');
+	write_files(dir, { 'package.json': '{}' });
+	execFileSync('git', ['init', '-q'], { cwd: dir });
+	write_files(dir, {
+		'packages/b/src/where.ts':
+			'export const where = (): string => __WHERE__ + import.meta.env.MODE;\n',
+		[`packages/b/${CONFIG_FILE}`]: config(
+			`{ define: { __WHERE__: '"b:"' }, importMetaEnv: { MODE: 'b' } }`
+		),
+		'x.bench.ts': `import { bench } from ${BENCH_API};\nimport { where } from './packages/b/src/where.ts';\nbench(where(), () => 1);\n`,
+		[CONFIG_FILE]: config(`{ define: { __WHERE__: '"root:"' }, importMetaEnv: { MODE: 'root' } }`)
+	});
+	// --measure bytes: a child process builds the code the same way
+	const r = heisenbench(['run', 'x.bench.ts', '--measure', 'bytes', '--out', 'r.json'], dir);
+	assert.equal(r.code, 0, r.err + r.out);
+	const c = report(join(dir, 'r.json')).cases[0]!;
+	assert.equal(c.name, 'root:root', "b's file is built with the run's config, not b's own");
+	assert.equal(c.measure?.errors, undefined);
+	// --root picks the run's config, wherever the command runs
+	write_files(dir, {
+		'packages/b/x.bench.ts': `import { bench } from ${BENCH_API};\nimport { where } from './src/where.ts';\nbench(where(), () => 1);\n`
+	});
+	const b = heisenbench(
+		['run', 'packages/b/x.bench.ts', '--root', 'packages/b', '--out', 'b.json'],
+		dir
+	);
+	assert.equal(b.code, 0, b.err + b.out);
+	assert.equal(report(join(dir, 'b.json')).cases[0]!.name, 'b:b');
+	// with no config in the repository, the one above it is still not the run's
+	rmSync(join(dir, CONFIG_FILE));
+	const none = heisenbench(['run', 'x.bench.ts', '--out', 'n.json'], dir);
+	assert.equal(none.code, 1);
+	assert.match(report(join(dir, 'n.json')).load_errors![0]!.error, /__WHERE__ is not defined/);
 });
 
 test('config cache: run reuses unchanged counts from the config directory; --cache wins', () => {
@@ -649,16 +690,21 @@ test(
 	}
 );
 
-test('config: an unknown key fails every command, naming the key', () => {
+test('config: an unknown key fails every command with exit 2, naming the key; --help still works', () => {
 	const dir = temp_dir('heisenbench-config-unknown-');
 	write_files(dir, { [CONFIG_FILE]: config(`{ bencehs: ['x'] }`) });
+	for (const args of [['run', '--help'], ['run', '-h'], ['--help'], ['gc', '--help']]) {
+		const h = heisenbench(args, dir);
+		assert.equal(h.code, 0, `${args.join(' ')}: ${h.err}`);
+		assert.match(h.out, /heisenbench run/);
+	}
 	for (const args of [
 		['run', 'x.bench.ts'],
 		['diff', 'a.json', 'b.json'],
 		['gc', '--root', '.']
 	]) {
 		const r = heisenbench(args, dir);
-		assert.equal(r.code, 1, args.join(' '));
+		assert.equal(r.code, 2, args.join(' '));
 		assert.match(
 			r.err,
 			/unknown key bencehs \(known: alias, benches, cache, conditions, define, import, importMetaEnv, isolate, limits, outDir\)/

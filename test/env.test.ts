@@ -201,12 +201,16 @@ test('a project sets its own env in heisenbench.config.ts: both builds read it',
 		steps_of(case_of(r, 'env read'), 'read_env'),
 		steps_of(case_of(r, 'constant'), 'read_constant')
 	);
-	const t = await run_child<Array<CaseResult<TimeStats>>>({
-		kind: 'time',
-		roots: [dir],
-		files: [['lib.bench.ts']],
-		options: { time_ms: 20, warmup_ms: 5 }
-	});
+	// a layer child started without a command finds the run's config from where it runs
+	const t = await run_child<Array<CaseResult<TimeStats>>>(
+		{
+			kind: 'time',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { time_ms: 20, warmup_ms: 5 }
+		},
+		{ cwd: dir }
+	);
 	assert.equal(t.find((c) => c.name === 'flags')?.error, null);
 });
 

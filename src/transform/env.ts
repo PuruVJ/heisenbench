@@ -1,10 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import MagicString from 'magic-string';
 import { parseSync } from 'oxc-parser';
 import remapping from '@jridgewell/remapping';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
-import { CONFIG_FILE, read_config, type EnvValue, type ImportMetaEnv } from '../config.ts';
+import { find_config, type EnvValue, type FoundConfig, type ImportMetaEnv } from '../config.ts';
+import { BUILD_ENV, internal_env, set_internal_env } from '../loader/internal-env.ts';
 import { define_edits, define_roots } from './define.ts';
 
 /*
@@ -27,8 +26,9 @@ import { define_edits, define_roots } from './define.ts';
  * Dependencies are rewritten too: a production build (`vite build`) defines every module it
  * bundles, node_modules included. Heisenbench's own files never read it.
  *
- * The env models a production client build. A package changes it in its heisenbench.config.ts
- * (src/config.ts), merged over the default; the nearest one above a file is the one it reads:
+ * The env models a production client build. A project changes it in its heisenbench.config.ts
+ * (src/config.ts), merged over the default. One config per run: the run's (config.ts
+ * find_config), the same for every file and in every process the run starts:
  *
  *   export default defineConfig({ importMetaEnv: { SSR: true, VITE_API: '/api' } });
  *
@@ -50,68 +50,63 @@ export const DEFAULT_ENV: ImportMetaEnv = Object.freeze({
 	SSR: false
 });
 
-/** How a directory's code is built, from the nearest heisenbench.config.ts above it. */
-interface Settings {
+/** How the run's code is built. */
+export interface BuildSettings {
 	env: ImportMetaEnv;
 	define: Readonly<Record<string, EnvValue>>;
 }
 
-const NO_DEFINE: Readonly<Record<string, EnvValue>> = Object.freeze({});
-const DEFAULT_SETTINGS: Settings = Object.freeze({ env: DEFAULT_ENV, define: NO_DEFINE });
-
-/** The settings each directory's code sees (from the nearest heisenbench.config.ts). */
-const settings_of_dir = new Map<string, Settings>();
-
-function settings_for(filename: string): Settings {
-	const walked: string[] = [];
-	let dir = dirname(filename);
-	let found: Settings | undefined;
-	while (found === undefined) {
-		const known = settings_of_dir.get(dir);
-		if (known !== undefined) {
-			found = known;
-			break;
-		}
-		walked.push(dir);
-		refuse_package_field(join(dir, 'package.json'));
-		const config = read_config(dir);
-		if (config !== null)
-			found = Object.freeze({
-				env: Object.freeze({ ...DEFAULT_ENV, ...config.importMetaEnv }),
-				define: Object.freeze({ ...config.define })
-			});
-		else if (dirname(dir) === dir) found = DEFAULT_SETTINGS;
-		else dir = dirname(dir);
-	}
-	for (const d of walked) settings_of_dir.set(d, found);
-	return found;
+/** The build settings a config gives (the defaults with none). */
+export function build_of(
+	config: Pick<FoundConfig, 'importMetaEnv' | 'define'> | null
+): BuildSettings {
+	return Object.freeze({
+		env: Object.freeze({ ...DEFAULT_ENV, ...config?.importMetaEnv }),
+		define: Object.freeze({ ...config?.define })
+	});
 }
 
-/** The env a file's `import.meta.env` reads. */
-export function env_for(filename: string): ImportMetaEnv {
-	return settings_for(filename).env;
+let current: BuildSettings | null = null;
+
+/**
+ * This process's build settings: the ones its command set (set_build, HEISENBENCH_BUILD from the
+ * process that started it), else the config of `root` (build_root), else of the directory it runs in.
+ */
+function settings(): BuildSettings {
+	if (current !== null) return current;
+	const json = internal_env(BUILD_ENV);
+	if (json !== undefined) {
+		const v = JSON.parse(json) as { env: ImportMetaEnv; define: Record<string, EnvValue> };
+		current = build_of({ importMetaEnv: v.env, define: v.define });
+	} else current = build_of(find_config(process.cwd()));
+	return current;
 }
 
-/** The `define` a file's code is built with (empty when its config sets none). */
-export function define_for(filename: string): Readonly<Record<string, EnvValue>> {
-	return settings_for(filename).define;
+/**
+ * The run's config (null: none) sets how every file is built, in this process and every process
+ * it starts (through HEISENBENCH_BUILD, internal-env.ts). The CLI calls it once, before any code loads.
+ */
+export function set_build(config: FoundConfig | null): void {
+	current = build_of(config);
+	set_internal_env(BUILD_ENV, JSON.stringify({ env: current.env, define: current.define }));
 }
 
-/** An error when a package.json still sets `heisenbench.importMetaEnv`, which is no longer read. */
-function refuse_package_field(file: string): void {
-	let pkg: unknown;
-	try {
-		// a sandboxed child (prove) may not read above its root: no file there is no config
-		if (!existsSync(file)) return;
-		pkg = JSON.parse(readFileSync(file, 'utf8'));
-	} catch {
-		return;
-	}
-	const hb = (pkg as { heisenbench?: unknown } | null)?.heisenbench;
-	if (hb !== null && typeof hb === 'object' && ENV_KEY in hb)
-		throw new Error(
-			`heisenbench: ${file}: heisenbench.${ENV_KEY} is no longer read; move it to ${CONFIG_FILE} beside it: export default defineConfig({ ${ENV_KEY}: ... })`
-		);
+/**
+ * A run of `root` without a command (runBenches): the config at or above `root` sets the build,
+ * unless this process's command already set it.
+ */
+export function build_root(root: string): void {
+	if (internal_env(BUILD_ENV) === undefined) set_build(find_config(root));
+}
+
+/** The env the run's `import.meta.env` reads (one per run: `filename` does not change it). */
+export function env_for(_filename?: string): ImportMetaEnv {
+	return settings().env;
+}
+
+/** The `define` the run's code is built with (empty when its config sets none; one per run). */
+export function define_for(_filename?: string): Readonly<Record<string, EnvValue>> {
+	return settings().define;
 }
 
 interface Node {

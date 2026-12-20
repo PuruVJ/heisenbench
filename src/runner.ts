@@ -23,6 +23,7 @@ import { package_shares } from './identity.ts';
 import { CaseCache, RUN_LAYER, run_incremental } from './cache/index.ts';
 import type { CaseWatch } from './cache/index.ts';
 import { svelte_output } from './loader/svelte.ts';
+import { build_root } from './transform/env.ts';
 
 export interface RunOptions {
 	files: string[];
@@ -308,6 +309,8 @@ export async function run_benches(opts: RunOptions): Promise<Report> {
 	const root = resolve(opts.root ?? process.cwd());
 	const log = opts.log ?? (() => {});
 	const source_from = opts.source_from ? source_commit(root, opts.source_from) : undefined;
+	// one config per run: the nearest at or above the root, unless the command already set it
+	build_root(root);
 	if (!registered) {
 		register_heisenbench({ root, deps: opts.deps, svelte: opts.svelte, source_from });
 		registered = { root };
