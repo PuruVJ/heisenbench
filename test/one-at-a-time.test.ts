@@ -121,7 +121,8 @@ const RECORDS = `[{ id: 'src/lib.ts > sum', calls: 2, uncloneable: 0, inconsiste
 /**
  * Each entry that measures in the calling process: what it imports, and a call on `root` that
  * returns a promise. runAudit and calibrateWeights measure through runGrowth and runBenches;
- * calibratePrices measures the corpus through runBenches (on the corpus root, so it is not here).
+ * calibratePrices measures the corpus through runBenches (on the corpus root, so it has a test of
+ * its own below).
  */
 const ENTRIES: Record<string, { imports: string; call: string }> = {
 	runBenches: {
@@ -151,6 +152,10 @@ const ENTRIES: Record<string, { imports: string; call: string }> = {
 	calibrateWeights: {
 		imports: `import { calibrate_weights } from ${SRC('calibrate/index.ts')};`,
 		call: `calibrate_weights({ root, files: [root + '/a.bench.ts'], time_ms: 5, repeats: 1 })`
+	},
+	measurePoints: {
+		imports: `import { measure_points } from ${SRC('calibrate/points.ts')};`,
+		call: `measure_points({ root, files: [root + '/a.bench.ts'], time_ms: 5, warmup_ms: 1, repeats: 1 })`
 	},
 	// \`heisenbench record\` and \`heisenbench prove\` (their children, or the CLI process)
 	record: {
@@ -257,4 +262,24 @@ test('one at a time: runAudit and calibrateWeights hold the process while their 
 		{ audit: [['refused', ONE_AT_A_TIME]], weights: [['refused', ONE_AT_A_TIME]] },
 		JSON.stringify(out)
 	);
+});
+
+test('one at a time: calibratePrices without step_ns holds the process until it ends, so a runBenches started while it writes its fits is refused, and one started after it runs', async () => {
+	const out = await in_process(
+		'calibrate-prices',
+		`import { run_benches } from ${SRC('runner.ts')};
+import { calibrate_prices, CORPUS_ROOT, CORPUS_FILES } from ${SRC('calibrate/index.ts')};`,
+		`const corpus = () => run_benches({ files: CORPUS_FILES, root: CORPUS_ROOT, filter: 'reference @64', sha: null });
+	const during = [];
+	// each fit is logged after step_ns and the timing child are done, while the call still runs
+	await calibrate_prices({
+		keys: ['Map.prototype.get'],
+		sizes: [64, 512, 4096],
+		time_ms: 5,
+		out: root + '/prices-' + Math.random().toString(36).slice(2) + '.json',
+		log: () => { if (during.length === 0) during.push(s(corpus())); }
+	});
+	return { during: await Promise.all(during), after: await s(corpus()) };`
+	);
+	assert.deepEqual(out, { during: [['refused', ONE_AT_A_TIME]], after: 'ok' }, JSON.stringify(out));
 });

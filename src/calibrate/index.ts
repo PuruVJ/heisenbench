@@ -64,9 +64,10 @@ export async function calibrate_weights(
 }
 
 /**
- * The time one step takes on typical code (the caller holds the measuring guard, loader/one-root.ts): the median ns per step over the corpus cases that call
- * no priced built-in, at the largest size. One hot loop alone is no reference (the JIT can fold it
- * to a fraction of a nanosecond per step); the median over many kinds of code is.
+ * The time one step takes on typical code (the caller holds the measuring guard,
+ * loader/one-root.ts): the median ns per step over the corpus cases that call no priced built-in,
+ * at the largest size. One hot loop alone is no reference (the JIT can fold it to a fraction of a
+ * nanosecond per step); the median over many kinds of code is.
  */
 export async function step_ns(o: { time_ms?: number; repeats?: number } = {}): Promise<number> {
 	const points = await measure_corpus({
