@@ -1,0 +1,4 @@
+import { bench } from 'HEISENBENCH_BENCH';
+import { lookup } from './lib.ts';
+
+bench('lookup', () => lookup(100));
