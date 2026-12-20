@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG_FILE, define_config, find_config, read_config } from '../src/config.ts';
+import { alias_target } from '../src/loader/alias.ts';
 import { defineConfig } from '../src/index.ts';
 import { DEFAULT_ENV, env_for } from '../src/transform/env.ts';
 import { temp_dir, write_files } from './helpers.ts';
@@ -187,5 +188,18 @@ test('config: every key is read and checked; a bad value names its key', () => {
 	for (const [i, [body, error]] of bad.entries()) {
 		write_files(dir, { [`bad${i}/${CONFIG_FILE}`]: `export default ${body};\n` });
 		assert.throws(() => read_config(join(dir, `bad${i}`)), error, body);
+	}
+});
+
+test('config alias: the longest key wins, whatever order the keys are written in', () => {
+	const short_first = { '@': '/p/src', '@/util': '/p/lib/util', 'x/': '/p/x/', 'x/y/': '/p/xy/' };
+	const long_first = { 'x/y/': '/p/xy/', 'x/': '/p/x/', '@/util': '/p/lib/util', '@': '/p/src' };
+	for (const alias of [short_first, long_first]) {
+		assert.equal(alias_target('@/util/sum', alias), '/p/lib/util/sum');
+		assert.equal(alias_target('@/util', alias), '/p/lib/util');
+		assert.equal(alias_target('@/other', alias), '/p/src/other');
+		assert.equal(alias_target('x/y/z', alias), '/p/xy/z');
+		assert.equal(alias_target('x/z', alias), '/p/x/z');
+		assert.equal(alias_target('@scope/pkg', alias), null);
 	}
 });

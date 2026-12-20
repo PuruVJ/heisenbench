@@ -85,6 +85,14 @@ test('config benches: run with no files counts every file the globs match, sorte
 		report(join(dir, 'one.json')).cases.map((c) => c.name),
 		['c']
 	);
+	// a glob that would reach node_modules/x/d.bench.ts never does
+	write_files(dir, { [CONFIG_FILE]: config(`{ benches: ['**/*.bench.ts'] }`) });
+	const deep = heisenbench(['run', '--out', 'deep.json'], dir);
+	assert.equal(deep.code, 0, deep.err);
+	assert.deepEqual(
+		report(join(dir, 'deep.json')).cases.map((c) => c.name),
+		['a', 'b', 'c']
+	);
 	write_files(dir, {
 		[CONFIG_FILE]: config(`{ benches: ['bench/*.bench.ts', 'nowhere/*.bench.ts'] }`)
 	});
@@ -323,6 +331,56 @@ test('config cache: run reuses unchanged counts from the config directory; --cac
 	const other = heisenbench(['run', 'x.bench.ts', '--cache', 'elsewhere', '--out', 'c.json'], dir);
 	assert.match(other.out, /cache {4}0 reused, 1 counted/);
 	assert.ok(existsSync(join(dir, 'elsewhere')));
+});
+
+test('config cache: a change of define or alias counts again; the same project in another folder reuses the counts', () => {
+	const shared = join(temp_dir('heisenbench-config-cache-shared-'), 'cache');
+	const project = (dir: string): void =>
+		write_files(dir, {
+			'src/sum.ts': SUM,
+			'src/slow.ts':
+				'export function sum(xs: number[]): number { let s = 0; for (const x of xs) for (const y of xs) s += x * y; return s; }\n',
+			'lib.ts': `export function dev(): boolean { return __DEV__; }\n`,
+			'x.bench.ts':
+				`import { bench } from ${BENCH_API};\nimport { sum } from '@/sum.ts';\nimport { dev } from './lib.ts';\n` +
+				`bench('x', ({ xs }) => (dev() ? 1 : 0) + sum(xs), { setup: () => ({ xs: [1, 2, 3, 4] }) });\n`,
+			[CONFIG_FILE]: config(`{ define: { __DEV__: false }, alias: { '@': './src' } }`)
+		});
+	const run = (dir: string, out: string) => {
+		const r = heisenbench(['run', 'x.bench.ts', '--cache', shared, '--out', out], dir);
+		assert.equal(r.code, 0, r.err + r.out);
+		return r.out;
+	};
+	const a = temp_dir('heisenbench-config-cache-a-');
+	project(a);
+	assert.match(run(a, 'first.json'), /cache {4}0 reused, 1 counted/);
+	assert.match(run(a, 'again.json'), /cache {4}1 reused, 0 counted/);
+	// the same project in another folder: every part of the key is named from the root
+	const b = join(temp_dir('heisenbench-config-cache-b-'), 'deeper', 'checkout');
+	project(b);
+	assert.match(run(b, 'b.json'), /cache {4}1 reused, 0 counted/, 'another folder hits the cache');
+	// another define value: the code is not the same, so it counts again
+	write_files(a, {
+		[CONFIG_FILE]: config(`{ define: { __DEV__: true }, alias: { '@': './src' } }`)
+	});
+	assert.match(
+		run(a, 'define.json'),
+		/cache {4}0 reused, 1 counted/,
+		'a define change counts again'
+	);
+	// another alias target: other code is loaded, so it counts again
+	write_files(a, {
+		[CONFIG_FILE]: config(
+			`{ define: { __DEV__: true }, alias: { '@/sum.ts': './src/slow.ts', '@': './src' } }`
+		)
+	});
+	const slow = run(a, 'alias.json');
+	assert.match(slow, /cache {4}0 reused, 1 counted/, 'an alias change counts again');
+	assert.ok(
+		report(join(a, 'alias.json')).cases[0]!.totals.steps >
+			report(join(a, 'define.json')).cases[0]!.totals.steps,
+		'the aliased code is what was counted'
+	);
 });
 
 test('config outDir: reports go there without --out, made if missing; --out wins', () => {
