@@ -1,0 +1,4 @@
+{
+	"what": "slowdown: the array a Map hands back is copied on every read",
+	"planted": [[6, 6]]
+}

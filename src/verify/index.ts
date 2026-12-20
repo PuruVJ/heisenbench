@@ -11,7 +11,8 @@ import type { Check, VerifyLayer, VerifyRow } from './types.ts';
  * measures a PR, and checked against what Heisenbench must say. A planted slowdown must be flagged where
  * it was planted (and nowhere else); a planted no-op must stay quiet.
  *
- *   steps     extra loop, extra allocation, quadratic helper; rename, comments, reorder, formatting
+ *   steps     extra loop, extra allocation, quadratic helper; rename, comments, reorder, formatting;
+ *             a stored array copied on every read; a bigger stored array a Map hands back
  *   elision   an allocation the engine removes: counted, shown, never called a regression
  *   leak      a module-level array that keeps every row; its twin keeps only the last. A closure
  *             cache keyed by the row object; its twin is keyed by row id (twenty entries)

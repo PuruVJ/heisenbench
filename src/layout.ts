@@ -29,8 +29,9 @@
  *
  * Built-ins are sized by what their result holds that is new (runtime/builtins.ts, result_bytes):
  * a new array or string, the strings `split` cuts, the [key, value] pairs of `Object.entries`,
- * what `JSON.parse` and `structuredClone` build. A result the call already had (sort's array,
- * Object.assign's target, a Map's set) is not new.
+ * what `JSON.parse` and `structuredClone` build. Whether a built-in makes its result is decided per
+ * built-in (BUILTIN_RESULTS): a value it hands back (sort's array, Object.assign's target, what a
+ * Map's get stored, the element `find` found) is not new.
  *
  * These are estimates of what the engine would allocate if it elided nothing. The real-bytes
  * check (measure/alloc.ts: V8's sampling heap profiler on the uninstrumented build) measures the
