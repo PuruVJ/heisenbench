@@ -39,7 +39,8 @@ const exec = promisify(execFile);
  * And two answer-key changes measured through a root given as a symbolic link (macOS `/tmp`): the
  * leak must still be found, and an allocation the engine keeps must still read as real bytes, not
  * as 0 B elided. And a pnpm workspace whose bench reaches a sibling package outside `--root`: its
- * real bytes are unknown, with a note, never 0 B elided.
+ * real bytes are unknown, with a note, never 0 B elided. And real work that a case's setup or teardown
+ * leaves pending, due inside the window: held back until it closes, or the case fails.
  */
 
 const variants = (key: string): string[] =>
@@ -511,11 +512,93 @@ bench('built', () => built(1000));
 	};
 }
 
+/**
+ * Real work that code outside the measuring window leaves pending (issue #41). Each piece is
+ * made due inside the window: the outside code blocks the thread until it is, and the case waits
+ * on 50 fake timers, so the real event loop turns at least 50 times inside it. A timer, a read and
+ * a sleep that setup or teardown leaves must wait until the window closes (the case
+ * counts its own work); zlib work, which cannot be held back, must fail the case, never count.
+ */
+function outside_check(): Check {
+	return {
+		layer: 'steps',
+		name: 'outside-callbacks',
+		what: 'a real timer, read or sleep that setup or teardown leaves, due inside the window: not counted; zlib work: the case fails',
+		planted: true,
+		expect: 'each held-back case = own work, stable; the zlib case fails, naming the window',
+		exclusive: false,
+		run: async () => {
+			const dir = temp_dir('heisenbench-verify-outside-');
+			write_all(dir, {
+				'package.json': JSON.stringify({ name: 'outside', private: true, type: 'module' }),
+				'lib.ts': `export function work(n: number): number {
+	let s = 0;
+	for (let i = 0; i < n; i++) s += i & 3;
+	return s;
+}
+export function block(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+export async function own(): Promise<void> {
+	for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 1));
+	work(10);
+}
+`,
+				'lib.bench.ts': `import { bench } from ${JSON.stringify(BENCH_API)};
+import { readFile } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { gzip } from 'node:zlib';
+import { work, block, own } from './lib.ts';
+bench('own', own);
+bench('setup timer', own, { setup() { setTimeout(() => work(5000), 1); block(30); } });
+bench('setup read', own, { setup() { void readFile(new URL(import.meta.url)).then(() => work(5000)); block(30); } });
+bench('setup sleep', own, { setup() { void sleep(1).then(() => work(5000)); block(30); } });
+bench('teardown timer', own, { teardown() { setTimeout(() => work(5000), 1); block(30); } });
+bench('setup gzip', own, { setup() { gzip(Buffer.from('x'), () => work(5000)); block(30); } });
+`
+			});
+			const out = join(dir, 'heisenbench-report.json');
+			// the gzip case fails the run (exit 1): the report is still written
+			await exec(
+				process.execPath,
+				['--no-warnings', CLI, 'run', 'lib.bench.ts', '--root', dir, '--out', out],
+				{
+					cwd: dir,
+					maxBuffer: 1 << 26
+				}
+			).catch(() => {});
+			const r = JSON.parse(readFileSync(out, 'utf8')) as Report;
+			const by = new Map(r.cases.map((c) => [c.name, c]));
+			const own = by.get('own');
+			const held = ['setup timer', 'setup read', 'setup sleep', 'teardown timer'];
+			const gzip = by.get('setup gzip');
+			const got = r.cases.map((c) =>
+				c.error
+					? `${c.name}: failed${/ran inside it/.test(c.error) ? ' (window)' : ''}`
+					: `${c.name}: ${c.totals.steps}${c.stable ? '' : ' unstable'}`
+			);
+			const pass =
+				own !== undefined &&
+				own.error === null &&
+				held.every((n) => {
+					const c = by.get(n);
+					return (
+						c !== undefined && c.error === null && c.stable && c.totals.steps === own.totals.steps
+					);
+				}) &&
+				gzip !== undefined &&
+				/outside the measuring window.*ran inside it/.test(gzip.error ?? '');
+			return { pass, got: got.join('; ') };
+		}
+	};
+}
+
 export function key_checks(): Check[] {
 	return [
 		...variants('answer-key').map((name) => steps_check('answer-key', name)),
 		...linked_checks(),
 		workspace_check(),
+		outside_check(),
 		...variants('bytes-key').map((name) => steps_check('bytes-key', name)),
 		...engine_checks(),
 		...growth_checks(),

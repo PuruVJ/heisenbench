@@ -41,6 +41,8 @@ Environment variables that mention the real folder get the same treatment. A pac
 
 Your bench file's top level, `setup`, `scale` and `teardown` run outside the counting, but they get the same fake clock and the same random numbers, starting from the same place every time. Timers, files and paths are real there, so your setup can still wait on a server or read a fixture.
 
+What they leave running never runs inside the counting. A timer your setup starts and doesn't wait for, or a file read it doesn't await, waits until the counting is over, even if it comes due in the middle. Otherwise it would be counted at a moment the real clock picks. Other leftover work that can't be held back, like a socket or zlib work, fails the case if it runs code inside the counting, so you never get a count that quietly includes it.
+
 That used to be a real bug. One of ogygia's benches signs some data in `setup`, with an expiry 30 minutes after `Date.now()`. With the real clock, the signatures changed every run, and so did the steps it took to check them. Now setup reads the same starting time the counting does, and the data is still valid when the counting starts.
 
 ## three runs

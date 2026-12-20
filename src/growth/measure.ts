@@ -10,6 +10,7 @@ import type { Runtime, Snapshot } from '../runtime/index.ts';
 import { Builtins } from '../runtime/builtins.ts';
 import { Determinism } from '../runtime/determinism.ts';
 import type { IoMode } from '../runtime/determinism.ts';
+import { outside_callback_error } from '../runtime/outside.ts';
 import { one_line } from '../report.ts';
 import type { LoadError } from '../report.ts';
 import type { CaseWatch } from '../cache/index.ts';
@@ -126,7 +127,7 @@ export class Measurer {
 		this.watch?.before_window();
 		rt.reset();
 		rt.cap = cap;
-		det.open(mode);
+		det.open(mode, () => rt.s[0]);
 		builtins.install();
 		let failure: unknown = null;
 		try {
@@ -148,6 +149,8 @@ export class Measurer {
 			builtins.uninstall();
 			det.close();
 		}
+		if (mode === 'replay' && det.foreign_steps > 0)
+			failure ??= outside_callback_error(c.name, c.file);
 		const snap = rt.snapshot();
 		this.watch?.after_window(snap);
 		if (c.teardown) await c.teardown(ctx);

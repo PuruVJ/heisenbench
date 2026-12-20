@@ -354,6 +354,20 @@ the window starts from, so a claim that expires in 30 minutes is still valid ins
 `test/case-world.test.ts` counts a case whose file, setup, scale and teardown read the clock and
 randomness every way, in two processes: the counts are the same.
 
+What that outside code leaves running never runs inside the window (`src/runtime/outside.ts`).
+The window turns the real event loop on every fake-loop step, so a real timer that setup armed (a
+debounce, a library's flush timer) or a read it did not await could otherwise run inside it, at a
+point the real clock picks, and be counted. Real timers (`setTimeout`, `setInterval`,
+`setImmediate`, and `node:timers/promises`), `fs` callbacks and `fs.promises` results, and `fetch`
+that the code outside starts and that come due while the window is open wait until it closes. A
+real timer function kept by reference and called inside the window goes to the fake loop, like the
+global one. Other work started outside (a socket, a worker message, zlib or crypto work) cannot be
+held back: an async hook marks each event-loop callback of a resource made before the window
+opened, and if the steps counted from one are not 0, the measured run fails the case, naming the
+window. The recording run is exempt (its count only sets the replay cap, and a server that setup
+started may answer it). `test/outside-callbacks.test.ts` makes each kind certain to be due inside
+the window.
+
 Each case runs three times: a warm-up that records IO, then two measured runs. If the two
 measured counts differ in any function, the case is reported **unstable**. That is a finding: the
 code reads something the window does not control.

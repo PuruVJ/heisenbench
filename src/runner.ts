@@ -11,6 +11,7 @@ import { get_runtime, same_counts } from './runtime/index.ts';
 import type { Snapshot } from './runtime/index.ts';
 import { Builtins } from './runtime/builtins.ts';
 import { Determinism } from './runtime/determinism.ts';
+import { outside_callback_error } from './runtime/outside.ts';
 import type { IoMode } from './runtime/determinism.ts';
 import { REPORT_SCHEMA, build_case_report, environment, error_frames, one_line } from './report.ts';
 import type { LoadError } from './report.ts';
@@ -260,7 +261,7 @@ export async function run_case(
 		watch?.before_window();
 		rt.reset();
 		rt.cap = cap;
-		det.open(mode);
+		det.open(mode, () => rt.s[0]);
 		builtins.install();
 		let failure: unknown = null;
 		let settled = { timers: 0, runaway: false, stuck: false };
@@ -286,6 +287,9 @@ export async function run_case(
 		}
 		if (rt.s[0] > cap)
 			failure = runaway(case_, cap, rule, rt.spin >= 0 ? rt.describe(rt.spin) : null);
+		// the recording run's count only sets the replay cap: a server setup started may answer it
+		else if (mode === 'replay' && det.foreign_steps > 0)
+			failure ??= outside_callback_error(case_.name, case_.file);
 		const snap = rt.snapshot();
 		watch?.after_window(snap);
 		if (c.teardown) await outside('teardown', () => c.teardown?.(ctx));
