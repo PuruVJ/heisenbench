@@ -1,0 +1,54 @@
+---
+title: real apps and the gate
+summary: A change of 40 steps matters if the function runs 10,000 times a request, and not if it runs once at startup. These commands bring in how real apps use your functions, and check that every function has something measuring it.
+---
+
+These are the most ogygia-specific commands, and the ones you're least likely to need on day one.
+
+## heisenbench weights
+
+```bash
+heisenbench weights <app-report.json...> [--out app-weights.json]
+```
+
+Turns counted app runs into weights: how often each function gets called per request or per page load. Pass the result to `heisenbench diff --weights` and changes get ranked by what they cost in a real app, not just by their size.
+
+## heisenbench weights import
+
+```bash
+heisenbench weights import <profiles...> [--out real-weights.json]
+```
+
+The same, but from real traffic. It reads production profiles (`.cpuprofile`, ogygia profiler reports, or heisenbench-traffic JSON). Then `diff --weights app-weights.json,real-weights.json` ranks each finding by CPU time per day.
+
+| Flag | What it does |
+| --- | --- |
+| `--root <dir>` | The project the profiles came from. |
+| `--requests <n>` | How many requests the profiles cover. |
+| `--path-map /srv/app=./app,...` | Map the server's paths to your checkout. |
+| `--secret <s>` | For signed traffic files. |
+
+## heisenbench coverage
+
+```bash
+heisenbench coverage <app-report.json...> --app <app dir,...> [--packages ogygia,@ogygia/*]
+```
+
+Lists every function in the packages you name, and whether a counted app scenario reached it. Writes `--out coverage.json` and `--md coverage.md`.
+
+## the measurement-source gate
+
+Every function should have something measuring it. A function counts as measured when a bench case ran it, or when your unit tests ran it with the input recorder on, and its recorded inputs replay to the same result.
+
+These four commands make up the gate:
+
+| Command | What it does |
+| --- | --- |
+| `heisenbench inventory [files...] --root <dir> --out inventory.json` | Lists every function, and with `--reports` and `--targets`, which ones a bench reaches. `--list` reads the files from a list. |
+| `heisenbench record <bench files...> --targets targets.json --root <dir> --out samples.bin` | Runs every bench case once with the input recorder on, for more samples. |
+| `heisenbench replay --records <dir> --root <dir> --out replay.json` | Calls each function again with each recorded input and checks it returns the same thing. |
+| `heisenbench unmeasured --inventory inventory.json` | Fails for new functions that nothing measures. |
+
+`unmeasured` also takes `--reports`, `--records`, `--replay`, `--skipped`, `--base-inventory`, `--repo`, `--base`, `--head`, `--exempt unmeasured.json`, `--out gate.json` and `--md gate.md`.
+
+The recorder is a Vite plugin you add to your test runner's config. For each function no bench reached, it records the arguments, `this` and the result.

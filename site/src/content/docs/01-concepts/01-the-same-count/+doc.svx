@@ -1,0 +1,64 @@
+---
+title: the same count every time
+summary: A count is only worth something if the same code with the same input always gives the same number. This page is everything Heisenbench holds still to make that true, and how I check it.
+---
+
+So what could make two runs of the same code do different work? The time, random numbers, timers, files, leftover state from the last run, and even the folder your code lives in. While it counts, Heisenbench swaps each of those for something that gives the same answer every time.
+
+## while it counts
+
+The clock is fake. `Date`, `Date.now`, `performance.now` and `process.hrtime` all read a clock that starts at 2024-01-01T00:00:00Z and moves forward 1 ms every time something reads it.
+
+Random numbers come from one generator with a fixed seed. That's `Math.random`, and also `crypto.getRandomValues`, `randomUUID`, `randomBytes` and `randomInt`. The generator is sfc32 and the seed is `0xabac`.
+
+Every tally mark on this site is drawn with that same generator and seed, by the way. That's why they look hand drawn but come out the same for everyone.
+
+Timers don't really wait. `setTimeout`, `setInterval` and `setImmediate` go on a fake loop that runs them in the order they're due (and in the order they were made, when two are due at once), moving the fake clock along as it goes.
+
+Files and the network get recorded and played back. The first run is a warm-up, and it records every file read and every `fetch` response. The two runs after it get those same answers back, even the failed ones. If the code reads something that wasn't recorded, writes a file, or opens a socket, it throws.
+
+`FinalizationRegistry` callbacks only run between runs, and a `WeakRef` made during a run keeps its target until the run is over.
+
+And every run gets fresh modules. Your bench file and everything it imports get loaded again from scratch, so if one run fills a cache in module scope, the next run starts with it empty. You can turn that off with `--state shared`.
+
+## the folder your code is in
+
+This one surprised me. Code that splits or slices a path does a bit of work for every character. So if your code could see its real path, it'd do more work in a checkout with a longer path. An early version of Heisenbench's own rewrite did 1,496 more steps in a 182-character folder than in a 46-character one.
+
+So your code thinks it lives at `/heisenbench/root`, wherever it really is:
+
+| Where | What your code sees |
+| --- | --- |
+| `import.meta.url`, `filename`, `dirname` | `file:///heisenbench/root/src/lib.ts` |
+| `__filename`, `__dirname`, `require.resolve` | paths under `/heisenbench/root` |
+| `error.stack` | paths under `/heisenbench/root` |
+| `process.cwd()` | `/heisenbench/root` |
+| `fs` with one of those paths | the real file, with paths in the answer under `/heisenbench/root` |
+
+Environment variables that mention the real folder get the same treatment. A package that checked `process.env.NODE_OPTIONS?.includes(...)` used to count 150 more steps in a checkout with a longer path, because `NODE_OPTIONS` had the path to the preload in it.
+
+## before and after each case
+
+Your bench file's top level, `setup`, `scale` and `teardown` run outside the counting, but they get the same fake clock and the same random numbers, starting from the same place every time. Timers, files and paths are real there, so your setup can still wait on a server or read a fixture.
+
+That used to be a real bug. One of ogygia's benches signs some data in `setup`, with an expiry 30 minutes after `Date.now()`. With the real clock, the signatures changed every run, and so did the steps it took to check them. Now setup reads the same starting time the counting does, and the data is still valid when the counting starts.
+
+## three runs, and the last two have to match
+
+Each case runs three times. A warm-up that records the files, then two counted runs. If those two disagree in any function, the case gets reported as **unstable**. That's always worth looking at, because it means your code read something Heisenbench doesn't control.
+
+## changes you haven't committed
+
+A count is of the files on disk. So two checkouts of the same commit count the same, unless one has changes in it. When you count with uncommitted changes, `heisenbench run` lists the changed files in the report (under `git.changed`) and warns you:
+
+```text
+NOTE counted with uncommitted changes to ...
+```
+
+## how I check all this
+
+In the engine's own repo, `heisenbench verify` runs 50 planted cases. Some are slowdowns that have to get flagged on the right line. Others are changes that shouldn't matter at all (renames, comments, reordering, formatting) and have to stay quiet. All 50 pass today.
+
+There's also a fuzzer. It makes up random programs from a seed and checks the counted version against V8: the programs have to print the same things, every block count has to match V8's own coverage, and counting twice (and in another process) has to give the same report. One run on my machine checked 160,000 programs and 18,070,739 block counts against V8.
+
+And there's a test that counts a module reading its own location every way it can, from three folders: a short one, a long deep one, and one with unicode and spaces. The reports come out the same.

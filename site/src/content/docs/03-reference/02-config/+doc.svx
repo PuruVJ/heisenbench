@@ -1,0 +1,42 @@
+---
+title: heisenbench.config.ts
+summary: A package keeps its Heisenbench settings in one file next to its package.json. Today it holds one setting, the import.meta.env your code reads.
+---
+
+```ts
+import { defineConfig } from 'heisenbench';
+
+export default defineConfig({
+	importMetaEnv: { SSR: true, VITE_API_URL: '/api' }
+});
+```
+
+Put it next to your `package.json`, and leave it out of the `files` you publish. package.json itself holds no Heisenbench settings, so nothing about your benches ships to npm.
+
+## the settings
+
+| Key | What it sets |
+| --- | --- |
+| `importMetaEnv` | Keys of `import.meta.env` for the code under this file, merged over the default. |
+
+The default env is a production client build: `{ BASE_URL: '/', DEV: false, MODE: 'production', PROD: true, SSR: false }`. Values can be strings, numbers, booleans or `null`. A key the env doesn't have reads `undefined`, like it does in Vite.
+
+Use `SSR: true` for server code, and add any `VITE_*` keys your code reads.
+
+## how it's found
+
+A file reads the nearest `heisenbench.config.ts` in its own folder or above it. The nearest one wins completely. Configs further up don't get merged in.
+
+You don't need one at all. Every setting has a default.
+
+## it's read, never run
+
+The file gets read as data. Heisenbench never runs it. Its default export (on its own, through `defineConfig(...)`, or with `satisfies` or `as`) has to be an object literal made of literals.
+
+That's on purpose. It means `heisenbench` doesn't even need to be installed where the file sits (the import is never resolved, and `defineConfig` is only there for your editor's types). And a config can't do work that changes what a run counts.
+
+A config that isn't plain data, has a key it doesn't know, or has a bad value is an error. So is a package.json that still has the old `heisenbench.importMetaEnv` field.
+
+## coming next
+
+More settings are on the way, so that bench files, preloads, aliases and the rest can live in this file instead of in flags. They aren't released yet, and this page will grow when they are.

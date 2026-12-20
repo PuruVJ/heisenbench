@@ -1,0 +1,47 @@
+---
+title: heisenbench mutate
+summary: Would your benches even notice if something got slower? mutate plants slowdowns in your functions, one at a time, and tells you which ones your bench cases caught.
+---
+
+```bash
+heisenbench mutate <bench files...> --root <dir> --list sources.txt
+```
+
+You might know mutation testing: you plant a bug in your code and check that some test fails. This is the same idea for benchmarks. It plants slowdowns that don't change what the code does, and checks whether any bench case notices. Counts are exact, so "noticed" is a plain yes or no.
+
+It plants four kinds of slowdown in every function in your source list:
+
+- `double`, which makes the function do twice the work
+- `quadratic`, which adds one more pass over a loop's collection, so linear becomes quadratic
+- `alloc`, which adds one more allocation
+- `cache`, which breaks a memo so it stops remembering
+
+For every slowdown nobody caught, it writes you a bench case that would have.
+
+```text
+Benchmarks catch 8% of 2x slowdowns, 2% of linear-to-quadratic slowdowns, 7% of extra allocations
+and 12% of defeated caches; in the functions a case runs, 100% of 2x slowdowns, 18% of
+linear-to-quadratic slowdowns, 95% of extra allocations and 90% of defeated caches.
+```
+
+That's from a run on ogygia. The first half is across every function it tried, and the second half only counts the functions some bench case actually runs. So most of the functions it tried could get twice as slow and no bench would notice.
+
+## flags
+
+| Flag | What it does |
+| --- | --- |
+| `--root <dir>`, `--list <sources.txt>` | The project, and the source files to plant slowdowns in. |
+| `--report <base.json>` | A report to start from, so it doesn't count the unchanged code again. |
+| `--operators double,quadratic,alloc,cache` | Which kinds to plant. |
+| `--sample <n>\|all` | How many functions to try. Default 60. |
+| `--seed <n>` | Which ones get picked. Default 1. |
+| `--modules a.ts,b.ts` | Only these modules. |
+| `--mutate-deps on\|off` | Plant in dependencies too. |
+| `--sizes 1,10,100`, `--cap <n>` | The growth sizes and cap, for catching the quadratic ones. |
+| `--records <dir>` | Recorded test inputs, for functions no bench runs. |
+| `--alias <built-to-source.json>` | Map built files back to their sources. |
+| `--weights <files>` | Rank misses by how often real apps call the function. |
+| `--jobs <n>`, `--max-recounts <n>`, `--budget-ms <n>`, `--work <dir>` | How hard and how long to try. Defaults 6000 recounts and an hour. |
+| `--out <file>`, `--md <file>` | Write the result as JSON and Markdown. |
+
+Compiled Svelte modules aren't mutated, and async functions don't get the `double` one.

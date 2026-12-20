@@ -1,0 +1,51 @@
+---
+title: calibration and proof
+summary: The commands that fit the prices, train the odds, and check Heisenbench against its own planted cases. They only work in a clone of the engine's repo.
+---
+
+The npm package doesn't ship the calibration data, the training data or the planted cases. So from npm, these commands say so and stop. It does ship the fitted `feel.json`, which the odds in a diff come from.
+
+```bash
+git clone https://github.com/PuruVJ/heisenbench
+cd heisenbench && pnpm install
+node src/cli.ts verify
+```
+
+## heisenbench verify
+
+```bash
+heisenbench verify [--layers steps,elision,leak,engine,growth,contract,search,app,time,trend] [--filter text]
+```
+
+Runs every planted case of every layer. Some are slowdowns that have to get flagged on the line they were planted on. Others are changes that shouldn't matter (renames, comments, reordering, formatting) and have to stay quiet. CI runs it on every PR to the engine.
+
+```text
+Heisenbench verify: 50 of 50 planted cases pass
+pass  steps/comments             no-op    nothing flagged
+pass  steps/extra-allocation     planted  flagged lines 17 (+240 steps)
+pass  steps/extra-loop           planted  flagged lines 11,12 (+520 steps)
+pass  steps/quadratic-helper     planted  flagged lines 6,20 (+1720 steps)
+pass  leak/leak                  planted  leak of `seen` at lib.ts:14
+pass  growth/quadratic           planted  rank: linear -> quadratic
+```
+
+That's a few of the 50 rows. `--jobs <n>`, `--md <file>` and `--json <file>` work as usual.
+
+## heisenbench calibrate
+
+| Command | What it does |
+| --- | --- |
+| `calibrate prices` | Times the built-ins at a few sizes and fits their prices. Flags `--keys`, `--sizes 16,64,256`, `--out prices.json`, `--time-ms 100`, `--step-ns 0.0997`. |
+| `calibrate points` | Times bench cases to get points for the weights. Flags `--root`, `--out points.json`, `--time-ms 150`, `--repeats 3`. |
+| `calibrate agree <a.json> <b.json>` | Checks two calibrations agree. Flags `--tolerance 3`, `--shift 5`. |
+| `calibrate weights` | Fits the steps-to-ns weights, from bench files or `--points a.json,b.json`. |
+| `calibrate ranges` | Trains the model behind the "likely" range. Flags `--data`, `--data-version 2`, `--out ranges.json`, `--seed 1`, `--md evaluation.md`. |
+
+Run these on a quiet machine. The engine repo's [calibration notes](https://github.com/PuruVJ/heisenbench/blob/main/docs/calibration.md) say how the machine gets checked for quiet first.
+
+## heisenbench feel
+
+| Command | What it does |
+| --- | --- |
+| `feel train` | Fits the odds that a step change shows up on a timer, from the training data, and scores it on data it didn't see. Flags `--data-version 2`, `--seed 1`, `--out feel.json`, `--md eval.md`. |
+| `feel check` | Fits them again, and exits with 1 unless `feel.json` comes out the same, byte for byte. |

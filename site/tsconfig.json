@@ -1,0 +1,12 @@
+{
+	"extends": "$app/tsconfig",
+	"include": ["src", "config", "*.ts"],
+	"compilerOptions": {
+		"allowJs": true,
+		"checkJs": false,
+		"resolveJsonModule": true,
+		"skipLibCheck": true,
+		"strict": true,
+		"allowImportingTsExtensions": true
+	}
+}

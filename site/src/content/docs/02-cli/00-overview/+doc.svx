@@ -1,0 +1,100 @@
+---
+title: the cli
+summary: Every command Heisenbench has and what it's for, plus the flags and exit codes they share. Commands read bench files or reports and write JSON, and some write Markdown too.
+---
+
+`heisenbench --help` prints every command with all its flags. This page lists them by what they're for, and each group has its own page.
+
+## the ones you'll use most
+
+| Command | What it does |
+| --- | --- |
+| [`heisenbench run`](/cli/run) | Count every case: steps, allocations, bytes, calls. `--measure time,bytes,leaks` adds the plain-build layers to the same report. |
+| [`heisenbench diff`](/cli/diff) | Compare two reports and write the Markdown section: changed functions, lines, engine and growth changes. |
+| [`heisenbench blame`](/cli/blame) | The smallest set of a PR's hunks that makes each regressed case slower, found by recounting with hunks undone. |
+| [`heisenbench dts`](/cli/tools#heisenbench-dts) | Types for the private functions bench files import as `__heisenbench`. |
+
+## the layers
+
+| Command | What it does |
+| --- | --- |
+| [`heisenbench health`](/cli/layers#heisenbench-health) | V8 tiers, deopts and inline caches on the plain build. |
+| [`heisenbench growth`](/cli/layers#heisenbench-growth) | Steps at 1x, 10x and 100x the input, the curve class and the odds of each shape. |
+| [`heisenbench growth --recorded`](/cli/layers#growth-from-recorded-calls) | Growth of every function a recorded test run called, over its real input sizes. |
+| [`heisenbench contracts`](/cli/layers#heisenbench-contracts) | Each `@heisenbench` complexity contract held against the growth measured. |
+| [`heisenbench search`](/cli/layers#heisenbench-search) | The input that costs the most work per unit of input: shrunk, grown, blamed by line. |
+| [`heisenbench audit`](/cli/layers#heisenbench-audit) | The prices checked against time at every growth size. |
+| [`heisenbench time`](/cli/layers#heisenbench-time) | Both trees timed in one process, in turns. |
+
+## changes and history
+
+| Command | What it does |
+| --- | --- |
+| [`heisenbench mutate`](/cli/mutate) | Plants slowdowns in every function and scores which ones the bench cases notice. |
+| [`heisenbench upgrade`](/cli/upgrades) | What a PR's dependency upgrades cost, on the package's own lines. |
+| [`heisenbench upstream draft`](/cli/upgrades#heisenbench-upstream-draft) | An issue for the upgraded package's maintainers: a repro, the counts, the line. |
+| [`heisenbench history`](/cli/history) | `git blame` for steps: the commit that last changed each line's cost. |
+| [`heisenbench prove`](/cli/prove) | Accepts a faster version only when it behaves the same on every input and costs fewer steps. |
+
+## receipts, real apps and housekeeping
+
+| Command | What it does |
+| --- | --- |
+| [`heisenbench receipt`](/cli/receipts) | A release's counts, written down with everything they depend on. |
+| [`heisenbench verify-receipt`](/cli/receipts#heisenbench-verify-receipt) | Counts the tarball again the way the receipt was made. |
+| [`heisenbench registry`](/cli/receipts#heisenbench-registry) | A static page comparing receipts. |
+| [`heisenbench weights`](/cli/real-apps) | Real-app weights per function, from app reports or production profiles. |
+| [`heisenbench coverage`](/cli/real-apps#heisenbench-coverage) | Which functions the app scenarios reached. |
+| [`heisenbench inventory`, `record`, `replay`, `unmeasured`](/cli/real-apps#the-measurement-source-gate) | The measurement-source gate. |
+| [`heisenbench gc`](/cli/tools#heisenbench-gc) | Garbage collection of stored run files. |
+| [`heisenbench calibrate`, `verify`, `feel`](/cli/calibration) | Calibration and proof, from a clone of the engine's repo only. |
+
+## flags every bench command takes
+
+Every command that loads bench files (`run`, `health`, `growth`, `search`, `audit`, `time`, `blame`, `mutate`, `record`, `prove`) also takes these three:
+
+| Flag | What it does |
+| --- | --- |
+| `--import <file>[,file]` | A preload, loaded first in this process and in every process it starts: resolve hooks for path aliases, Vite-only modules, globals the code expects. |
+| `--conditions <name>[,name]` | Export conditions the code under test resolves packages with, as its bundler does (`svelte` for a Svelte project). Heisenbench's own imports keep Node's. |
+| `--svelte client` or `server` | The output `.svelte` files compile to. The default is `server`. |
+
+If your code imports things only your bundler knows about, like a path alias, a preload with a resolve hook can map them:
+
+```ts
+// bench/preload.ts
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('~/')) {
+			return next(new URL(`../src/${specifier.slice(2)}`, import.meta.url).href, context);
+		}
+		return next(specifier, context);
+	}
+});
+```
+
+```bash
+npx heisenbench run bench/*.bench.ts --import bench/preload.ts
+```
+
+`NODE_OPTIONS=--import=./bench/preload.ts` does the same thing, if you'd rather.
+
+You don't need a preload for the usual TypeScript imports. `./x.js` finds `x.ts`, and `./x` finds `x.ts` or `x/index.ts`. Imports with no extension inside a package work too.
+
+## exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Everything ran. |
+| 1 | A case, a bench file or a layer failed. The report says which. |
+| 2 | The command line is wrong. |
+
+Errors are one line, and `--debug` adds the stack. When a case throws, the line says where, like `(at helper (src/lib.ts:7:34))`, and the report keeps the stack frames from your code. Ctrl-C stops the run and every process it started.
+
+If a bench file doesn't load, the run doesn't just quietly get smaller. The command exits with 1, the report names the file and the error, and the files that did load still get counted.
+
+## optional peers
+
+You only install these when you need them. `typescript` is for `heisenbench dts` and for TypeScript Node can't strip, `svelte` is for `.svelte` files, and `playwright` is for the app layer.

@@ -1,0 +1,162 @@
+---
+title: how counting works
+summary: Heisenbench rewrites your code so that every function counts its own work while it runs. This page shows what the rewrite looks like, what each thing costs, and how a count ends up on the right line.
+---
+
+When you call `heisenbench run`, it hooks into Node's module loader (with `module.registerHooks`) and then imports your bench file. From then on, every module that loads gets rewritten first. oxc-parser reads it, magic-string edits it, and a source map keeps track of where everything came from.
+
+Your dependencies in `node_modules` get rewritten too, ES modules and CommonJS both. Heisenbench's own code never does, and neither do Node's built-in modules or the compilers Heisenbench uses on your code (Svelte, TypeScript).
+
+The same rewrite also comes as a Vite, Rolldown and Rollup plugin, `heisenbench/plugin`. That's how the counted builds of whole apps get made.
+
+## the rewrite
+
+Say you have this:
+
+```ts
+function score(row: Row): number {
+	let s = 0;
+	for (const t of row.tags) {
+		s += t.length;
+	}
+	return s;
+}
+```
+
+After the rewrite it looks like this. The types are still there because the rewrite happens before Node strips them.
+
+```js
+function score(row: Row): number {const $a$r=$a$R.enter($a$f+1);try{$a$c[1]++,$a$s[0]+=10;
+	let s = 0;
+	for (const t of row.tags) {$a$c[2]++,$a$s[0]+=7;
+		s += t.length;
+	}
+	$a$c[3]++;return s;
+}finally{$a$R.exit($a$r)}}
+```
+
+`$a$c` is a list of counters, one per block, and `$a$c[2]++` bumps the loop body's counter every time round. `$a$s[0] += 7` adds that block's price to a running total. `R.enter` and `R.exit` keep track of which function is running, on a call stack of Heisenbench's own.
+
+None of it goes on a new line, so every line number stays where it was.
+
+## blocks
+
+A block is a stretch of code with no branches in it, so once it starts, all of it runs. These are the places a new block starts:
+
+- a function body, a loop body, each branch of `if`, each `case` of a `switch`, `catch` and `finally`
+- the code after a loop or a branch
+- the right side of `&&`, `||` and `??`, and each side of `?:`
+- the part after `?.`
+- a default parameter value
+
+Every function gets counted, whether it's exported or not. Nested functions, arrows, methods, getters, class field initialisers, all of them. Even the code at the top level of a module counts, as a function called `<top>`.
+
+## prices
+
+A block's price gets worked out once, when the module is rewritten. It's just the prices of everything in it added up. The prices live in `prices.json`:
+
+| Operation | Steps | Operation | Steps |
+| --- | ---: | --- | ---: |
+| property read | 1 | call | 4 |
+| property write | 2 | `new` | 6 |
+| arithmetic, comparison | 1 | template literal | 2 |
+| logical, branch, unary | 1 | string concatenation | 2 |
+| assignment, `++` / `--` | 1 | start a `for..of` | 8 |
+| allocation | 4 | each `for..of` step | 4 |
+| each 4-byte word allocated | 1 | each `for..in` step | 6 |
+| `await` | 20 | `yield` | 10 |
+| `throw` | 30 | `import(…)` | 18176 |
+| `require(…)` | 576 | | |
+
+So in `score`, the first block has an assignment, a property read (`row.tags`) and the start of a `for..of`. That's 1 + 1 + 8 = 10. The loop body has a property read, an addition, an assignment and one iterator step, so 1 + 1 + 1 + 4 = 7.
+
+Yes, `import(…)` really is 18,176. Node looks the module up every single time you call it, even when it's already loaded, and that takes about 1.8 µs. When it was priced like a normal call, code that imported a module on every request looked free, and it wasn't.
+
+Variables are free to read and write when they live in the function itself. But a variable that a nested function also uses has to live on the heap, so using it costs the same as reading or writing a property. I added that because without it, keeping state in a closure was free and keeping the same state on a class cost a read every time. Moving state from a closure to a class looked slower, when Node was actually running it faster.
+
+Some costs depend on sizes you only know while the code runs, so they get added as it goes:
+
+| Dynamic cost | Steps |
+| --- | ---: |
+| each key of an object spread | 3 |
+| each element of an array spread | 2 |
+| each element of a rest parameter | 1 |
+| each element of `arguments` | 1 |
+| each character of a short join | 0.25 |
+
+Joining strings (`a + b`, `s += x`, a template literal) is free per character once the result is 13 characters or longer. That's because V8 doesn't copy anything then. It makes a small string that just points at the two halves. Below 13 it copies, so the count charges per character.
+
+## built-ins
+
+`sort`, `split` and `JSON.parse` do a lot of work you never see in your code. So while it counts, Heisenbench wraps each priced built-in in a function that calls the real one and charges `base + k × f(n)`. `n` is whatever size drives the work, like an array's length or a string's length, and `f` is `1`, `n`, `n log n` or `n²`. Some also charge for things like how many parts a `split` makes.
+
+Here are a few:
+
+| Built-in | Price |
+| --- | --- |
+| `Map.prototype.get` | 24.5 |
+| `Set.prototype.add` | 147 |
+| `Array.prototype.sort` | 66 n log n |
+| `Array.prototype.map` | 150 + 53 n |
+| `String.prototype.split` | 154 + 125 parts |
+| `String.prototype.slice` | 17.75 |
+| `JSON.parse` | 400 + 11 n |
+| `RegExp.prototype.exec` | 109 + 0.1875 n |
+| `structuredClone` | 3120 + 105 n |
+
+Why does `split` charge per part? Because splitting 16,384 characters into 5 parts takes 0.4 µs, and splitting the same length into 8,193 parts takes 83 µs. Charging per character was 25 times too much on long lines and 2.6 times too little on short ones.
+
+A built-in only gets charged when your counted code calls it, and the charge goes on the line that called it. Code that isn't counted, like Node's own JavaScript, doesn't pay for the built-ins it calls. And a built-in with no price, like `Array.prototype.push`, costs the same as any call, 4 steps.
+
+If you want to know how the prices were measured, the engine repo has [calibration notes](https://github.com/PuruVJ/heisenbench/blob/main/docs/calibration.md).
+
+## the call stack
+
+Heisenbench keeps its own call stack, so it always knows which function is running. `R.enter` pushes and `R.exit` pops, inside a `finally`, so it stays right even when something throws.
+
+That's what gives you two numbers per function. Self steps are the work in the function's own code. Inclusive steps are all the work done while it was running, including the functions it called. A recursive function only gets counted once there, however deep it goes. The report also counts how many times each function called each other function.
+
+An `async` function or a generator steps off the stack at every `await` or `yield` and gets put back when it carries on. So work that other code does while it waits isn't blamed on it.
+
+## allocations and bytes
+
+The rewrite also finds every place your code makes something new. Object and array literals, closures, classes, `new`, regex literals, strings it builds, `bind`, spreads, the promise an async function returns. Each time one of those runs, it adds one allocation and a guess at its size. The guess follows how V8 lays things out on 64 bits with pointer compression, which is what Node does by default:
+
+| What | Bytes |
+| --- | --- |
+| Object | 12 header + 4 per field; `{}` reserves 4 fields (28) |
+| Array | 16; a non-empty one adds an 8-byte backing store header + 4 per element |
+| Closure | 32 + 4 per captured variable |
+| One-byte string | 12 + 1 per character, rounded up to 4 |
+| Join of 13+ characters | 20 (a cons string) |
+| `Map` / `Set` (empty) | 88 / 72 |
+
+When a priced built-in returns something new, that counts too, on the line that called it. When it hands back something that already existed, it doesn't. `sort` gives you back the same array, and `Map#get` gives you back what you stored, so neither of those is a new allocation.
+
+This is what your code asks for, and V8 might give it something different. It can skip objects that never leave an optimised function, so less. Or it can grow an array's storage when you `push`, which isn't in the guess, so more. The [real bytes layer](/cli/run#measure-time-bytes-and-leaks) measures what V8 really allocates.
+
+## lines and source maps
+
+Every block in a report points at a line in your real source file, even when your code went through a compiler first.
+
+TypeScript gets stripped by Node itself, which swaps the types for spaces, so nothing moves. If a file uses something Node can't strip (`enum`, `namespace`), it gets compiled with TypeScript, and the source map takes each block back to its line.
+
+`.svelte` and `.svelte.ts` files get compiled with your project's own Svelte. The compiler's source map gets joined with the rewrite's, so a block points at the line in your `.svelte` file. And in a Vite build, the plugin runs last and maps through every plugin before it.
+
+## names
+
+A function is named by its file and where it sits, like `packages/router/src/match.ts > match_one`, or `router.ts > Router > match` for a method.
+
+A function without a name, like an arrow you pass to `reduce`, gets named by where it is plus a short hash of its code. `rank.ts > total > reduce:0~3fa9c2` is the arrow passed as the first argument to `reduce` inside `total`. Reformatting it or stripping its types doesn't change the hash, so it keeps its name.
+
+Dependencies get their package name and version in front, like `acorn@8.18.0/dist/acorn.mjs > Parser`. That's the same in every checkout and with every package manager.
+
+## private functions
+
+The rewrite adds one line to the end of every module, with everything at the top level that the module doesn't export:
+
+```js
+export const __heisenbench = { score };
+```
+
+So a bench file can import functions that aren't exported. [The bench() API](/reference/bench#private-functions) shows how, and how `heisenbench dts` gives them types.

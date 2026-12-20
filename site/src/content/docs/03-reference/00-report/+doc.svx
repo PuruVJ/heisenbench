@@ -1,0 +1,136 @@
+---
+title: the report
+summary: heisenbench run writes one JSON file, and every other command reads it or adds to it. This page is what's inside, from the top down.
+---
+
+The report is versioned. Its `schema` field says `heisenbench-report/1`, and the layer sections each have a schema of their own. Reports written back when the engine had its old name (`abax-report/1`) still read fine.
+
+## a real one
+
+This is `base.json` from [getting started](/start/getting-started), cut down to one function and a couple of its blocks and lines:
+
+```json
+{
+	"schema": "heisenbench-report/1",
+	"prices": { "version": 5, "hash": "809a71c6b7991f3a" },
+	"node": "v26.4.0",
+	"env": {
+		"node": "v26.4.0",
+		"v8": "14.6.202.34-node.21",
+		"platform": "darwin",
+		"arch": "arm64",
+		"weights": { "version": 2, "hash": "3e4cdefa0957697f" }
+	},
+	"git": { "sha": "fe3e894505028e967b6b48a7d1f0f7c9e9a52cc6", "prefix": "" },
+	"cases": [
+		{
+			"name": "rank: twenty rows",
+			"file": "bench/rank.bench.ts",
+			"stable": true,
+			"timers": 0,
+			"runaway_timers": false,
+			"error": null,
+			"totals": { "steps": 897, "allocations": 1, "bytes": 16, "calls": 21 },
+			"functions": [
+				{
+					"id": "src/rank.ts > score",
+					"module": "src/rank.ts",
+					"path": "score",
+					"kind": "function",
+					"line": 6,
+					"end_line": 12,
+					"calls": 20,
+					"self_steps": 620,
+					"inclusive_steps": 620,
+					"allocations": 0,
+					"bytes": 0,
+					"shape": [10, 7, 0],
+					"blocks": [
+						{
+							"id": "src/rank.ts > score > block 1",
+							"index": 1,
+							"line": 8,
+							"count": 60,
+							"price": 7,
+							"steps": 420,
+							"ops": { "prop_read": 1, "arith": 1, "assign": 1, "iter_step": 1 }
+						}
+					],
+					"sites": [],
+					"builtins": [],
+					"lines": [
+						{ "line": 7, "steps": 20, "allocations": 0, "bytes": 0, "units": { "assign": 20 } }
+					],
+					"units": { "arith": 60, "assign": 80, "iter_init": 20, "iter_step": 60, "prop_read": 80 }
+				}
+			],
+			"edges": [
+				{ "from": "<root>", "to": "src/rank.ts > rank", "count": 1 },
+				{ "from": "src/rank.ts > rank", "to": "src/rank.ts > score", "count": 20 }
+			]
+		}
+	],
+	"unit_terms": ["..."]
+}
+```
+
+## the top
+
+| Field | What it is |
+| --- | --- |
+| `schema` | Always `heisenbench-report/1`. |
+| `prices` | The price file it was counted with: its `version` and `hash`. If it was recounted with other prices, `recounted_from` says which ones it started with. |
+| `node` | The Node version that counted it. |
+| `env` | Node, V8, platform, arch, and the weights the ns guesses came from. `diff` warns when two reports differ here. |
+| `git` | `sha` is the commit. `prefix` is where the run root sits inside the repo. `changed` lists counted files that differed from that commit on disk, if there were any. |
+| `cases` | One entry per bench case. |
+| `unit_terms` | The size terms its units keep, so the report can be recounted with new prices later. |
+| `load_errors` | Bench files that didn't load, with `file`, `error` and `stack`. None of their cases ran. |
+| `engine`, `growth`, `recorded_growth`, `search`, `audit`, `contracts` | The sections each layer command writes, when it ran. |
+| `cache` | With `--cache`, how many cases were reused, counted and checked. |
+
+## a case
+
+| Field | What it is |
+| --- | --- |
+| `name`, `file` | The case's name, and the bench file it's in. Two cases in one file can't share a name. |
+| `stable` | `true` when both counted runs gave exactly the same counts. |
+| `timers`, `runaway_timers` | How many timers ran, and whether they hit the limit of 100,000 timer runs, which usually means a timer that keeps scheduling itself. |
+| `error`, `error_stack` | If the case threw, the message in one line and the stack frames from your code. |
+| `totals` | `steps`, `allocations`, `bytes` and `calls` for the whole case. |
+| `functions` | Every function the case ran. |
+| `edges` | How many times each function called each other function. `<root>` is the bench itself. |
+| `measure` | What the plain-build layers found, with `--measure`: `time`, `bytes`, `leak`, and the `estimate` behind the ns guesses. |
+| `reused` | `true` when the counts came from the cache. |
+
+## a function
+
+| Field | What it is |
+| --- | --- |
+| `id` | `module > path`, like `src/rank.ts > score`. This is how two reports get lined up. |
+| `module`, `path`, `kind` | The file, where it sits in the file, and what sort of function it is. |
+| `line`, `end_line` | Where it starts and ends in your source. |
+| `calls` | How many times it was called. |
+| `self_steps` | The work in its own code, built-in calls included. |
+| `inclusive_steps` | All the work done while it was on the stack, counted once even when it's recursive. |
+| `allocations`, `bytes` | How many things it made, and the guess at their size in bytes. |
+| `shape` | Its block prices in order. `diff` uses this to spot a renamed function. |
+| `blocks` | Each block: `line`, how many times it ran (`count`), its `price`, its `steps`, and the work in it (`ops`). |
+| `sites` | Each allocation site: what `kind` it is, its `line`, `count` and `bytes`. |
+| `builtins` | Each priced built-in it called: `name`, `line`, `calls`, `steps`, and what the results cost in `bytes` and `allocations`. |
+| `lines` | Per line: `steps`, `allocations`, `bytes`, and the work it did unpriced (`units`). |
+| `units` | Everything the function did, unpriced. Price these and you get `self_steps`, which is how a report gets recounted when prices change. |
+
+## reading one yourself
+
+The package exports the types, so you can read a report with your own code:
+
+```ts
+import type { Report } from 'heisenbench';
+import { readFileSync } from 'node:fs';
+
+const report: Report = JSON.parse(readFileSync('base.json', 'utf8'));
+for (const c of report.cases) console.log(c.name, c.totals.steps);
+```
+
+`CaseReport` and `FunctionReport` are exported too, and `REPORT_SCHEMA` is the schema string.

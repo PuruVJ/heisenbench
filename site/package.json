@@ -1,0 +1,37 @@
+{
+	"name": "heisenbench-site",
+	"private": true,
+	"type": "module",
+	"imports": {
+		"#lib": "./src/lib",
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"dev": "vite dev",
+		"build": "vite build",
+		"preview": "vite preview",
+		"deploy": "cf deploy",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+		"fonts": "node scripts/subset-fonts.mjs",
+		"tallies": "node scripts/tallies.mjs"
+	},
+	"dependencies": {
+		"@ogygia/content": "0.19.4",
+		"ogygia": "0.19.4"
+	},
+	"devDependencies": {
+		"@fontsource-variable/archivo": "5.3.1",
+		"@fontsource-variable/instrument-sans": "5.3.1",
+		"@fontsource-variable/jetbrains-mono": "5.3.1",
+		"@sveltejs/adapter-cloudflare": "10.0.1",
+		"@sveltejs/kit": "3.5.3",
+		"@sveltejs/vite-plugin-svelte": "7.3.3",
+		"cf": "1.2.0",
+		"shiki": "4.6.1",
+		"subset-font": "2.9.0",
+		"svelte": "5.62.0",
+		"svelte-check": "4.8.1",
+		"typescript": "6.0.3",
+		"vite": "8.4.4"
+	}
+}

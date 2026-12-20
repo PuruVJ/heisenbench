@@ -1,0 +1,101 @@
+---
+title: the bench() api
+summary: A bench file is a normal TypeScript or JavaScript file that calls bench() once for each case. This page is every option bench() takes, and what a bench file is allowed to import.
+---
+
+```ts
+import { bench } from 'heisenbench/bench';
+```
+
+It's also exported from `heisenbench` itself, if you'd rather import it from there.
+
+## the shape
+
+```ts
+bench<T>(name: string, fn: (ctx: T) => unknown, options?: {
+	setup?: () => T | Promise<T>;
+	teardown?: (ctx: T) => unknown;
+	scale?: (ctx: T, factor: number) => T;
+	grammar?: GrammarOption;
+});
+```
+
+`name` is what the case is called in every report and table. Two cases in the same file can't have the same name, because that's how reports get matched up between commits.
+
+`fn` is the thing being counted. Whatever `setup` returned gets passed in as `ctx`. It can be async.
+
+## options
+
+| Option | When it runs | What it's for |
+| --- | --- | --- |
+| `setup` | Before every run, not counted | Builds the input. Whatever it returns is `ctx`. It can be async. |
+| `teardown` | After every run, not counted | Cleans up. Gets `ctx`. |
+| `scale` | For [`heisenbench growth`](/cli/layers#heisenbench-growth) | Makes the input about `factor` times bigger, when Heisenbench can't grow it by itself (say the size is just a number, or the input has to stay valid). |
+| `grammar` | For [`heisenbench search`](/cli/layers#heisenbench-search) | Says what the input's strings are, so the search edits them into valid input. |
+
+`grammar` can be one of the built-in names (`'html'`, `'markdown'`, `'url'`, `'js'`, `'json'`, `'text'`), your own grammar object, or a map from paths inside the input to either one, like `{ 'page.body': 'html' }`. Strings you don't mention get whichever built-in grammar their text looks like.
+
+## how a case runs
+
+Each case runs three times. Once to warm up and record any file reads, then twice counted. The two counted runs have to match exactly, or the case gets reported as unstable.
+
+The top of your bench file, `setup`, `scale` and `teardown` all run outside the counting, but they read the same fake clock and the same seeded random numbers the counting does, starting from 2024-01-01 every time. So an input built from `Date.now()` or `Math.random()` comes out the same in every run. Files, timers and the network are real there, so a setup can still read a fixture.
+
+```ts
+import { bench } from 'heisenbench/bench';
+import { parse } from '../src/parse.ts';
+import { readFileSync } from 'node:fs';
+
+bench('parse: a big page', ({ html }) => parse(html), {
+	setup: () => ({ html: readFileSync(new URL('./fixtures/page.html', import.meta.url), 'utf8') }),
+	grammar: 'html'
+});
+```
+
+## private functions
+
+The counting build adds one line to the end of every module, with every top-level function and variable the module doesn't export:
+
+```ts
+export const __heisenbench = { score };
+```
+
+So your bench file can reach functions that aren't exported:
+
+```ts
+import { bench } from 'heisenbench/bench';
+import { __heisenbench } from '../src/rank.ts';
+
+bench('score: one row with three tags', ({ row }) => __heisenbench.score(row), {
+	setup: () => ({ row: { id: 1, tags: ['a1', 'bb', 'c1'] } })
+});
+```
+
+TypeScript doesn't know `__heisenbench` exists, so run [`heisenbench dts`](/cli/tools#heisenbench-dts) to write its types. A `let` that can change is exposed through a getter, so you always see its current value. Class `#private` methods get measured through the public methods that call them.
+
+## complexity contracts
+
+You can say how fast a function is allowed to grow, in its doc comment:
+
+```ts
+/** @heisenbench linear in rows */
+export function rank(rows: Row[]): number[] {
+```
+
+Then `heisenbench growth` and [`heisenbench contracts`](/cli/layers#heisenbench-contracts) hold it to that.
+
+## what a bench file can import
+
+TypeScript works, with the types stripped the way Node does it. A file Node can't strip (`enum`, `namespace`, parameter properties) gets compiled with your project's TypeScript, and its lines map back.
+
+Relative imports work the way TypeScript projects write them. `./clone.js` loads `clone.ts`, and `./core` with no extension tries `core.ts`, `core.mts`, `core.js`, `core.mjs`, `core/index.ts` and `core/index.js`. Inside `node_modules`, an import with no extension is tried as `.js`, `.mjs` and `/index.js`, the way a bundler does it.
+
+A type imported without the `type` keyword is fine too, like `import { Rule, apply } from './rules.js'` where `Rule` is an `export type`. Node would normally refuse to link that, so a named import that nothing in the module reads gets dropped, the same as `tsc` does.
+
+`import.meta.env` works the way Vite defines it. `import.meta.env.DEV` reads `false`, as a constant that costs nothing. By default it's a production client build (`DEV: false`, `PROD: true`, `MODE: 'production'`, `SSR: false`, `BASE_URL: '/'`), and you can change it in [`heisenbench.config.ts`](/reference/config).
+
+`.svelte` components and `.svelte.ts` modules compile with your project's own Svelte.
+
+For anything else Node can't load by itself, like path aliases or modules only your bundler serves, use a preload with `--import` (see [the CLI](/cli/overview#flags-every-bench-command-takes)).
+
+If a bench file throws, doesn't parse, or defines no cases, it gets reported on its own, and the other files still run.

@@ -1,0 +1,29 @@
+---
+title: heisenbench history
+summary: git blame tells you who wrote a line. history tells you which commit last changed what the line costs, and by how much.
+---
+
+```bash
+heisenbench history <file>[:<function>] --reports <dirs or files>
+```
+
+Give it one report per commit of main and it prints the file the way `git blame` does. In front of each line you get how many steps it does per call today, the commit that last changed that, and by how much. Then each function's timeline.
+
+The commit is often one that never touched the line at all, like a caller that stopped calling it once per item. Here are the walk lines of ogygia's `transform.ts`, which name PR #186:
+
+```text
+steps/call  last change      Δ steps                   line
+    111.56  01dc5b99 (#186)  -89% (-3,096,628.23)      1048  			for (const k of Object.keys(node)) {
+     30.28  01dc5b99 (#186)  -89% (-840,828)           1049  				if (k === 'start' || k === 'end' || k === 'loc') continue;
+```
+
+Lines get followed back through moves (`git blame -M -C`), renamed functions, and edits that keep them recognisable.
+
+| Flag | What it does |
+| --- | --- |
+| `--reports <dirs or files>` | The reports, one per first-parent commit. |
+| `--repo <dir>` | Where the git history is. |
+| `--rev <rev>` | Blame as of this commit. Default `HEAD`. |
+| `--out <file>`, `--md <file>` | Default `history.json`. |
+
+Slow creep in a nightly trend tells you when a case's total moved. This tells you which line and which commit.

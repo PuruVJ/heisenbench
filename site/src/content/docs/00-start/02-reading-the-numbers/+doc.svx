@@ -1,0 +1,65 @@
+---
+title: reading the numbers
+summary: A report has a few kinds of numbers in it, and only some of them are measured. This page goes through each one, and what can and can't change a count.
+---
+
+## what a step is
+
+A step is one small piece of work. A property read, a comparison, an assignment, some arithmetic. Bigger things cost more. A call costs 4, `new` costs 6, and an `await` costs 20.
+
+Let's check it against `score` from [getting started](/start/getting-started). The bit before the loop is an assignment, a property read, and starting a `for..of` (that one's 8 by itself), so it costs 10. Each time round the loop costs 7. There are twenty rows with three tags each, so:
+
+```text
+20 × 10 + 60 × 7 = 620 steps
+```
+
+And the report says 620 for `score`. You can do this by hand for any function if you want to.
+
+## built-ins
+
+Built-in functions get priced by how big their input is. `Map.prototype.get` costs 24.5 steps. `Array.prototype.sort` costs 66 × n log n, where n is the array's length. These prices came from timing each built-in on one machine.
+
+You might have noticed counts with fractions, like `4,653,739.13`. That's because prices are binary fractions, so the `.13` is really `.125` rounded off for display. The count underneath is still exact.
+
+The full list of prices is in [how counting works](/concepts/how-counting-works#prices).
+
+## the ns next to a change
+
+When you see `≈ +21 ns`, that's a guess. Heisenbench takes how much each kind of work changed and multiplies it by roughly how long that kind of work takes. Nothing got timed. Only the [time layer](/cli/layers#heisenbench-time) actually times things.
+
+## the model range
+
+`model +48 ns, likely +7.9 to +297` is a second guess, with a range. It comes from a small model trained on changes that were really timed. When it was tested on commits it hadn't seen, the real time landed inside the range at least 80% of the time. It never changes whether something passes or fails.
+
+## the odds it shows on the clock
+
+The `73%` is a bet. Out of step changes like this one, how many did the timer actually notice? The model was trained on changes timed on one quiet 4-core machine, and again, pass or fail never looks at it.
+
+And in getting started, the bet was wrong. That extra loop never showed up on the clock at all. It took 83 to 84 ns before and 84 ns after, because V8 makes that loop almost free. Steps tell you what the code asks for. How cheap V8 makes it is a different question, and that's what the time layer is for.
+
+## why the count never moves
+
+While Heisenbench counts, it swaps out everything that could make two runs different:
+
+- `Date`, `performance.now` and `process.hrtime` read a fake clock. It starts at 2024-01-01 and moves forward 1 ms every time something reads it.
+- `Math.random` and `crypto`'s random numbers all come from one generator with a fixed seed.
+- Timers go on a fake loop and run in the order they're due.
+- File reads and `fetch` get recorded during a warm-up run and played back after. Anything else that touches the network, or writes a file, throws.
+- Every run starts with fresh modules, so a cache that one run filled can't make the next run faster.
+- Your code sees its own path as `/heisenbench/root`, wherever it really lives. So code that chops up its own path does the same work in every checkout.
+
+[The same count every time](/concepts/the-same-count) has the details.
+
+## what changes a count
+
+Only three things. The code that runs, and how many times each part of it runs. The sizes of what gets passed to built-ins. And the price file.
+
+Prices do get updated sometimes. Each report saves which prices it was counted with, and if two reports used different ones, `heisenbench diff` recounts both with today's prices before comparing them. So that never shows up as a change in your code.
+
+## what doesn't
+
+The machine doesn't. The Node version doesn't. Where your checkout lives doesn't, and neither does code Heisenbench isn't counting.
+
+I checked this on ogygia at commit `86e537b`. I counted it in two checkouts at different folder depths, on Node 26.4.0 and on 26.13.0. All 57 cases and all 934 functions gave the same steps.
+
+A report also saves the Node and V8 versions, the platform, and the weights behind the ns guesses. If two reports differ in any of those, `heisenbench diff` says so at the top. It also leaves out engine health then, because what V8 does can only be compared on the same V8.

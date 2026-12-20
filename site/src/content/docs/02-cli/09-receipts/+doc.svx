@@ -1,0 +1,48 @@
+---
+title: release receipts
+summary: Counts are the same on every machine, so a release can say what its code costs and anyone can check it. A receipt is that, written down with everything the counts depend on.
+---
+
+```bash
+heisenbench receipt receipts/transform.bench.ts --package heisenbench@0.0.0 --out receipt.json
+heisenbench verify-receipt receipt.json heisenbench@0.0.0
+heisenbench registry receipts/*.json --out index.html
+```
+
+## heisenbench receipt
+
+```bash
+heisenbench receipt <bench files...> --package <tarball | URL | name@version>
+```
+
+It installs the published tarball in a fresh folder, counts each case in a process of its own (and grows the ones with a `scale`), and writes it all down. The receipt keeps the tarball's integrity hash, npm's whole lockfile, the bench files' text, Heisenbench's version, the Node version, and the counts.
+
+The bench files for a receipt are normal bench files, with two rules. `bench` comes from `heisenbench/bench`, and the package gets imported by its name, never from source, because only the tarball is there.
+
+`--package` takes a `.tgz`, a URL (like a `pkg.pr.new` preview), or `name@version`. The tarball gets checked against npm's own integrity hash for that version. One with different bytes gets refused, and one npm doesn't have (a preview build) gets marked `not published`.
+
+| Flag | What it does |
+| --- | --- |
+| `--include files,...` | Files the bench files import or read, kept in the receipt too. |
+| `--preload files,...` | Kept in the receipt, and imported first by every counting process. |
+| `--root <dir>`, `--work <dir>`, `--jobs <n>` | As usual. |
+| `--npm on\|off` | Check the tarball against npm. Default `on`. |
+| `--out <file>` | Default `heisenbench-receipt.json`. |
+
+Heisenbench's own receipt for `heisenbench@0.0.0` (2 cases, 1 grown) is 72 KB, and most of that is the lockfile.
+
+## heisenbench verify-receipt
+
+```bash
+heisenbench verify-receipt <receipt.json> <tarball | URL | name@version>
+```
+
+Counts the tarball again, the same way the receipt was made, and says `matches`, or names the first case that's different and where. `--work`, `--jobs` and `--json <file>` work as usual.
+
+## heisenbench registry
+
+```bash
+heisenbench registry <receipts...> --out index.html
+```
+
+Makes one static page that compares receipts: each package across its versions, and packages next to each other.

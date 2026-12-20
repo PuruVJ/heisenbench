@@ -1,0 +1,44 @@
+---
+title: heisenbench diff
+summary: Compares two reports and writes the Markdown that goes in a PR comment. It shows which cases, functions and lines changed, and by exactly how much.
+---
+
+```bash
+heisenbench diff <base.json> <pr.json> [--repo dir] [--out section.md]
+```
+
+The step table shows every change, even a change of one step. Counts don't wobble, so there's no need to ignore small changes the way a timing table has to.
+
+## flags
+
+| Flag | What it does |
+| --- | --- |
+| `--repo <dir>` | Read `git diff` between the two reports' commits, so lines that only moved aren't shown as changed, and new lines are marked as new code. |
+| `--base <sha>`, `--head <sha>` | Which commits to compare, if the reports don't say. |
+| `--out <file>` | Write the Markdown to a file. |
+| `--json <file>` | Write the diff as JSON too. |
+| `--time <time.json>` | Add the timing table, from `heisenbench time`. |
+| `--weights <app-weights.json[,real-weights.json]>` | Rank the changes by how often real apps call each function, and by CPU time per day on real traffic. |
+| `--requests-per-day <n>` | How much traffic to price a change against, with `--weights`. |
+
+## what you get
+
+First the cases that changed, with their steps before and after, the change, and the odds the change shows up on a timer. Then each changed function, with its own steps, a guess in ns, and the change in allocations, bytes and inclusive steps. Then the lines, with the ones the PR added marked as new code.
+
+If the reports have engine health or growth in them, those changes get their own tables. And if a bench file didn't load on one side, it's listed under "Did not run", with its error.
+
+If nothing changed, it says so, and shows the PR's own counts instead: the ten heaviest cases, the function and line doing the most work in each, their growth class, and every case that grows faster than linear.
+
+There's a full example in [getting started](/start/getting-started#now-change-something), and [reading the numbers](/start/reading-the-numbers) explains each number.
+
+## how it matches functions up
+
+First by name. Then through git, if the file got renamed. Then by the shape of the code, if the function itself got renamed (80% of the block prices have to match). A function whose own steps, allocations and bytes didn't change isn't shown at all, however far it moved.
+
+If a function did change, the lines that didn't change get lined up through `git diff` and compared one to one. Lines inside a changed hunk get compared as a group, so reformatting a line doesn't count as a change.
+
+## when the prices or machines differ
+
+Each report saves the prices it was counted with. If the two reports used different prices, `diff` recounts both with today's prices before comparing.
+
+Each report also saves the Node and V8 versions, the platform and the weights. If those differ, `diff` says so at the top and leaves engine health out.

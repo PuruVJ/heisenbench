@@ -1,0 +1,54 @@
+---
+title: heisenbench upgrade
+summary: A PR that bumps a dependency changes code nobody reviews. upgrade counts your code with both sides' installs, so you can see what the upgrade costs and on which of the package's lines.
+---
+
+## heisenbench upgrade
+
+```bash
+heisenbench upgrade <base.json> <pr.json> --root <pr checkout> --base-root <base checkout>
+```
+
+When a PR changes a version in the lockfile, the step table mixes the package's functions in with everything else the PR changed, and blame says the cost is outside the hunks. So `upgrade` holds your code still and only swaps the dependencies. It counts the PR's code with the base's install, then with the PR's install, and puts the difference on the package's own lines.
+
+```md
+- upgrading svelte 5.56.8 → 5.57.3 and @sveltejs/acorn-typescript 1.0.11 → 1.0.13 makes
+  `transformHost: a route page with twenty islands, client leg` **−66.1%** (−12.70M steps; 78% in
+  `svelte@5.57.3/src/compiler/phases/1-parse/state/tag.js > open` L489)
+```
+
+It tells you which function and lines changed between the two installed versions. It doesn't tell you which release or commit in between did it. That's for the package's own history.
+
+| Flag | What it does |
+| --- | --- |
+| `--root <dir>`, `--base-root <dir>` | The PR's checkout and the base's checkout, both installed. |
+| `--packages a,b` | Only these packages. |
+| `--deps all\|none\|a,b` | Which dependencies get counted. |
+| `--work <dir>` | Where the mixed trees get built. |
+| `--out <file>`, `--md <file>` | Default `upgrade.json`. |
+
+## heisenbench upstream draft
+
+```bash
+heisenbench upstream draft <upgrade.json>
+```
+
+Found a slowdown in someone else's package? This writes it up as an issue for them: a standalone script that reproduces it, timed on both versions, the counts, and the line. It writes files and never posts anything, so you read it before you send it.
+
+```md
+Since @sveltejs/acorn-typescript 1.0.13 (from 1.0.11), the call below does 5.7% more work on the
+same input, and 64% of the extra work is in `adaptParser > EffectAdapter > updateContext`
+(`index.js`) at line 1369.
+```
+
+To work, the function your project called has to be exported, and its recorded arguments have to rebuild as source (strings, numbers, arrays, plain objects, `Map`, `Set`, `Date`, `RegExp`). If they don't, `--entry` and `--input` tell it what to call and with what.
+
+| Flag | What it does |
+| --- | --- |
+| `--case <text>` | Which case to write up. |
+| `--function <name>` | Which function. |
+| `--entry <specifier#export>` | What to call, if it can't work it out. |
+| `--input <generator.ts>` | A file that builds the input. |
+| `--redact a,b` | Words to take out of the draft. |
+| `--time-ms <n>` | How long to time each version. Default 1000. |
+| `--out <file>`, `--repro <file>`, `--work <dir>` | Default `issue.md` and `repro.ts`. |
