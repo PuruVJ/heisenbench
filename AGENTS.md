@@ -75,6 +75,10 @@ run. Every rule below protects that promise, or protects the owner's time.
 
 - **At most 2 agents at once**, reviewers included. Each gets its own git worktree. When it
   finishes, remove the worktree by its exact path. Never touch another project's worktrees.
+- **Every worktree goes in the VS Code workspace** `~/Projects/ogygia.code-workspace` while it is in
+  use, and comes out when its work is done: `node .agents/ws.mjs add <path> "<issue>: <what>"`, then
+  `node .agents/ws.mjs remove <path>`. The script only touches entries named `heisenbench: …`; never
+  add, move or remove anyone else's entries in that file.
 - **Tiers:**
   - **Easy** (docs, wording): no reviewer.
   - **Medium** (tests, scripts, CI, small fixes): implementer, then one cheaper-model review.
