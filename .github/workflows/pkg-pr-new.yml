@@ -1,13 +1,15 @@
 name: pkg.pr.new
 
-# Publishes a PREVIEW build of heisenbench for every push and PR, so a branch can be tried with
+# Publishes a PREVIEW build of heisenbench for every push to main and every PR, so a branch can be tried with
 # `pnpm add https://pkg.pr.new/PuruVJ/heisenbench/heisenbench@<sha-or-branch>` before anything reaches
 # npm. Needs the pkg.pr.new GitHub App on the repository: https://github.com/apps/pkg-pr-new
 
+# @why a PR branch publishes through `pull_request` only. A `push` run on the same head publishes
+# the same commit again and fails with 409, because commit previews are immutable (issue #22).
 on:
   push:
     branches:
-      - '**'
+      - main
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
