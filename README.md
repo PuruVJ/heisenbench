@@ -515,8 +515,10 @@ cannot start another, and then killed. With `isolate: 'file'`, each bench file o
 limit, and a file stopped at it is in the report as a load error that names the limit; the other
 files still count. The same tree is killed when the command is stopped with Ctrl-C, and when the
 supervising command is killed outright (`kill -9`): the limited command watches it from a thread
-of its own, so a run that blocks its main thread still goes. On Windows, the tree is killed with
-`taskkill /T`. A process whose parent
+of its own, so a run that blocks its main thread still goes. On that path the limited command's
+own process is not stopped first (a thread cannot stop its own process and keep running): it runs
+on while the tree is read, and a detached process it starts after the last read is missed and
+can survive. On Windows, the tree is killed with `taskkill /T`. A process whose parent
 exited before the limit tripped no longer hangs from the tree, and is reached only through its
 process group.
 

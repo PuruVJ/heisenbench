@@ -285,7 +285,9 @@ const TREE_ROUNDS = 50;
  * found is stopped first (SIGSTOP), so it cannot start another one, and the table is read again
  * until nothing new turns up; then each one, and each group led by one of them, gets SIGKILL.
  *
- * `root` may be this process (watch-supervisor.ts): it is not stopped, and is killed last.
+ * `root` may be this process (watch-supervisor.ts): it is not stopped, and is killed last. It
+ * runs on while the tree is read, so a process it starts after the last read is not found; a
+ * detached one (a group of its own) survives.
  *
  * Bounds: a process whose parent exited before the first read hangs from pid 1, not from the tree,
  * and is reached only through a group that is (the root's own, or one a stopped process leads).
