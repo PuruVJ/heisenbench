@@ -13,6 +13,7 @@ Action).
 3. Merging that PR publishes to npm under `latest` (trusted publishing, with provenance), and
    creates the tag and the GitHub release.
 
-Every push and PR also publishes a preview build to pkg.pr.new (`.github/workflows/pkg-pr-new.yml`),
-named as the next patch's prerelease of that commit (`0.0.1-next.cb18746`):
-`pnpm add https://pkg.pr.new/PuruVJ/heisenbench/heisenbench@<sha-or-branch>`.
+Every push to `main` and every PR also publishes a preview build to pkg.pr.new
+(`.github/workflows/pkg-pr-new.yml`), named as the next patch's prerelease of that commit
+(`0.0.1-next.cb18746`): `pnpm add https://pkg.pr.new/PuruVJ/heisenbench/heisenbench@<sha, PR number or branch>`.
+A branch with no PR gets a preview only when the workflow is run by hand.
