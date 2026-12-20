@@ -148,11 +148,17 @@ export class Measurer {
 			builtins.uninstall();
 			det.close();
 		}
-		const snap = rt.snapshot();
-		this.watch?.after_window(snap);
+		// a total that is not exact fails the case like a throw, and teardown still runs
+		let snap: Snapshot | null = null;
+		try {
+			snap = rt.snapshot();
+		} catch (e) {
+			failure ??= e;
+		}
+		if (snap) this.watch?.after_window(snap);
 		if (c.teardown) await c.teardown(ctx);
 		det.drain_finalizers();
-		if (failure) throw failure;
+		if (failure || !snap) throw failure;
 		return snap;
 	}
 

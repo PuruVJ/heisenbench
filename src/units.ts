@@ -1,4 +1,4 @@
-import { OP_KINDS, SIZE_TERMS, builtin_cost } from './prices.ts';
+import { OP_KINDS, SIZE_TERMS, builtin_cost, exact_steps, exact_units } from './prices.ts';
 import type { OpKind, Prices } from './prices.ts';
 import type { SiteKind } from './meta.ts';
 
@@ -57,59 +57,102 @@ export function add_units(into: Units, from: Units, times = 1): void {
 	for (const k of Object.keys(from)) add_unit(into, k, from[k] * times);
 }
 
-/** Steps of a set of units under a price file. */
+/**
+ * Steps of a set of units under a price file: a count, exact in any order of the units. Every
+ * priced amount and every running sum is checked (prices.ts EXACT_STEPS): a unit or a total that
+ * would round throws a `heisenbench: ` error instead of giving a total that depends on the order.
+ */
 export function price_units(u: Units, prices: Prices): number {
+	return sum_units(u, prices, true);
+}
+
+/**
+ * Steps of units that are not a count (units per call, a difference of two cases): an estimate,
+ * not checked for exactness, since such units are fractions. Never use it for a reported count.
+ */
+export function estimate_units(u: Units, prices: Prices): number {
+	return sum_units(u, prices, false);
+}
+
+function sum_units(u: Units, prices: Prices, exact: boolean): number {
+	const add = (steps: number, v: number, k: string): number => {
+		if (!exact) return steps + v;
+		exact_steps(v, `the steps of ${k}`);
+		return exact_steps(steps + v, 'a sum of units');
+	};
 	let steps = 0;
 	const builtins = new Map<string, number[]>();
 	for (const k of Object.keys(u)) {
-		const v = u[k];
+		const v = exact ? exact_units(u[k], `unit ${k}`) : u[k];
 		if (k.startsWith('dyn.')) {
-			steps += v * (prices.dynamic[k.slice(4) as DynamicPrice] ?? 0);
+			steps = add(steps, v * (prices.dynamic[k.slice(4) as DynamicPrice] ?? 0), k);
 		} else if (k.startsWith('bi.')) {
 			const dot = k.lastIndexOf('.');
 			const key = k.slice(3, dot);
 			const term = BUILTIN_TERMS.indexOf(k.slice(dot + 1) as (typeof BUILTIN_TERMS)[number]);
 			let t = builtins.get(key);
 			if (!t) builtins.set(key, (t = Array.from({ length: BUILTIN_TERMS.length }, () => 0)));
-			if (term >= 0) t[term] += v;
+			if (term >= 0) t[term] = exact ? exact_units(t[term] + v, `unit ${k}`) : t[term] + v;
 		} else {
-			steps += v * (prices.ops[k as OpKind] ?? 0);
+			steps = add(steps, v * (prices.ops[k as OpKind] ?? 0), k);
 		}
 	}
 	for (const [key, t] of builtins) {
 		const p = prices.builtins[key];
 		if (!p) continue;
-		steps += builtin_terms_cost(p, t);
+		steps = add(steps, exact ? builtin_terms_cost(p, t, key) : loose_terms_cost(p, t), `bi.${key}`);
 	}
 	return Math.round(steps * 1e6) / 1e6;
 }
 
 /**
  * Cost of `calls` calls with the given size sums (aligned with BUILTIN_TERMS): linear in the sums
- * for every model and every size term.
+ * for every model and every size term. Every product and running sum is checked like
+ * price_units: an amount that would round throws, naming `key` (the built-in).
  */
-export function builtin_terms_cost(p: Prices['builtins'][string], t: number[]): number {
+export function builtin_terms_cost(
+	p: Prices['builtins'][string],
+	t: number[],
+	key = 'a built-in'
+): number {
+	for (let i = 0; i < t.length; i++) exact_units(t[i], `${key} ${BUILTIN_TERMS[i] ?? i}`);
+	return terms_cost(p, t, (v, what) => exact_steps(v, `${key} ${what}`));
+}
+
+function loose_terms_cost(p: Prices['builtins'][string], t: number[]): number {
+	return terms_cost(p, t, (v) => v);
+}
+
+function terms_cost(
+	p: Prices['builtins'][string],
+	t: number[],
+	check: (v: number, what: string) => number
+): number {
 	const [calls, n, nlogn, n2] = t;
 	let cost: number;
 	switch (p.model) {
 		case 'const':
-			cost = calls * builtin_cost(p, 0);
+			cost = check(calls * check(builtin_cost(p, 0), 'base'), 'calls * base');
 			break;
 		case 'n':
-			cost = calls * p.base + p.k * n;
+			cost = check(check(calls * p.base, 'calls * base') + check(p.k * n, 'k * n'), 'cost');
 			break;
 		case 'n_log_n':
-			cost = calls * p.base + p.k * nlogn;
+			cost = check(
+				check(calls * p.base, 'calls * base') + check(p.k * nlogn, 'k * n log n'),
+				'cost'
+			);
 			break;
 		case 'n2':
-			cost = calls * p.base + p.k * n2;
+			cost = check(check(calls * p.base, 'calls * base') + check(p.k * n2, 'k * n^2'), 'cost');
 			break;
 	}
 	if (p.terms) {
 		for (let i = 0; i < SIZE_TERMS.length; i++) {
 			const per = p.terms[SIZE_TERMS[i]];
 			const v = t[SIZE_TERM_OFFSET + i] ?? 0;
-			if (per !== undefined && v) cost += per * v;
+			if (per !== undefined && v)
+				cost = check(cost + check(per * v, `${SIZE_TERMS[i]} term`), 'cost');
 		}
 	}
 	return cost;

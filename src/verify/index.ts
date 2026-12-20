@@ -1,5 +1,6 @@
 import { availableParallelism } from 'node:os';
 import { app_checks } from './app.ts';
+import { exact_checks } from './exact.ts';
 import { key_checks } from './keys.ts';
 import { time_checks } from './time.ts';
 import { trend_checks } from './trend.ts';
@@ -12,7 +13,8 @@ import type { Check, VerifyLayer, VerifyRow } from './types.ts';
  * it was planted (and nowhere else); a planted no-op must stay quiet.
  *
  *   steps     extra loop, extra allocation, quadratic helper; rename, comments, reorder, formatting;
- *             a stored array copied on every read; a bigger stored array a Map hands back
+ *             a stored array copied on every read; a bigger stored array a Map hands back;
+ *             a price off the 1/64 grid refused; a recount past 2^41 steps refused
  *   elision   an allocation the engine removes: counted, shown, never called a regression; one it
  *             keeps, measured through a root given as a symbolic link: real bytes, not 0 B elided;
  *             one in a sibling workspace package outside the root: unknown, noted, not 0 B elided
@@ -45,7 +47,7 @@ export interface VerifyOptions {
 }
 
 export function all_checks(): Check[] {
-	return [...key_checks(), ...app_checks(), ...time_checks(), ...trend_checks()];
+	return [...key_checks(), ...exact_checks(), ...app_checks(), ...time_checks(), ...trend_checks()];
 }
 
 async function run_one(c: Check): Promise<VerifyRow> {
