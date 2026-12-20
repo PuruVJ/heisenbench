@@ -213,6 +213,8 @@ diff's markdown say unknown:
 bytes   make  unknown (real bytes unknown: the bytes layer sampled allocations in ../shared/src/index.ts (61170 B per call, outside the root) and cannot charge them to its functions (99.86% of the bytes it sampled))
 ```
 
+A case whose bytes are all charged reads as a number:
+
 ```
 bytes   rank: twenty rows  estimated 16 B, real 907.66 B
 ```
@@ -289,8 +291,10 @@ A leak held only by a global property (`globalThis.x = ...`) has no owning varia
 reported. One held by a variable of the project's code outside the root, which this layer cannot
 name, is unknown when that variable holds as many new objects as a leak needs (at least 1 per 4
 confirm calls, the same bar): the case gets no leaks result, and the reason goes in
-`measure.notes.leaks`, never "no leak". As with bytes, a note is not a failure. The log line gives the floor next to the growth, and says when a case grew but step 3
-found nothing to blame:
+`measure.notes.leaks`, never "no leak". As with bytes, a note is not a failure.
+
+The log line gives the floor next to the growth, and says when a case grew but step 3 found
+nothing to blame:
 
 ```
 leaks   rank: twenty rows  LEAKS  3406.76 B/call (floor 11.39)
