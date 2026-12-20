@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { diff_reports } from '../diff/index.ts';
@@ -14,7 +14,7 @@ import { diff_growth } from '../growth/index.ts';
 import type { GrowthReport } from '../growth/index.ts';
 import { diff_search } from '../search/index.ts';
 import type { SearchReport } from '../search/index.ts';
-import { CLI, KEYS, cli, key_files, make_pair, temp_dir, write_all } from './fixture.ts';
+import { BENCH_API, CLI, KEYS, cli, key_files, make_pair, temp_dir, write_all } from './fixture.ts';
 import type { Check } from './types.ts';
 import type { Report } from '../report.ts';
 
@@ -35,6 +35,11 @@ const exec = promisify(execFile);
  *   contract-key a function declared linear that is quadratic (broken, with its class and line);
  *                one declared linear that is (holds).
  *   search-key   slow inputs found for quadratic code; none for linear code.
+ *
+ * And two answer-key changes measured through a root given as a symbolic link (macOS `/tmp`): the
+ * leak must still be found, and an allocation the engine keeps must still read as real bytes, not
+ * as 0 B elided. And a pnpm workspace whose bench reaches a sibling package outside `--root`: its
+ * real bytes are unknown, with a note, never 0 B elided.
  */
 
 const variants = (key: string): string[] =>
@@ -55,27 +60,42 @@ interface StepsExpect {
 	planted: Array<[number, number]>;
 	flags?: string[];
 	elided?: Array<[number, number]>;
+	/** With `--measure bytes`: the planted allocation is real, flagged and never called elided. */
+	kept?: boolean;
 	leak?: { module: string; function: string; variable: string; line: number } | null;
 }
 
+/** A planted change measured another way than its expect.json says (see `linked_checks`). */
+interface Variation {
+	/** The check's name. */
+	name: string;
+	what: string;
+	/** Measure both sides through a symbolic link to their directory, given as `--root`. */
+	linked?: boolean;
+	flags?: string[];
+	kept?: boolean;
+}
+
 /** A planted change of a steps key (`answer-key`, `bytes-key`): what the diff must flag. */
-function steps_check(key: string, name: string): Check {
-	const e = read_expect<StepsExpect>(key, name);
-	const layer = e.leak !== undefined ? 'leak' : e.elided ? 'elision' : 'steps';
+function steps_check(key: string, name: string, v?: Variation): Check {
+	const e = { ...read_expect<StepsExpect>(key, name), ...v };
+	const layer = e.leak !== undefined ? 'leak' : e.elided || e.kept ? 'elision' : 'steps';
 	const planted = e.leak === null ? false : e.planted.length > 0;
 	const expect =
 		layer === 'leak'
 			? e.leak
 				? `leak of \`${e.leak.variable}\` at ${e.leak.module}:${e.leak.line}`
 				: 'no leak'
-			: layer === 'elision'
-				? `lines ${e.planted.map((r) => r.join('-'))} elided, not a regression`
-				: planted
-					? `flag lines ${e.planted.map((r) => r.join('-')).join(' and ')}`
-					: 'nothing flagged';
+			: e.kept
+				? `lines ${e.planted.map((r) => r.join('-'))} flagged, real bytes, not elided`
+				: layer === 'elision'
+					? `lines ${e.planted.map((r) => r.join('-'))} elided, not a regression`
+					: planted
+						? `flag lines ${e.planted.map((r) => r.join('-')).join(' and ')}`
+						: 'nothing flagged';
 	return {
 		layer,
-		name,
+		name: v?.name ?? name,
 		what: e.what,
 		planted,
 		expect,
@@ -88,8 +108,15 @@ function steps_check(key: string, name: string): Check {
 				key_files(key, name)
 			);
 			const flags = e.flags ?? [];
-			const base = await cli(p.base_dir, ['run', ...flags]);
-			const pr = await cli(p.pr_dir, ['run', ...flags]);
+			// each side through a link to its directory, as `--root` (and the working directory)
+			const side = (dir: string): string => {
+				if (!e.linked) return dir;
+				const link = `${dir}-link`;
+				symlinkSync(dir, link, 'dir');
+				return link;
+			};
+			const base = await cli(side(p.base_dir), ['run', ...flags]);
+			const pr = await cli(side(p.pr_dir), ['run', ...flags]);
 			if (!base.cases[0]?.stable || !pr.cases[0]?.stable)
 				return { pass: false, got: 'unstable counts' };
 			const d = diff_reports(base, pr, { files: git_diff(p.repo, p.base_sha, p.pr_sha) });
@@ -122,6 +149,26 @@ function steps_check(key: string, name: string): Check {
 				return {
 					pass,
 					got: leak.leaked ? `leak of \`${s?.variable}\` at ${s?.module}:${s?.line}` : 'no leak'
+				};
+			}
+			if (e.kept) {
+				const bytes = pr.cases[0].measure?.bytes;
+				if (!bytes) return { pass: false, got: 'no real bytes' };
+				const real = (id: string) => bytes.functions.find((x) => x.id === id);
+				const shown = f
+					.map((x) => real(`${x.module} > ${x.function}`))
+					.map((x) => (x ? `${x.id}: est ${x.estimated} B, real ${x.real} B` : 'not measured'));
+				const pass =
+					f.length > 0 &&
+					f.every((x) => x.module === 'lib.ts' && in_planted(x) && !x.elided) &&
+					e.planted.every(([a, b]) => f.some((x) => x.line >= a && x.line <= b)) &&
+					f.every((x) => {
+						const r = real(`${x.module} > ${x.function}`);
+						return r !== undefined && !r.elided && r.real > 0;
+					});
+				return {
+					pass,
+					got: `${got_flags}${f.some((x) => x.elided) ? ', elided' : ''}; ${[...new Set(shown)].join(', ')}`
 				};
 			}
 			if (layer === 'elision') {
@@ -372,9 +419,103 @@ function search_checks(): Check[] {
 	}));
 }
 
+/** Answer-key changes measured through a root given as a symbolic link. */
+function linked_checks(): Check[] {
+	return [
+		steps_check('answer-key', 'leak', {
+			name: 'leak-linked-root',
+			what: 'leak, measured through a root given as a symbolic link (macOS /tmp): still found',
+			linked: true
+		}),
+		steps_check('answer-key', 'extra-allocation', {
+			name: 'kept-linked-root',
+			what: 'an allocation the engine keeps, through a root given as a symbolic link: real bytes, not 0 B elided',
+			linked: true,
+			flags: ['--measure', 'bytes'],
+			kept: true
+		})
+	];
+}
+
+/** A function in a sibling workspace package: 1000 small objects a call, which the engine keeps. */
+const SIBLING_TS = `export function make(n: number): number {
+	const out: Array<{ a: number }> = [];
+	for (let i = 0; i < n; i++) out.push({ a: i });
+	return out.length;
+}
+`;
+const SIBLING_JS = SIBLING_TS.replace('n: number): number', 'n)').replace(
+	': Array<{ a: number }>',
+	''
+);
+
+/**
+ * A pnpm workspace: `packages/app` (the root) depends on `@ws/shared`, a symbolic link in its
+ * `node_modules` to the sibling `packages/shared`, by its TS source and by its built JS. Node loads
+ * the sibling by its real path, outside the root and outside `node_modules`: the count counts it,
+ * but the bytes layer cannot charge its allocations to its functions.
+ */
+function workspace_check(): Check {
+	return {
+		layer: 'elision',
+		name: 'unknown-workspace-sibling',
+		what: 'a bench reaching a sibling workspace package (a symlinked dependency, outside --root): real bytes unknown, not 0 B elided',
+		planted: true,
+		expect: 'source, built: real bytes unknown, noted, exit 0',
+		exclusive: false,
+		run: async () => {
+			const ws = temp_dir('heisenbench-verify-ws-');
+			write_all(ws, {
+				'packages/shared/package.json': JSON.stringify({
+					name: '@ws/shared',
+					type: 'module',
+					exports: { '.': './src/index.ts', './dist': './dist/index.js' }
+				}),
+				'packages/shared/src/index.ts': SIBLING_TS,
+				'packages/shared/dist/index.js': SIBLING_JS,
+				'packages/app/package.json': JSON.stringify({ name: 'app', type: 'module' }),
+				'packages/app/lib.bench.ts': `import { bench } from ${JSON.stringify(BENCH_API)};
+import { make as source } from '@ws/shared';
+import { make as built } from '@ws/shared/dist';
+bench('source', () => source(1000));
+bench('built', () => built(1000));
+`
+			});
+			const app = join(ws, 'packages/app');
+			mkdirSync(join(app, 'node_modules/@ws'), { recursive: true });
+			symlinkSync('../../../shared', join(app, 'node_modules/@ws/shared'), 'dir');
+			// cli() rejects on any exit but 0: a note is not a failure
+			const r = await cli(app, ['run', '--measure', 'bytes']);
+			const module = (name: string) =>
+				name === 'source' ? '../shared/src/index.ts' : '../shared/dist/index.js';
+			const got = r.cases.map((c) => {
+				const b = c.measure?.bytes;
+				const note = c.measure?.notes?.bytes;
+				if (c.measure?.errors) return `${c.name}: failed (${Object.keys(c.measure.errors)})`;
+				if (note) return `${c.name}: ${note.includes(module(c.name)) ? 'unknown, noted' : note}`;
+				if (!b) return `${c.name}: no real bytes, no note`;
+				const elided = b.functions.some((f) => f.elided);
+				return `${c.name}: real ${b.real} B${elided ? ', elided' : ''}`;
+			});
+			const pass =
+				r.cases.length === 2 &&
+				r.cases.every(
+					(c) =>
+						!c.measure?.bytes &&
+						!c.measure?.errors &&
+						c.functions.some((f) => f.module === module(c.name)) &&
+						(c.measure?.notes?.bytes ?? '').includes(module(c.name))
+				);
+			return { pass, got: got.join('; ') };
+		}
+	};
+}
+
 export function key_checks(): Check[] {
 	return [
 		...variants('answer-key').map((name) => steps_check('answer-key', name)),
+		...linked_checks(),
+		workspace_check(),
 		...variants('bytes-key').map((name) => steps_check('bytes-key', name)),
 		...engine_checks(),
 		...growth_checks(),

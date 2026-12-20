@@ -13,6 +13,7 @@ import type { IoMode } from '../runtime/determinism.ts';
 import { one_line } from '../report.ts';
 import type { LoadError } from '../report.ts';
 import type { CaseWatch } from '../cache/index.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * Counting a case on an input of our choosing (growth and slow-input search). The case runs in the
@@ -35,7 +36,7 @@ export interface LoadOptions {
 
 /** Register the counting loader, once per process; the run root. */
 export function register_loader(opts: Pick<LoadOptions, 'root' | 'deps' | 'svelte'>): string {
-	const root = resolve(opts.root ?? process.cwd());
+	const root = canonical_path(opts.root ?? process.cwd());
 	const g = globalThis as unknown as Record<symbol, string | undefined>;
 	if (g[LOADER] === undefined) {
 		register_heisenbench({ root, deps: opts.deps, svelte: opts.svelte });
@@ -112,7 +113,7 @@ export class Measurer {
 	constructor(root?: string) {
 		this.rt = get_runtime();
 		this.builtins = new Builtins(this.rt);
-		this.det = new Determinism({ root: resolve(root ?? process.cwd()) });
+		this.det = new Determinism({ root: canonical_path(root ?? process.cwd()) });
 	}
 
 	/**

@@ -29,6 +29,7 @@ import type { LoadOptions } from './measure.ts';
 import { next_generation } from '../fresh.ts';
 import { GENERATION } from '../loader/core.ts';
 import { arg_sizes, scale_input, size_kind } from './scale.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * Growth from recorded calls: no hand-written `scale` needed. The input recorder
@@ -657,7 +658,7 @@ async function grow_scaled(
 /** Grow every recorded function that has samples and a handle. */
 export async function run_recorded_growth(o: RecordedGrowthOptions): Promise<RecordedGrowthReport> {
 	const log = o.log ?? (() => {});
-	const root = o.root ?? process.cwd();
+	const root = canonical_path(o.root ?? process.cwd());
 	await load_cases({ files: [], root, deps: o.deps, svelte: o.svelte, log });
 	const m = new Measurer(root);
 	const cap = o.cap ?? RECORDED_CAP;

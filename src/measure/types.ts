@@ -12,6 +12,13 @@ export interface CaseMeasure {
 	estimate?: Estimate | null;
 	/** Layer failures, by layer. */
 	errors?: Record<string, string>;
+	/**
+	 * Why a layer's result for this case is unknown, by layer (`bytes`, `leaks`): the layer ran but
+	 * could not place what it sampled (code outside the root, a module it could not read), so it
+	 * gives no result rather than a measured 0, an elided function or "no leak". Owner's decision
+	 * (2026-12-20): a note, not a failure; `run` still exits 0. Absent when no layer has one.
+	 */
+	notes?: Record<string, string>;
 }
 
 export interface BytesMeasure {

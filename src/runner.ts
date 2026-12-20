@@ -23,6 +23,7 @@ import { package_shares } from './identity.ts';
 import { CaseCache, RUN_LAYER, run_incremental } from './cache/index.ts';
 import type { CaseWatch } from './cache/index.ts';
 import { svelte_output } from './loader/svelte.ts';
+import { canonical_path } from './canonical.ts';
 
 export interface RunOptions {
 	files: string[];
@@ -305,7 +306,7 @@ export async function run_case(
 }
 
 export async function run_benches(opts: RunOptions): Promise<Report> {
-	const root = resolve(opts.root ?? process.cwd());
+	const root = canonical_path(opts.root ?? process.cwd());
 	const log = opts.log ?? (() => {});
 	const source_from = opts.source_from ? source_commit(root, opts.source_from) : undefined;
 	if (!registered) {
@@ -407,7 +408,7 @@ export async function run_benches(opts: RunOptions): Promise<Report> {
 	const results: CaseReport[] = [];
 	let summary: Report['cache'];
 	if (cache) {
-		const files = opts.files.map((f) => relative(root, resolve(f)).split(sep).join('/'));
+		const files = opts.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 		const run = await run_incremental(cache, {
 			files,
 			complete: !opts.filter && !opts.names,
@@ -422,7 +423,9 @@ export async function run_benches(opts: RunOptions): Promise<Report> {
 		results.push(...run.results);
 		summary = run.summary;
 	} else {
-		for (const c of (await load(opts.files.map((f) => resolve(f)))).filter((c) => wanted(c.name)))
+		for (const c of (await load(opts.files.map((f) => canonical_path(f)))).filter((c) =>
+			wanted(c.name)
+		))
 			results.push(await count(c));
 	}
 

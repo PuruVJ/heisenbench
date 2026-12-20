@@ -1,6 +1,6 @@
-import { resolve } from 'node:path';
 import { module_id } from '../transform/index.ts';
 import { record_transform } from './record-transform.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * The recording transform as a Vite plugin (for a test runner built on Vite, e.g. vitest): the
@@ -18,7 +18,7 @@ export interface RecordPluginOptions {
 }
 
 export function heisenbench_record_plugin(o: RecordPluginOptions) {
-	const root = resolve(o.root ?? process.cwd());
+	const root = canonical_path(o.root ?? process.cwd());
 	const targets = new Map(Object.entries(o.targets).map(([m, paths]) => [m, new Set(paths)]));
 	return {
 		name: 'heisenbench:record',
@@ -27,7 +27,7 @@ export function heisenbench_record_plugin(o: RecordPluginOptions) {
 			if (id.startsWith('\0')) return null;
 			const q = id.indexOf('?');
 			const file = q === -1 ? id : id.slice(0, q);
-			const mid = module_id(file, root);
+			const mid = module_id(canonical_path(file), root);
 			const paths = targets.get(mid);
 			if (!paths) return null;
 			const r = record_transform(code, { filename: file, id: mid, targets: paths });

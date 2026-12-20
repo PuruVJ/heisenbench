@@ -444,6 +444,12 @@ names the file and the error (`load_errors` in `run`; `failed` in the `growth`, 
 fails too when a report it reads has a file that did not load, `record` and `prove --bench` fail
 when a bench file does not load, and `coverage` lists and fails on a package module it cannot read.
 
+A plain-build layer that runs but cannot place what it sampled (real bytes or a leak in the
+project's code outside `--root`, such as a sibling package of a pnpm workspace) gives that case no
+result for the layer and says why in the case's `measure.notes.<layer>`: the result is unknown,
+never a measured 0, an elided allocation or "no leak". A note is not a failure; `run` still exits 0
+([layers](docs/layers.md)).
+
 ### Counting only what changed
 
 Counts are the same on every run, so a case whose code and inputs did not change need not be

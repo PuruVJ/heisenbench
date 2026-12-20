@@ -1,8 +1,9 @@
-import { resolve, sep } from 'node:path';
+import { sep } from 'node:path';
 import type { SourceMapInput } from '@jridgewell/trace-mapping';
 import { VIRTUAL_PREFIX, module_id, transform } from './transform/index.ts';
 import { load_prices } from './prices.ts';
 import { OWN_DIR, own_file } from './own.ts';
+import { canonical_path } from './canonical.ts';
 
 /*
  * The counting transform as a Vite / Rolldown / Rollup plugin. It runs last (`enforce: 'post'`), so
@@ -37,7 +38,7 @@ function default_include(file: string): boolean {
 }
 
 export function heisenbench_plugin(options: HeisenbenchPluginOptions = {}) {
-	const root = resolve(options.root ?? process.cwd());
+	const root = canonical_path(options.root ?? process.cwd());
 	const include = options.include ?? default_include;
 	const prices = load_prices();
 	const virtual = new Map<string, string>();
@@ -69,7 +70,8 @@ export function heisenbench_plugin(options: HeisenbenchPluginOptions = {}) {
 			}
 			const r = transform(code, {
 				filename: file,
-				id: module_id(file, root),
+				// Vite names a module by its real path unless `preserveSymlinks` is on
+				id: module_id(canonical_path(file), root),
 				input_map,
 				expose: options.expose,
 				prices,
