@@ -132,6 +132,37 @@ test('config import: every preload is loaded first, in the command and in the pr
 	assert.equal(report(join(dir, 'b.json')).cases[0]!.name, 'n=5');
 });
 
+test('config import: a path with a space, or no such file, is a usage error that names the config file and the key; for --import it names the flag', () => {
+	const dir = temp_dir('heisenbench-config-import-space-');
+	write_files(dir, {
+		'my setup/a.ts': `(globalThis as any).__N = 3;\n`,
+		'src/sum.ts': SUM,
+		'x.bench.ts': bench_file({ x: 2 }),
+		[CONFIG_FILE]: config(`{ import: ['./my setup/a.ts'] }`)
+	});
+	const file = join(dir, CONFIG_FILE);
+	const spaced = heisenbench(['run', 'x.bench.ts', '--out', 'a.json'], dir);
+	assert.equal(spaced.code, 2, spaced.err);
+	assert.match(
+		spaced.err,
+		new RegExp(`${RegExp.escape(file)}: import: \\./my setup/a\\.ts: a path with a space`)
+	);
+	write_files(dir, { [CONFIG_FILE]: config(`{ import: ['./setup/none.ts'] }`) });
+	const missing = heisenbench(['run', 'x.bench.ts', '--out', 'a.json'], dir);
+	assert.equal(missing.code, 2, missing.err);
+	assert.match(
+		missing.err,
+		new RegExp(`${RegExp.escape(file)}: import: \\./setup/none\\.ts: no such file`)
+	);
+	// the flag names itself, as before
+	const flag = heisenbench(
+		['run', 'x.bench.ts', '--import', 'my setup/a.ts', '--out', 'a.json'],
+		dir
+	);
+	assert.equal(flag.code, 2, flag.err);
+	assert.match(flag.err, /--import my setup\/a\.ts: a path with a space/);
+});
+
 test('config alias: the code under test resolves aliased specifiers, paths as relative imports and packages by name, in every process', () => {
 	const dir = temp_dir('heisenbench-config-alias-');
 	write_files(dir, {
