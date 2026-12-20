@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { exit_on_signals, exit_when_idle, supervise } from './proc.ts';
+import { exit_on_signals, exit_when_idle, supervise, watch_supervisor } from './proc.ts';
 import { find_config } from './config.ts';
 import type { Command, FoundConfig, Limit } from './config.ts';
 import type { LoadError } from './report.ts';
@@ -882,6 +882,8 @@ async function main(argv: string[]): Promise<number> {
 		);
 	}
 	const command = cmd as Command;
+	// a command under limits or isolate: it goes, with its whole tree, when its supervisor does
+	if (process.env[SUPERVISED_ENV] !== undefined) watch_supervisor();
 	const config = find_config(process.cwd());
 	const { positional, flags } = parse(command, rest, config);
 	if (flags.has('help')) {

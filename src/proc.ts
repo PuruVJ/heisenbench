@@ -1,6 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import { with_conditions } from './loader/conditions-env.ts';
+import { own_url } from './own.ts';
 
 /*
  * Child processes Heisenbench starts (measure layers, engine health, the counted app server), and the
@@ -10,11 +12,14 @@ import { with_conditions } from './loader/conditions-env.ts';
  *   kills every tracked child, with its own children (its process group), before the parent exits;
  * - a child watches its parent and exits when the parent is gone (a SIGKILL that no handler sees);
  * - a child that runs past its time limit is killed with its whole group;
- * - a command run under a config limit (supervise) is killed with its whole tree: every process
- *   below it, in any process group, Heisenbench's own detached children included.
+ * - a command run under a config limit or isolate (supervise) is killed with its whole tree: every
+ *   process below it, in any process group, Heisenbench's own detached children included. That is
+ *   so past its limit, on a signal to the supervisor, and when the supervisor is gone (a thread of
+ *   the supervised command watches for it, so a main thread that never yields cannot stop it).
  */
 
-const live = new Set<ChildProcess>();
+/** Tracked children; `true`: killed with its whole tree (kill_process_tree), not only its group. */
+const live = new Map<ChildProcess, boolean>();
 
 const POSIX = process.platform !== 'win32';
 
@@ -33,16 +38,23 @@ function kill_tree(child: ChildProcess, signal: NodeJS.Signals): void {
 	}
 }
 
-/** Track a child until it exits (killed with the parent; see exit_on_signals). */
-export function track(child: ChildProcess): ChildProcess {
-	live.add(child);
+/**
+ * Track a child until it exits (killed with the parent; see exit_on_signals). `whole_tree`: it is
+ * killed with every process below it, whatever group each is in (supervise).
+ */
+export function track(child: ChildProcess, whole_tree = false): ChildProcess {
+	live.set(child, whole_tree);
 	child.once('exit', () => live.delete(child));
 	return child;
 }
 
-/** Kill every tracked child and its group. */
+/** Kill every tracked child and its group (or its whole tree, for a supervised one). */
 export function kill_children(signal: NodeJS.Signals = 'SIGKILL'): void {
-	for (const c of live) kill_tree(c, signal);
+	for (const [c, whole_tree] of live) {
+		if (whole_tree && c.pid !== undefined && c.exitCode === null && c.signalCode === null)
+			kill_process_tree(c.pid);
+		else kill_tree(c, signal);
+	}
 	live.clear();
 }
 
@@ -93,6 +105,20 @@ export function exit_when_idle(code: number, label: string, grace_ms = IDLE_EXIT
 		);
 	}, grace_ms);
 	t.unref();
+}
+
+/**
+ * In a supervised command (supervise): when the supervisor is gone, kill this process with its
+ * whole tree. The watch runs in a thread of its own, so it works while the main thread is blocked
+ * (a bench in `Atomics.wait`, a loop that never ends), where a timer of watch_parent never fires.
+ * The thread loads no hook and no preload of the main thread's (`execArgv: []`).
+ */
+export function watch_supervisor(): void {
+	const w = new Worker(own_url('watch-supervisor'), {
+		workerData: { parent: process.ppid },
+		execArgv: []
+	});
+	w.unref();
 }
 
 /** In a child: exit when the parent that started it is gone. */
@@ -232,6 +258,8 @@ const TREE_ROUNDS = 50;
  * found is stopped first (SIGSTOP), so it cannot start another one, and the table is read again
  * until nothing new turns up; then each one, and each group led by one of them, gets SIGKILL.
  *
+ * `root` may be this process (watch-supervisor.ts): it is not stopped, and is killed last.
+ *
  * Bounds: a process whose parent exited before the first read hangs from pid 1, not from the tree,
  * and is reached only through a group that is (the root's own, or one a stopped process leads).
  * Without `ps`, only the root's group is killed. On Windows, `taskkill /T` does the work.
@@ -245,11 +273,15 @@ export function kill_process_tree(root: number): void {
 		}
 		return;
 	}
-	signal(root, 'SIGSTOP');
+	const self = root === process.pid;
+	if (!self) signal(root, 'SIGSTOP');
+	// a supervised command leads its own group (supervise starts it detached)
 	const found = new Map<number, number>([[root, root]]);
 	for (let round = 0; round < TREE_ROUNDS; round++) {
 		const table = process_table();
 		if (table === null) break;
+		const me = table.find((r) => r.pid === root);
+		if (me !== undefined) found.set(root, me.pgid);
 		let grew = false;
 		const queue = [root];
 		const seen = new Set<number>(queue);
@@ -268,8 +300,12 @@ export function kill_process_tree(root: number): void {
 		}
 		if (!grew) break;
 	}
-	for (const pgid of new Set(found.values())) if (found.has(pgid)) signal(-pgid, 'SIGKILL');
-	for (const pid of found.keys()) signal(pid, 'SIGKILL');
+	// the root last: when it is this process, nothing after it runs
+	const groups = new Set([...found.values()].filter((g) => found.has(g)));
+	for (const pgid of groups) if (pgid !== root) signal(-pgid, 'SIGKILL');
+	for (const pid of found.keys()) if (pid !== root) signal(pid, 'SIGKILL');
+	if (groups.has(root)) signal(-root, 'SIGKILL');
+	signal(root, 'SIGKILL');
 }
 
 /** How a supervised command ended. */
@@ -282,7 +318,9 @@ export interface SupervisedExit {
 
 /**
  * Run `args` with this Node (same flags), output passed through, in a process group of its own,
- * tracked; past `timeout_ms` (when given) it is killed with its whole tree (kill_process_tree).
+ * tracked; past `timeout_ms` (when given), or on a signal to this process, it is killed with its
+ * whole tree (kill_process_tree). The command calls watch_supervisor, so it goes too when this
+ * process is killed in a way no handler sees.
  */
 export function supervise(
 	args: readonly string[],
@@ -295,7 +333,8 @@ export function supervise(
 				env: o.env ?? process.env,
 				stdio: 'inherit',
 				detached: POSIX
-			})
+			}),
+			true
 		);
 		let timed_out = false;
 		const timer =
