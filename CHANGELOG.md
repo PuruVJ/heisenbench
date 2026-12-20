@@ -1,5 +1,19 @@
 # heisenbench
 
+## 0.5.0
+
+### Minor Changes
+
+- [#28](https://github.com/PuruVJ/heisenbench/pull/28) [`0ee3acf`](https://github.com/PuruVJ/heisenbench/commit/0ee3acf4c0696314e45e00228c502708dd1201ed) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `heisenbench.config.ts` now sets benches, import, alias, conditions, define, cache, outDir, isolate and limits for every command, typed by `defineConfig` from the new `heisenbench/config` entry; flags still win.
+
+### Patch Changes
+
+- [#46](https://github.com/PuruVJ/heisenbench/pull/46) [`cea491a`](https://github.com/PuruVJ/heisenbench/commit/cea491af01e8da78c91d2738abb89396c11a41f4) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `splice`, `shift`, `unshift` and `copyWithin` now cost by the elements they move and `fill` by the elements it fills, so an insert at the front of a long array costs more than one at the end.
+
+- [#25](https://github.com/PuruVJ/heisenbench/pull/25) [`6386157`](https://github.com/PuruVJ/heisenbench/commit/63861571ddc7b3e943a36e71fef9aa51323a397a) Thanks [@PuruVJ](https://github.com/PuruVJ)! - A built-in that hands back a value the program already has (`Map#get` of a stored array, `find`, `reduce`) is no longer counted as a new allocation, and its steps stay the same.
+
+- [#34](https://github.com/PuruVJ/heisenbench/pull/34) [`9779848`](https://github.com/PuruVJ/heisenbench/commit/97798483aee0ba43b944f0e989a2530f4807806e) Thanks [@PuruVJ](https://github.com/PuruVJ)! - A `--root` given through a symbolic link now measures like its real path, and real bytes or leaks held by code outside the root are unknown, with a note in `measure.notes`, never 0 B elided or no leak.
+
 ## 0.4.4
 
 ### Patch Changes
