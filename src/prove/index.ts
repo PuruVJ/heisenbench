@@ -25,6 +25,7 @@ import { unified_diff } from './diff.ts';
 import { unsafe_reason } from './safety.ts';
 import { SpliceError, splice } from './splice.ts';
 import type { Cost, InputKind, InputRow, ProveChildResult, ProveJob, RecordJob } from './types.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * `heisenbench prove`: a faster version of a function is accepted only when it is proven the same
@@ -117,9 +118,10 @@ export interface Target {
 const METHOD_PATH = /^[A-Za-z_$][\w$]* > (?:static )?[A-Za-z_$][\w$]*$/;
 
 export function target_of(root: string, module: string, fn: string): Target {
-	const file = resolve(module);
-	if (!existsSync(file)) throw new Error(`heisenbench prove: no such module ${module}`);
-	const id = relative(resolve(root), file).split(sep).join('/');
+	if (!existsSync(resolve(module))) throw new Error(`heisenbench prove: no such module ${module}`);
+	// as the counting build names it: relative to the real root (canonical.ts)
+	const file = canonical_path(module);
+	const id = relative(canonical_path(root), file).split(sep).join('/');
 	if (id.startsWith('..'))
 		throw new Error(`heisenbench prove: ${module} is not under --root ${root}`);
 	// a full id (`src/a.ts > f`), or a path in the module (`f`, `Cache > get`)
@@ -534,8 +536,8 @@ export async function samples_of(
 			const out = join(dir, 'bench.bin');
 			const job: RecordJob = {
 				kind: 'record',
-				root: resolve(o.root),
-				files: o.bench.map((f) => resolve(f)),
+				root: canonical_path(o.root),
+				files: o.bench.map((f) => canonical_path(f)),
 				targets: { [t.module]: [t.path] },
 				scales: o.sizes ?? DEFAULTS.sizes,
 				out

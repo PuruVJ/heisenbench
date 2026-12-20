@@ -16,6 +16,20 @@ import type { BytesMeasure, FunctionBytesMeasure } from './types.ts';
 
 export const ELIDED_MIN = 32;
 
+/**
+ * Why the real bytes of a case are unknown, or null when they are not: bytes were sampled in a
+ * module the count has functions of, but the bytes layer could not charge them to any function
+ * (code outside the root, a module it could not read). Compared as they are, those functions
+ * would read as real 0 B and be called elided; the layer says it cannot tell instead.
+ */
+export function unknown_bytes(c: CaseReport, real: BytesResult): string | null {
+	const counted = new Set(c.functions.map((f) => f.module));
+	const missed = (real.unmatched ?? []).filter((u) => counted.has(u.module));
+	if (missed.length === 0) return null;
+	const where = missed.map((u) => `${u.module} (${u.bytes} B per call, ${u.why})`).join(', ');
+	return `real bytes unknown: the bytes layer sampled allocations in ${where} and cannot charge them to its functions`;
+}
+
 export function compare_bytes(c: CaseReport, real: BytesResult): BytesMeasure {
 	const by_id = new Map(real.functions.map((f) => [f.id, f.bytes]));
 	const functions: FunctionBytesMeasure[] = [];

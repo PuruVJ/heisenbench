@@ -12,6 +12,7 @@ import { time_builtins } from '../calibrate/prices.ts';
 import { time_sizes } from '../audit/time.ts';
 import type { AuditTimeOptions } from '../audit/time.ts';
 import { watch_parent } from '../proc.ts';
+import { Unknown } from './attribute.ts';
 
 /*
  * Entry of a measure child (see spawn.ts): `node [flags] child.ts job.json`. Loads the bench files
@@ -37,6 +38,8 @@ export interface CaseResult<T> {
 }
 
 function message(e: unknown): string {
+	// a layer that could not see what it measures says so in a sentence, not a stack
+	if (e instanceof Unknown) return e.message;
 	return e instanceof Error ? (e.stack ?? e.message) : String(e);
 }
 

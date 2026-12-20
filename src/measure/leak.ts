@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapSnapshot, getHeapStatistics } from 'node:v8';
 import { parseSync } from 'oxc-parser';
 import type { BenchCase } from '../bench.ts';
-import { Attributor } from './attribute.ts';
+import { Attributor, Unknown } from './attribute.ts';
 import { executed_code, is_commonjs_source } from './plain.ts';
 import { Snapshot } from './snapshot.ts';
 import type { RawSnapshot, Step } from './snapshot.ts';
@@ -39,7 +39,8 @@ import type { RawSnapshot, Step } from './snapshot.ts';
  *    compiled .svelte file the line is a line of the compiled output.)
  *
  * A leak held only by a global property (`globalThis.x`) has no owner variable, so it is not
- * reported.
+ * reported. One held by a variable of the project's code outside the root, which the layer cannot
+ * name, is unknown (the case's `measure.errors.leaks`), never "no leak".
  */
 
 export interface LeakOptions {
@@ -235,12 +236,16 @@ export async function find_leaks(
 	const owners = new Owners(b, scripts, new Attributor(root, { deps: true }));
 	const tree = b.retainer_tree();
 	// The owner of each node: the source module's context variable nearest to it on its chain.
+	// And apart, the nearest variable of the project's code outside the root, which no source
+	// variable may stand in for: what only it holds is a leak this layer cannot name.
 	const owner = new Int32Array(b.node_count).fill(-1);
+	const outside = new Int32Array(b.node_count).fill(-1);
 	for (let i = 1; i < tree.order.length; i++) {
 		const n = tree.order[i];
 		const p = tree.parent[n];
 		const [type, name] = b.edge(tree.via[n]);
 		owner[n] = type === 'context' && owners.is_source_context(p) ? owners.id(p, name) : owner[p];
+		outside[n] = type === 'context' && owners.outside_module(p) !== null ? p : outside[p];
 	}
 	const groups = new Map<string, { owner: number; type: string; bytes: number; nodes: number[] }>();
 	for (let n = 0; n < b.node_count; n++) {
@@ -259,7 +264,10 @@ export async function find_leaks(
 	}
 	let top: { owner: number; type: string; bytes: number; nodes: number[] } | null = null;
 	for (const g of groups.values()) if (!top || g.nodes.length > top.nodes.length) top = g;
-	if (!top) return result;
+	if (!top) {
+		unknown_holder(b, owner, outside, owners, max_id, confirm_calls);
+		return result;
+	}
 	const count = top.nodes.length;
 	result.retained = {
 		type: top.type,
@@ -271,7 +279,36 @@ export async function find_leaks(
 	result.chain = b.path(tree, top.nodes[Math.floor((count - 1) / 2)])?.steps ?? null;
 	if (result.source && result.chain) result.source.path = held_path(result.chain, result.source);
 	result.leaked = result.source !== null && count * 4 >= confirm_calls;
+	if (!result.leaked) unknown_holder(b, owner, outside, owners, max_id, confirm_calls);
 	return result;
+}
+
+/**
+ * Throws `Unknown` when the objects the confirm calls made and no source variable holds are held,
+ * as many as a leak needs, by a variable of the project's code outside the root: the layer cannot
+ * name it, so "no leak" would be a guess.
+ */
+function unknown_holder(
+	b: Snapshot,
+	owner: Int32Array,
+	outside: Int32Array,
+	owners: Owners,
+	max_id: number,
+	confirm_calls: number
+): void {
+	const held = new Map<string, number>();
+	for (let n = 0; n < b.node_count; n++) {
+		if (owner[n] !== -1 || outside[n] === -1 || b.id(n) <= max_id) continue;
+		const t = b.type(n);
+		if (t === 'hidden' || t === 'code' || t === 'synthetic' || t === 'object shape') continue;
+		const m = owners.outside_module(outside[n])!;
+		held.set(m, (held.get(m) ?? 0) + 1);
+	}
+	const top = [...held].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1))[0];
+	if (!top || top[1] * 4 < confirm_calls) return;
+	throw new Unknown(
+		`leak unknown: ${top[1]} objects the confirm calls made are held by a variable of ${top[0]}, outside the root, which the leaks layer cannot name`
+	);
 }
 
 /**
@@ -312,6 +349,7 @@ class Owners {
 	#attributor: Attributor;
 	#closures: Map<number, number[]>;
 	#source_ctx = new Map<number, boolean>();
+	#outside_ctx = new Map<number, string | null>();
 	#ids = new Map<string, number>();
 	#vars: Array<{ ctx: number; variable: string }> = [];
 
@@ -326,6 +364,27 @@ class Owners {
 		const loc = this.#snap.location(fn);
 		const url = loc ? script_url(this.#scripts.get(loc.script)) : undefined;
 		return url && this.#attributor.wants(url) ? url : null;
+	}
+
+	/**
+	 * The module of the project's code outside the root whose function holds the context, or null
+	 * (outside the root: the layer cannot name its variables, see `unknown_holder`).
+	 */
+	outside_module(ctx: number): string | null {
+		let m = this.#outside_ctx.get(ctx);
+		if (m === undefined) {
+			m = null;
+			for (const fn of this.#closures.get(ctx) ?? []) {
+				const loc = this.#snap.location(fn);
+				const url = loc ? script_url(this.#scripts.get(loc.script)) : undefined;
+				if (url && this.#attributor.outside(url)) {
+					m = this.#attributor.module_of(url);
+					break;
+				}
+			}
+			this.#outside_ctx.set(ctx, m);
+		}
+		return m;
 	}
 
 	/** Whether a function of a source module or a dependency (not the bench file or Node) holds it. */

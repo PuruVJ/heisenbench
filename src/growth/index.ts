@@ -29,6 +29,7 @@ import { add_units } from '../units.ts';
 import type { Units } from '../units.ts';
 import { ContractBook } from '../contracts/declare.ts';
 import { svelte_output } from '../loader/svelte.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * Growth (spec 9): a case's input scaled to several sizes (1x / 10x / 100x by default), steps
@@ -698,7 +699,7 @@ export async function run_growth(opts: GrowthOptions): Promise<GrowthReport> {
 	const report: GrowthReport = { schema: GROWTH_SCHEMA, sizes, cases: [], failed };
 	if (cache) {
 		const run = await run_incremental(cache, {
-			files: opts.files.map((f) => relative(root, resolve(f)).split(sep).join('/')),
+			files: opts.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/')),
 			complete: !opts.filter,
 			wanted,
 			verify: opts.cache?.verify ?? 0,

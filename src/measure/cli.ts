@@ -18,6 +18,7 @@ import { measure_points, read_points, write_points } from '../calibrate/points.t
 import { DEFAULT_WEIGHTS_PATH } from '../calibrate/weights.ts';
 import { needs_bench_repo } from '../own.ts';
 import { calibrate_ranges } from '../ranges/index.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * The CLI parts of the plain-build layers and calibration (cli.ts hands these over):
@@ -83,7 +84,7 @@ export async function measure_command(
 		const base = flags.get('base');
 		const pr = flags.get('pr');
 		if (!base || !pr) throw new UsageError('--base <dir> and --pr <dir> are required');
-		const roots = [resolve(base), resolve(pr)];
+		const roots = [canonical_path(base), canonical_path(pr)];
 		const rel = (root: string) =>
 			positional.map((f) => relative(root, resolve(root, f)).split(sep).join('/'));
 		// The files are named once and read on both trees; the PR's are the ones that must exist.

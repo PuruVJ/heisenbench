@@ -198,6 +198,12 @@ charged to the function that called `map`. A byte allocated in a dependency goes
 dependency's function (`acorn@8.18.0/dist/acorn.mjs > Parser`), which the estimate counts too. A
 byte allocated in the bench file or the harness is charged to none of them.
 
+The root is compared by its real path, the way Node names the modules it loads: a root given
+through a symbolic link (macOS `/tmp` is `/private/tmp`) measures as its real path does. A byte
+allocated in the project's own code outside the root (`../shared/lib.ts`), which the count counts
+but this layer cannot charge to a function, makes the case's real bytes unknown: the case gets no
+bytes result and says why in `measure.errors.bytes`, never a real 0 B or an elided function.
+
 ```
 bytes   rank: twenty rows  estimated 16 B, real 907.66 B
 ```
@@ -271,7 +277,9 @@ keys, 20 entries): the two are found with their package, variable, function and 
 do not even grow.
 
 A leak held only by a global property (`globalThis.x = ...`) has no owning variable and is not
-reported. The log line gives the floor next to the growth, and says when a case grew but step 3
+reported. One held by a variable of the project's code outside the root, which this layer cannot
+name, is unknown: the case gets no leaks result and says why in `measure.errors.leaks`, never
+"no leak". The log line gives the floor next to the growth, and says when a case grew but step 3
 found nothing to blame:
 
 ```
