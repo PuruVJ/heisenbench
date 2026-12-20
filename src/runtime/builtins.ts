@@ -28,6 +28,7 @@ type Start = (self: unknown, args: unknown[]) => number;
 
 // Originals captured at load: sizing must not go through the wrappers.
 const object_keys = Object.keys;
+const object_has_own = Object.hasOwn;
 const reflect_apply = Reflect.apply;
 const reflect_construct = Reflect.construct;
 const is_array = Array.isArray;
@@ -215,7 +216,8 @@ export type BuiltinResult = 'new' | 'existing' | 'none';
 
 /**
  * The result of every priced built-in (prices.json). A built-in not listed (a price file under
- * audit can add one) is charged nothing for its result, as if it returned an existing value.
+ * audit can add one) keeps the estimate from its result's shape: an array or string that is not
+ * the receiver or the first argument is charged as new. It may overcharge, never a silent zero.
  * A `new` result that only repeats its input (`'abc'.slice(0)`, a `replace` that matched nothing)
  * is the input itself, and charged nothing either (result_bytes).
  */
@@ -305,7 +307,9 @@ export const BUILTIN_RESULTS: Record<string, BuiltinResult> = {
 export function result_bytes(key: string, self: unknown, args: unknown[], result: unknown): number {
 	// @why a stored array, string or element was counted where it was made (test:
 	// builtin-results.test.ts › a Map get hands back the stored value: no new allocation, no bytes)
-	if (BUILTIN_RESULTS[key] !== 'new') return 0;
+	// @why an unlisted key keeps the shape estimate (test: builtin-results.test.ts › a built-in a
+	// custom price file adds, but the table does not know, is still charged for what it returns)
+	if (object_has_own(BUILTIN_RESULTS, key) && BUILTIN_RESULTS[key] !== 'new') return 0;
 	if (result === self || result === args[0] || result == null) return 0;
 	if (typeof result === 'string') {
 		return SUBSTRINGS.has(key) ? substring_bytes(result.length) : string_bytes(result.length);
