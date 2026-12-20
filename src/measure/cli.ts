@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { UsageError } from '../usage.ts';
 import { write_json } from '../json-out.ts';
-import { relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Report } from '../report.ts';
 import { measure_layers, parse_layers } from './index.ts';
 import { run_child } from './spawn.ts';
@@ -18,6 +18,7 @@ import { measure_points, read_points, write_points } from '../calibrate/points.t
 import { DEFAULT_WEIGHTS_PATH } from '../calibrate/weights.ts';
 import { needs_bench_repo } from '../own.ts';
 import { calibrate_ranges } from '../ranges/index.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * The CLI parts of the plain-build layers and calibration (cli.ts hands these over):
@@ -67,6 +68,19 @@ export async function measure_run(
 	if (out !== null) write_json(out, report);
 }
 
+/**
+ * The bench files of `heisenbench time`, relative to one tree's root (its real path). A file named
+ * by an absolute path is compared by its real path too, so one given through a link (macOS `/tmp`)
+ * is still named from the root it is under, not as `../../tmp/...`.
+ */
+export function tree_files(root: string, files: readonly string[]): string[] {
+	return files.map((f) =>
+		relative(root, isAbsolute(f) ? canonical_path(f) : resolve(root, f))
+			.split(sep)
+			.join('/')
+	);
+}
+
 /** `--time time.json` on `heisenbench diff`: the time table to append, or ''. */
 export function time_section(flags: Flags): string {
 	const path = flags.get('time');
@@ -83,9 +97,8 @@ export async function measure_command(
 		const base = flags.get('base');
 		const pr = flags.get('pr');
 		if (!base || !pr) throw new UsageError('--base <dir> and --pr <dir> are required');
-		const roots = [resolve(base), resolve(pr)];
-		const rel = (root: string) =>
-			positional.map((f) => relative(root, resolve(root, f)).split(sep).join('/'));
+		const roots = [canonical_path(base), canonical_path(pr)];
+		const rel = (root: string) => tree_files(root, positional);
 		// The files are named once and read on both trees; the PR's are the ones that must exist.
 		for (const f of positional)
 			if (!existsSync(resolve(roots[1], f))) throw new UsageError(`no such file in --pr: ${f}`);

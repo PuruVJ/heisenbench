@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { relative, resolve, sep } from 'node:path';
+import { relative, sep } from 'node:path';
 import { run_benches } from '../runner.ts';
 import { OP_KINDS, load_prices } from '../prices.ts';
 import type { Prices } from '../prices.ts';
@@ -11,6 +11,7 @@ import type { CaseResult } from '../measure/child.ts';
 import type { TimeStats } from '../measure/time.ts';
 import { nnls, r_squared } from './nnls.ts';
 import { package_url } from '../own.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * Steps -> nanoseconds (spec 6). A corpus of bench cases is counted (instrumented, in this
@@ -172,9 +173,9 @@ export interface MeasureCorpusOptions {
 
 /** Count every corpus case here and time it in a plain child. */
 export async function measure_corpus(o: MeasureCorpusOptions): Promise<CorpusPoint[]> {
-	const root = resolve(o.root);
+	const root = canonical_path(o.root);
 	const report = await run_benches({ files: o.files, root, filter: o.filter, sha: null });
-	const files = o.files.map((f) => relative(root, resolve(f)).split(sep).join('/'));
+	const files = o.files.map((f) => relative(root, canonical_path(f)).split(sep).join('/'));
 	const times = new Map<string, number[]>();
 	for (let r = 0; r < (o.repeats ?? 3); r++) {
 		const res = await run_child<Array<CaseResult<TimeStats>>>({

@@ -16,6 +16,7 @@ import { GENERATION, guess_format } from '../loader/core.ts';
 import { register_source_resolve } from '../loader/resolve.ts';
 import { svelte_output } from '../loader/svelte.ts';
 import { OWN_DIR } from '../own.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * The plain build: the code as it ships, for the layers that need the real engine (time, real
@@ -53,11 +54,20 @@ export interface PlainConfig {
 }
 
 export function is_plain_source(path: string, roots: readonly string[]): boolean {
+	return (
+		is_project_source(path) && roots.some((r) => path.startsWith(r.endsWith(sep) ? r : r + sep))
+	);
+}
+
+/**
+ * A module of the project's own code, wherever it is (not a dependency, a bench file, a `.d.ts`
+ * or Heisenbench's own): what the counting build counts as the project's, under the root or not.
+ */
+export function is_project_source(path: string): boolean {
 	if (path.startsWith(HEISENBENCH_DIR)) return false;
 	if (path.includes(`${sep}node_modules${sep}`)) return false;
 	if (path.endsWith('.d.ts') || path.includes('.bench.')) return false;
-	if (!EXTENSIONS.some((e) => path.endsWith(e))) return false;
-	return roots.some((r) => path.startsWith(r.endsWith(sep) ? r : r + sep));
+	return EXTENSIONS.some((e) => path.endsWith(e));
 }
 
 /** A module of a dependency the counting build counts (an ES module of a package, not Heisenbench's). */
@@ -119,11 +129,13 @@ let installed: PlainConfig | null = null;
 
 /** Load every module under the roots as the plain build (in this thread). Once per process. */
 export function register_plain(config: PlainConfig): void {
+	// the roots as Node names the modules under them (canonical.ts)
+	const roots = config.roots.map(canonical_path);
 	if (installed) {
-		for (const r of config.roots) if (!installed.roots.includes(r)) installed.roots.push(r);
+		for (const r of roots) if (!installed.roots.includes(r)) installed.roots.push(r);
 		return;
 	}
-	const cfg: PlainConfig = { roots: [...config.roots], svelte: svelte_output(config.svelte) };
+	const cfg: PlainConfig = { roots, svelte: svelte_output(config.svelte) };
 	installed = cfg;
 	register_source_resolve();
 	registerHooks({

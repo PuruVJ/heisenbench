@@ -13,9 +13,12 @@ import type { Check, VerifyLayer, VerifyRow } from './types.ts';
  *
  *   steps     extra loop, extra allocation, quadratic helper; rename, comments, reorder, formatting;
  *             a stored array copied on every read; a bigger stored array a Map hands back
- *   elision   an allocation the engine removes: counted, shown, never called a regression
+ *   elision   an allocation the engine removes: counted, shown, never called a regression; one it
+ *             keeps, measured through a root given as a symbolic link: real bytes, not 0 B elided;
+ *             one in a sibling workspace package outside the root: unknown, noted, not 0 B elided
  *   leak      a module-level array that keeps every row; its twin keeps only the last. A closure
- *             cache keyed by the row object; its twin is keyed by row id (twenty entries)
+ *             cache keyed by the row object; its twin is keyed by row id (twenty entries). The
+ *             first again through a root given as a symbolic link
  *   engine    shape order, int -> double, delete, megamorphic access; their same-line twins; no-ops
  *   growth    linear -> quadratic; a constant factor that is not a class change
  *   contract  a function declared linear that is quadratic: broken, with its class and line; a

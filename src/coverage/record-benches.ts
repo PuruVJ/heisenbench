@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { cases, set_current_file } from '../bench.ts';
 import { import_bench_file } from '../fresh.ts';
@@ -7,6 +7,7 @@ import { one_line } from '../report.ts';
 import type { LoadError } from '../report.ts';
 import { recorder } from './recorder.ts';
 import { register_record_hooks } from './replay-run.ts';
+import { canonical_path } from '../canonical.ts';
 
 /*
  * Bench cases as a source of recorded calls (`heisenbench record`). A test run is not the only
@@ -43,7 +44,7 @@ export interface Recorded {
 
 /** Run every case of `files` once with the recorder on. */
 export async function record_benches(o: RecordBenchesOptions): Promise<Recorded> {
-	const root = resolve(o.root);
+	const root = canonical_path(o.root);
 	const log = o.log ?? (() => {});
 	register_record_hooks(
 		new Map(
@@ -60,7 +61,7 @@ export async function record_benches(o: RecordBenchesOptions): Promise<Recorded>
 	const start = cases().length;
 	const unloaded: LoadError[] = [];
 	for (const f of o.files) {
-		const abs = resolve(f);
+		const abs = canonical_path(f);
 		const file = relative(root, abs).split(sep).join('/');
 		set_current_file(file);
 		try {

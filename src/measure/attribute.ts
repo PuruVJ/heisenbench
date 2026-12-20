@@ -4,11 +4,13 @@ import { module_id, module_specifier } from '../transform/index.ts';
 import { instrument } from '../transform/instrument.ts';
 import { load_prices } from '../prices.ts';
 import type { FunctionMeta } from '../meta.ts';
+import { canonical_path } from '../canonical.ts';
 import {
 	executed_code,
 	is_commonjs_source,
 	is_dependency_source,
-	is_plain_source
+	is_plain_source,
+	is_project_source
 } from './plain.ts';
 
 /*
@@ -20,6 +22,12 @@ import {
  * code V8 runs (TS stripped to whitespace, .svelte compiled), so the function is the innermost one
  * whose start is at or before the position and whose last line is at or after it.
  */
+
+/**
+ * A layer could not see what it measures (code outside the root holds it): the case's result is
+ * unknown, and the layer says why in the case's `measure.notes`, never as a measured zero.
+ */
+export class Unknown extends Error {}
 
 export interface FunctionRef {
 	/** `module > path`, the counting report's function id. */
@@ -45,7 +53,8 @@ export class Attributor {
 	deps: boolean;
 
 	constructor(root: string, o: { deps?: boolean } = {}) {
-		this.root = root;
+		// V8 reports scripts by the real paths Node loaded them from (canonical.ts)
+		this.root = canonical_path(root);
 		this.deps = o.deps ?? false;
 	}
 
@@ -57,6 +66,22 @@ export class Attributor {
 		if (!url.startsWith('file:')) return false;
 		const path = fileURLToPath(url);
 		return is_plain_source(path, [this.root]) || (this.deps && is_dependency_source(path));
+	}
+
+	/**
+	 * True for a script URL of the project's own code that the counting build counts but this
+	 * attributor cannot place, because it is outside the root (`../shared/lib.ts`). What runs
+	 * there is not a function this layer knows: its bytes or holders are unknown, never none.
+	 */
+	outside(url: string): boolean {
+		if (!url.startsWith('file:')) return false;
+		const path = fileURLToPath(url);
+		return is_project_source(path) && !is_plain_source(path, [this.root]);
+	}
+
+	/** The module id of a script URL, as the counting report names it (`../shared/lib.ts` too). */
+	module_of(url: string): string {
+		return module_id(fileURLToPath(url), this.root);
 	}
 
 	#index(url: string): ModuleIndex | null {
