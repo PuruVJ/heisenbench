@@ -532,5 +532,5 @@ test('a case awaiting outside work goes on at the same point among its own fake 
 		by_name(await heisenbench(root, ['run', 'race.bench.ts']))
 	];
 	const first = runs[0].get('awaits a sleep that is due when the window opens')!;
-	for (const r of runs) for (const [name, c] of r) counts_own_work(c, first.totals.steps);
+	for (const r of runs) for (const c of r.values()) counts_own_work(c, first.totals.steps);
 });
