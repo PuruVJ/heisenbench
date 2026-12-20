@@ -73,12 +73,16 @@ const WORK = {
 	awaited: `{${item('timer', 'setup', true, true)}}`
 };
 
-/** One call, three runs (record and two measured), no timeouts: every order of real callbacks. */
+/**
+ * One call, three runs (record and two measured), no timeouts: every order of real callbacks.
+ * `setup_awaits`: setup waits on a real event of its own after it starts its work.
+ */
 const window = (
 	design: string,
 	shape: string,
 	work: string,
-	bugs = '{}'
+	bugs = '{}',
+	setup_awaits = false
 ): Record<string, string> => ({
 	Design: `"${design}"`,
 	Shape: `"${shape}"`,
@@ -86,7 +90,7 @@ const window = (
 	Calls: '{e1}',
 	Runs: '3',
 	Timeouts: 'FALSE',
-	SetupAwaits: 'FALSE',
+	SetupAwaits: setup_awaits ? 'TRUE' : 'FALSE',
 	Throws: 'FALSE',
 	AfterTimeout: '"release"',
 	Bugs: bugs
@@ -130,7 +134,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('main', 'timers', WORK.setup_timer),
 		holds: but('SameOnEveryRun', 'OwnWorkOnly'),
-		states: 456,
+		states: 273,
 		fails: [
 			{ invariant: 'SameOnEveryRun', why: I41 },
 			{ invariant: 'OwnWorkOnly', why: I41 }
@@ -140,9 +144,8 @@ const CHECKS: Check[] = [
 		name: 'window: outside work of each kind and place, main',
 		model: 'MeasuringWindow',
 		constants: window('main', 'timers', WORK.kinds),
-		// the other properties hold here too (99,351 states, about 20 s): the setup-timer check covers them
-		holds: [],
-		states: 0,
+		holds: but('SameOnEveryRun', 'OwnWorkOnly'),
+		states: 75832,
 		fails: [
 			{ invariant: 'SameOnEveryRun', why: I41 },
 			{ invariant: 'OwnWorkOnly', why: I41 }
@@ -153,7 +156,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('main', 'kept', WORK.none),
 		holds: but('SameOnEveryRun'),
-		states: 311,
+		states: 229,
 		fails: [
 			{
 				invariant: 'SameOnEveryRun',
@@ -166,11 +169,13 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('main', 'awaits', WORK.awaited),
 		holds: but('SameOnEveryRun', 'OwnWorkOnly'),
-		states: 211,
+		states: 66,
+		// setup returns with the read still pending, so the read always lands inside the window
+		own_ok: false,
 		fails: [
 			{
 				invariant: 'SameOnEveryRun',
-				why: `${I41}; the case's fake timer runs before or after the read, by the real clock`
+				why: `${I41}; every ok count holds the work setup chained on the read, and the case's fake timer runs before or after the read by the real clock`
 			},
 			{
 				invariant: 'OwnWorkOnly',
@@ -179,11 +184,28 @@ const CHECKS: Check[] = [
 		]
 	},
 	{
+		name: 'window: the case awaits work its setup started, setup then waits on a real event, main',
+		model: 'MeasuringWindow',
+		constants: window('main', 'awaits', WORK.awaited, '{}', true),
+		holds: but('SameOnEveryRun', 'OwnWorkOnly'),
+		states: 198,
+		fails: [
+			{
+				invariant: 'SameOnEveryRun',
+				why: `${I41}; the read lands before the window (an ok count of the case's own work) or inside it (counted), by the real clock`
+			},
+			{
+				invariant: 'OwnWorkOnly',
+				why: `${I41}; the work setup chained on the read is counted when the read lands inside the window`
+			}
+		]
+	},
+	{
 		name: 'guard: two calls, a setup that times out, a throw, main',
 		model: 'MeasuringWindow',
 		constants: guard('main'),
 		holds: but('SameOnEveryRun', 'OwnWorkOnly', 'NoStrayCode'),
-		states: 333,
+		states: 305,
 		fails: [
 			{ invariant: 'NoStrayCode', why: I59 },
 			{
@@ -203,7 +225,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('pr56', 'timers', WORK.setup_timer),
 		holds: ALL,
-		states: 148,
+		states: 74,
 		fails: []
 	},
 	{
@@ -211,7 +233,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('pr56', 'timers', WORK.kinds),
 		holds: ALL,
-		states: 24453,
+		states: 18152,
 		fails: []
 	},
 	{
@@ -219,7 +241,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('pr56', 'kept', WORK.none),
 		holds: ALL,
-		states: 21,
+		states: 18,
 		fails: []
 	},
 	{
@@ -227,15 +249,30 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('pr56', 'awaits', WORK.awaited),
 		holds: but('NoFalseStuck'),
-		states: 45,
-		fails: [{ invariant: 'NoFalseStuck', why: R1 }]
+		states: 10,
+		// setup returns with the read still pending: it is held, so the case fails every time
+		own_ok: false,
+		fails: [{ invariant: 'NoFalseStuck', why: `${R1}, in every order` }]
+	},
+	{
+		name: 'window: the case awaits work its setup started, setup then waits on a real event, PR #56',
+		model: 'MeasuringWindow',
+		constants: window('pr56', 'awaits', WORK.awaited, '{}', true),
+		holds: but('NoFalseStuck'),
+		states: 42,
+		fails: [
+			{
+				invariant: 'NoFalseStuck',
+				why: `${R1}, when the read lands after the window opens; before it, the case is ok: which one, by the real clock`
+			}
+		]
 	},
 	{
 		name: 'guard: two calls, a setup that times out, a throw, PR #56',
 		model: 'MeasuringWindow',
 		constants: guard('pr56'),
 		holds: but('NoStrayCode'),
-		states: 309,
+		states: 285,
 		fails: [
 			{ invariant: 'NoStrayCode', why: `${I59} (PR #56 holds its callback, so no count moves)` }
 		]
@@ -247,7 +284,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('pr56_release', 'awaits', WORK.awaited),
 		holds: but('SameOnEveryRun'),
-		states: 87,
+		states: 66,
 		fails: [
 			{
 				invariant: 'SameOnEveryRun',
@@ -260,7 +297,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: window('pr56_release', 'timers', WORK.kinds),
 		holds: ALL,
-		states: 24453,
+		states: 18152,
 		fails: []
 	},
 	{
@@ -286,7 +323,7 @@ const CHECKS: Check[] = [
 		model: 'MeasuringWindow',
 		constants: guard('pr56', '{}', 'refuse_later_calls'),
 		holds: ALL,
-		states: 129,
+		states: 121,
 		fails: []
 	},
 
@@ -294,7 +331,9 @@ const CHECKS: Check[] = [
 	{
 		name: 'planted root_only_guard: only another root is refused (before PR #54)',
 		model: 'MeasuringWindow',
-		constants: guard('pr56', '{"root_only_guard"}'),
+		// on main, where the bug was: PR #56 holds the second setup's real wait while the first
+		// window is open, so there the two windows never overlap and the globals come back
+		constants: guard('main', '{"root_only_guard"}'),
 		holds: [],
 		states: 0,
 		fails: [
@@ -403,6 +442,10 @@ function trace_text(result: CheckResult, vars: string[], full: boolean): string 
 
 const args = process.argv.slice(2);
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+if (args.includes('--only') && (!only || only.startsWith('--'))) {
+	console.error('formal: --only needs a value, a piece of a check name');
+	process.exit(2);
+}
 const full = args.includes('--trace');
 const modules = read_modules();
 let bad = 0;
@@ -410,7 +453,7 @@ let total_ms = 0;
 for (const c of CHECKS) {
 	if (only && !c.name.includes(only)) continue;
 	if (c.holds.length > 0) {
-		const { result, ms } = run_one(c, ['TypeOK', ...c.holds], modules);
+		const { result, vars, ms } = run_one(c, ['TypeOK', ...c.holds], modules);
 		total_ms += ms;
 		const ok = result.status === 'ok' && result.distinct === c.states;
 		if (!ok) bad++;
@@ -424,9 +467,7 @@ for (const c of CHECKS) {
 			`${ok ? 'ok  ' : 'BAD '} ${c.name}\n      ${what}: ${c.holds.join(', ')} (${result.distinct} states, ${Math.round(ms)} ms)`
 		);
 		if (result.status !== 'ok' && result.trace)
-			console.log(
-				'      ' + trace_text(result, run_one(c, ['TypeOK', ...c.holds], modules).vars, full)
-			);
+			console.log('      ' + trace_text(result, vars, full));
 	}
 	if (c.holds.length > 0) {
 		const want = c.own_ok ?? true;

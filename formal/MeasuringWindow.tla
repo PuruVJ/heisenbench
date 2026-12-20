@@ -6,7 +6,10 @@
 \*
 \* One step is one stretch of synchronous code between two awaits: other code (a real timer, an
 \* IO callback, another call) can run between two steps and never inside one. Where the code has
-\* no real turn between two parts, they are one step, and the comment on it says why.
+\* no real turn between two parts, they are one step, and the comment on it says why. Where two
+\* steps are apart only by microtasks (an await of a promise that settles without a real event),
+\* the model keeps them apart but lets no real callback run between them: `pc = "open"` is such a
+\* place (see RealTurn).
 \*
 \* Design picks the code:
 \*   "main"          main at 677f1de: settle turns the real loop, and any real callback left by
@@ -30,7 +33,8 @@ CONSTANTS
     \* work a and clears T).
     Shape,
     \* What each run's outside code leaves running, a set of
-    \* [kind |-> "timer" (setTimeout, setInterval, setImmediate, fs, fetch: what PR #56 holds) or
+    \* [kind |-> "timer" (setTimeout, setImmediate, fs, fetch: what PR #56 holds; each item fires
+    \*           once, so no setInterval) or
     \*           "stream" (a socket, a worker message, zlib: what PR #56 can only see),
     \*  from |-> "top" (the fresh copy's top level), "setup" or "teardown",
     \*  res  |-> it resolves the promise the "awaits" case waits on,
@@ -81,7 +85,7 @@ Zero == [t \in Tags |-> 0]
 Charge(c, t) == [c EXCEPT ![t] = @ + 1]
 
 \* Between taking the guard and releasing it.
-Measuring == {"fresh", "setup", "setup_wait", "open", "settle", "teardown", "done"}
+Measuring == {"fresh", "setup", "setup_wait", "drain", "open", "settle", "done"}
 \* The runs the self-check compares: the two measured runs (or the only run).
 Measured == IF Runs >= 3 THEN {Runs - 1, Runs} ELSE {Runs}
 
@@ -94,6 +98,16 @@ Seen == Pr56 /\ ~Bug("no_seen_layer")
 KeptToFake == Pr56 /\ ~Bug("kept_to_real")
 
 AnyOpen == \E c \in Calls : open[c]
+
+\* A real turn of the event loop can come now: no call is between the end of its setup and its
+\* det.open. In src/runner.ts run_once, `await outside('setup', ...)` goes through `within`
+\* (Promise.race(...).finally(...)): when setup itself waits on nothing real, or once its own wait
+\* has resumed, only microtasks run from setup's return to rt.reset() and det.open. So no real
+\* callback (Fire), no real timer (TimesOut) and no settle turn runs while a call is at "open".
+\* pr56_drain's wait really awaits, so it is its own place, "drain", where real turns come.
+RealTurn == ~\E c \in Calls : pc[c] = "open"
+\* Where setup's code ends: pr56_drain waits for this call's outside work first.
+AfterSetup == IF Design = "pr56_drain" THEN "drain" ELSE "open"
 
 Item(e, w) == [kind |-> w.kind, from |-> w.from, res |-> w.res, work |-> w.work, call |-> e,
                run |-> run[e]]
@@ -165,8 +179,12 @@ EnterSet(e) ==
     /\ UNCHANGED <<run, poisoned, open, globals, saved, count, snap, failed, result, pend, fake,
                    casest, resolved, foreign, falsestuck, stray>>
 
-\* fresh_copy: the import runs the bench file's top level again, which may leave real work.
+\* fresh_copy: the import reads the file (real IO, so real turns come before it), then runs the
+\* bench file's top level again, which may leave real work. Bound: the model lets a real turn
+\* come between the top level and setup's synchronous part, which the code may not have; nothing
+\* counted depends on it, since both run outside every window.
 Fresh(e) ==
+    /\ RealTurn
     /\ pc[e] = "fresh"
     /\ pend' = pend \cup Leaves(e, "top")
     /\ pc' = [pc EXCEPT ![e] = "setup"]
@@ -180,7 +198,7 @@ Setup(e) ==
     /\ pend' = pend \cup Leaves(e, "setup")
                     \cup (IF SetupAwaits THEN {SetupAwaitItem(e)} ELSE {})
     /\ resolved' = [resolved EXCEPT ![e] = ~\E w \in Work : w.res]
-    /\ pc' = [pc EXCEPT ![e] = IF SetupAwaits THEN "setup_wait" ELSE "open"]
+    /\ pc' = [pc EXCEPT ![e] = IF SetupAwaits THEN "setup_wait" ELSE AfterSetup]
     /\ UNCHANGED <<run, busy, poisoned, open, globals, saved, count, snap, failed, result, fake,
                    casest, foreign, falsestuck, stray>>
 
@@ -188,6 +206,7 @@ Setup(e) ==
 \* call goes on. The setup's own await is still pending and will run its code later (#59).
 TimesOut(e) ==
     /\ Timeouts
+    /\ RealTurn
     /\ pc[e] = "setup_wait"
     /\ failed' = [failed EXCEPT ![e] = TRUE]
     /\ poisoned' = (poisoned \/ AfterTimeout = "refuse_later_calls")
@@ -195,14 +214,22 @@ TimesOut(e) ==
     /\ UNCHANGED <<run, busy, open, globals, saved, count, snap, result, pend, fake, casest,
                    resolved, foreign, stray, falsestuck>>
 
+\* pr56_drain: wait (real turns come) until every piece of work this call's outside code started
+\* has run. The wait's promise settles in the last such callback's microtasks, so from here to
+\* det.open no real turn comes ("open").
+Drain(e) ==
+    /\ pc[e] = "drain"
+    /\ ~\E i \in pend : i.call = e /\ i.from \in {"top", "setup", "teardown"}
+    /\ pc' = [pc EXCEPT ![e] = "open"]
+    /\ UNCHANGED <<run, busy, poisoned, open, globals, saved, count, snap, failed, result, pend, fake,
+                   casest, resolved, foreign, falsestuck, stray>>
+
 \* rt.reset(), det.open (saves and patches the globals), builtins.install, then
 \* `Promise.resolve().then(() => c.fn(ctx))` and the first await of settle. The case's first part
 \* runs as a microtask before settle's first real turn, and an awaited promise that has already
 \* settled resumes in the same microtask drain: one step, no real callback between.
 Open(e) ==
     /\ pc[e] = "open"
-    /\ Design = "pr56_drain" =>
-           ~\E i \in pend : i.call = e /\ i.from \in {"top", "setup", "teardown"}
     /\ open' = [open EXCEPT ![e] = TRUE]
     /\ saved' = [saved EXCEPT ![e] = globals]
     /\ globals' = e
@@ -238,6 +265,7 @@ Open(e) ==
 \* them, so what runs outside every window is dropped there). A promise it resolves resumes its
 \* waiters in the same microtask drain.
 Fire(i) ==
+    /\ RealTurn
     /\ i \in pend
     /\ Fireable(i)
     /\ pend' = pend \ {i}
@@ -251,21 +279,28 @@ Fire(i) ==
                  ELSE IF i.work /\ ~uncounted THEN Charge(count, <<e, "out">>)
                  ELSE count
        IN /\ count' = IF wakes THEN Charge(c1, <<e, "a">>) ELSE c1
-          /\ pc' = IF resumes_setup THEN [pc EXCEPT ![e] = "open"] ELSE pc
+          \* setup resumes and returns; `within` and `outside` settle in microtasks
+          /\ pc' = IF resumes_setup THEN [pc EXCEPT ![e] = AfterSetup] ELSE pc
           /\ stray' = (stray \/ (is_stray /\ \E c \in Calls \ {e} : pc[c] \in Measuring))
           /\ resolved' = IF i.res /\ i.run = run[e] THEN [resolved EXCEPT ![e] = TRUE]
                          ELSE resolved
           /\ casest' = IF wakes THEN [casest EXCEPT ![e] = "finished"] ELSE casest
           /\ fake' = IF wakes THEN [fake EXCEPT ![e] = @ \ {"T"}] ELSE fake
-          \* the hook marks the callback, and every step until the next event-loop callback
-          /\ foreign' = IF Seen /\ i.kind = "stream"
+          \* the hook marks the callback, and every step until the next event-loop callback; a
+          \* measured run fails only when the marked steps are more than zero (foreign_steps > 0),
+          \* so a callback that runs no counted code is not flagged
+          /\ foreign' = IF Seen /\ i.kind = "stream" /\ i.work
                         THEN [c \in Calls |-> foreign[c] \/ open[c]]
                         ELSE foreign
     /\ UNCHANGED <<run, busy, poisoned, open, globals, saved, snap, failed, result, falsestuck>>
 
-\* det.close (puts back what this call's open saved), builtins.uninstall, then rt.snapshot(): no
-\* await between them, so the close and the snapshot are one step. A measured run fails when the
-\* case got stuck or when PR #56's hook saw outside steps (the recording run is exempt).
+\* builtins.uninstall, det.close (puts back what this call's open saved), rt.snapshot(), then
+\* teardown's synchronous part: `outside('teardown', ...)` calls teardown before its first await.
+\* No await between them, so they are one step. Teardown here waits on nothing real, so its
+\* `within` settles in microtasks and the next run starts (its fresh import reads the file: the
+\* next real turn); a failed run throws after its teardown, so no further run. A measured run
+\* fails when the case got stuck or when PR #56's hook saw outside steps (the recording run is
+\* exempt).
 Close(e, stuck) ==
     /\ open' = [open EXCEPT ![e] = FALSE]
     /\ globals' = saved[e]
@@ -275,11 +310,17 @@ Close(e, stuck) ==
                       (stuck /\ \E i \in pend : i.res /\ i.call = e /\ i.run = run[e]))
     /\ casest' = [casest EXCEPT ![e] = "idle"]
     /\ fake' = [fake EXCEPT ![e] = {}]
-    /\ pc' = [pc EXCEPT ![e] = "teardown"]
-    /\ UNCHANGED <<count, run, busy, poisoned, saved, result, pend, resolved, foreign, stray>>
+    /\ pend' = pend \cup Leaves(e, "teardown")
+    /\ IF run[e] < Runs /\ ~failed'[e]
+       THEN /\ run' = [run EXCEPT ![e] = @ + 1]
+            /\ pc' = [pc EXCEPT ![e] = "fresh"]
+       ELSE /\ pc' = [pc EXCEPT ![e] = "done"]
+            /\ UNCHANGED run
+    /\ UNCHANGED <<count, busy, poisoned, saved, result, resolved, foreign, stray>>
 
 \* One turn of settle after its real setImmediate: the next fake timer runs.
 SettleTimer(e) ==
+    /\ RealTurn
     /\ pc[e] = "settle"
     /\ fake[e] # {}
     /\ LET t == CHOOSE x \in fake[e] : TRUE IN
@@ -300,24 +341,12 @@ SettleDone(e) ==
 \* real work comes due within idle_limit (1000) turns, so a case is stuck only when no pending
 \* real callback can run.
 SettleStuck(e) ==
+    /\ RealTurn
     /\ pc[e] = "settle"
     /\ fake[e] = {}
     /\ casest[e] # "finished"
     /\ ~\E i \in pend : Fireable(i)
     /\ Close(e, TRUE)
-
-\* teardown's synchronous part leaves its work; then the next run, or the case is done (a failed
-\* run throws after its teardown, so no further run).
-Teardown(e) ==
-    /\ pc[e] = "teardown"
-    /\ pend' = pend \cup Leaves(e, "teardown")
-    /\ IF run[e] < Runs /\ ~failed[e]
-       THEN /\ run' = [run EXCEPT ![e] = @ + 1]
-            /\ pc' = [pc EXCEPT ![e] = "fresh"]
-       ELSE /\ pc' = [pc EXCEPT ![e] = "done"]
-            /\ UNCHANGED run
-    /\ UNCHANGED <<busy, poisoned, open, globals, saved, count, snap, failed, result, fake, casest,
-                   resolved, foreign, falsestuck, stray>>
 
 Stable(e) == \A r1, r2 \in Measured : snap[e][r1] = snap[e][r2]
 
@@ -345,8 +374,8 @@ RealCallback == \E i \in pend : Fire(i)
 
 Next ==
     \/ \E e \in Calls :
-        \/ Enter(e) \/ EnterSet(e) \/ Fresh(e) \/ Setup(e) \/ TimesOut(e) \/ Open(e)
-        \/ SettleTimer(e) \/ SettleDone(e) \/ SettleStuck(e) \/ Teardown(e) \/ Finish(e)
+        \/ Enter(e) \/ EnterSet(e) \/ Fresh(e) \/ Setup(e) \/ TimesOut(e) \/ Drain(e) \/ Open(e)
+        \/ SettleTimer(e) \/ SettleDone(e) \/ SettleStuck(e) \/ Finish(e)
         \/ ThrowAtEnd(e)
     \/ RealCallback
 
