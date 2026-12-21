@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze_audit, audit_case, drifts, kind_of, kind_steps } from '../src/audit/fit.ts';
+import {
+	analyze_audit,
+	audit_case,
+	drifts,
+	EXPLAINED,
+	fit_engine,
+	fit_relative,
+	kind_of,
+	kind_steps
+} from '../src/audit/fit.ts';
 import type { AuditInput } from '../src/audit/fit.ts';
 import { render_audit } from '../src/audit/markdown.ts';
 import { load_prices, n_log_n } from '../src/prices.ts';
@@ -151,6 +160,208 @@ test('audit: a bent round cannot make a finding the others do not', () => {
 	assert.equal(audit_case(i, prices.prices).suspect, null);
 });
 
+/** Steps of each size of an input, as the audit prices them. */
+function steps_of(i: AuditInput): number[] {
+	return i.units.map((u) => [...kind_steps(u, prices.prices).values()].reduce((a, b) => a + b, 0));
+}
+
+test('audit: a bent round that only a cost per call explains abstains, the others still decide', () => {
+	// One round's 1x timed 5x slow: a cost per call (ns = c + t * steps) then fits that round
+	// better than any price, so no price is blamed in it. It used to clear the case.
+	const i = bent(input('page: built with +=', old_joins, 1, 0.03, 3), 0, 0, 5);
+	const c = audit_case(i, prices.prices);
+	assert.equal(c.suspect?.kind, 'dyn.string_char');
+});
+
+test('audit: a bent round that only a slower engine explains abstains, the others still decide', () => {
+	// One round's time grows as steps^1.2: the engine model fits it, no price does.
+	const i = input('page: built with +=', old_joins, 1, 0.03, 3);
+	const steps = steps_of(i);
+	const r0 = steps.map((s) => i.rounds[0][0] * (s / steps[0]) ** 1.2);
+	const c = audit_case({ ...i, rounds: [r0, i.rounds[1], i.rounds[2]] }, prices.prices);
+	assert.equal(c.suspect?.kind, 'dyn.string_char');
+});
+
+test('audit: the CLI answer key run that failed on a busy runner now finds the join price', () => {
+	// test/audit-key.test.ts's page under the old join prices: its counted units, and the rounds
+	// of two runs beside 24 busy processes on 16 Linux cores that found nothing (#69). In each, one
+	// round has 1x about 3x slow, and a cost per call explains that round.
+	const units: Units[] = [1, 10, 100].map((k) => ({
+		alloc: 80 * k + 1,
+		assign: 40 * k + 2,
+		concat: 40 * k + 1,
+		'dyn.string_char': [99540, 9006000, 905388600][Math.log10(k)],
+		iter_init: 1,
+		iter_step: 40 * k,
+		prop_read: 120 * k,
+		template: 120 * k
+	}));
+	const page = (rounds: number[][]): AuditInput => ({
+		file: 'lib.bench.ts',
+		name: 'render_page: a list page built with +=',
+		sizes: SIZES,
+		units,
+		rounds
+	});
+	for (const rounds of [
+		[
+			[3742, 24977, 247001],
+			[3326, 25513, 464884],
+			[11677, 24761, 251305]
+		],
+		[
+			[4122, 28178, 322974],
+			[16461, 33181, 298407],
+			[4228, 35065, 287883]
+		]
+	]) {
+		assert.equal(audit_case(page(rounds), prices.prices).suspect?.kind, 'dyn.string_char');
+	}
+});
+
+test('audit: rounds that only a cost per call explains leave no vote, so no finding', () => {
+	// Every round bent the same way: nothing votes, nothing is found.
+	let i = input('page: built with +=', old_joins, 1, 0.03, 3);
+	for (let r = 0; r < 3; r++) i = bent(i, r, 0, 5);
+	assert.equal(audit_case(i, prices.prices).suspect, null);
+	// Two of three abstain: one vote is not enough.
+	const two = bent(bent(input('page: built with +=', old_joins, 1, 0.03, 3), 0, 0, 5), 1, 0, 5);
+	assert.equal(audit_case(two, prices.prices).suspect, null);
+});
+
+test('audit: noisy rounds of an engine that slows per step, which it explains case-wide, are not a price', () => {
+	// Right prices, time ~ steps^1.082 (inside ENGINE_GROWTH), 9% noise, 3 rounds. One round the
+	// engine explains abstains; the two noisy ones each blame the joins on their own. Across the
+	// rounds the engine (or a constant) leaves at most EXPLAINED of the steps model's error: that
+	// is the engine, not a price.
+	const i: AuditInput = {
+		file: 'synthetic.bench.ts',
+		name: 'engine: slows per step, noisy',
+		sizes: SIZES,
+		units: SIZES.map((k) => ({
+			...ops(k, OPS),
+			'dyn.string_char': Math.floor((2031 * k * k) / 20) + 1
+		})),
+		rounds: [
+			[373, 4188, 61744],
+			[370, 4841, 66864],
+			[387, 3928, 75137]
+		]
+	};
+	const c = audit_case(i, prices.prices);
+	assert.equal(c.suspect, null, `blamed ${c.suspect?.kind} ${c.suspect?.factor}x`);
+	assert.equal(c.explained_by, 'engine');
+});
+
+test('audit: a case the engine explains case-wide by exactly EXPLAINED is not a price', () => {
+	// Joins charged 5x what the engine pays for them, and time a little off the steps: three equal
+	// rounds blame the joins, and the engine leaves exactly EXPLAINED of the steps model's error.
+	// At the line the case is the engine's; just past it, the joins are named.
+	const units = SIZES.map((k) => ({ ...ops(k, OPS), 'dyn.string_char': 1200 * k * k }));
+	const at = [2156.199650560143, 21669.965056014265, 272046.5056014266];
+	const steps = units.map((u) =>
+		[...kind_steps(u, prices.prices).values()].reduce((a, b) => a + b, 0)
+	);
+	const plain = (ns: number[]): number =>
+		Math.min(
+			fit_relative(
+				steps.map((s) => [1, s]),
+				ns
+			).rss,
+			fit_engine(steps, ns).rss
+		) /
+		fit_relative(
+			steps.map((s) => [s]),
+			ns
+		).rss;
+	const page = (ns: number[]): AuditInput => ({
+		file: 'synthetic.bench.ts',
+		name: 'page: at the line',
+		sizes: SIZES,
+		units,
+		rounds: [ns, ns, ns]
+	});
+	assert.equal(plain(at), EXPLAINED);
+	const c = audit_case(page(at), prices.prices);
+	assert.equal(c.suspect, null, `blamed ${c.suspect?.kind} ${c.suspect?.factor}x`);
+	assert.equal(c.explained_by, 'engine');
+	const past = [at[0], at[1], at[2] * 0.999];
+	assert.ok(plain(past) > EXPLAINED);
+	assert.equal(audit_case(page(past), prices.prices).suspect?.kind, 'dyn.string_char');
+});
+
+/**
+ * A case where two kinds grow apart from the rest: joins (n^2) and a sort (n log n), and the
+ * times of engines that charge each its price times `joins` and `sort`.
+ */
+function two_prices(): {
+	input: (rounds: number[][]) => AuditInput;
+	ns: (j: number, s: number) => number[];
+} {
+	const units = SIZES.map((k) => {
+		const n = 2000 * k;
+		return {
+			...ops(k, OPS),
+			'dyn.string_char': 200_000 * k * k,
+			'bi.Array.prototype.sort.calls': 1,
+			'bi.Array.prototype.sort.n': n,
+			'bi.Array.prototype.sort.nlogn': n_log_n(n)
+		};
+	});
+	return {
+		input: (rounds) => ({
+			file: 'synthetic.bench.ts',
+			name: 'two prices',
+			sizes: SIZES,
+			units,
+			rounds
+		}),
+		ns: (joins, sort) =>
+			units.map((u) => {
+				const sorted =
+					fair(u) -
+					fair(Object.fromEntries(Object.entries(u).filter(([k]) => !k.startsWith('bi.'))));
+				return (
+					fair({ ...u, 'dyn.string_char': 0 }) -
+					sorted +
+					joins * fair({ 'dyn.string_char': u['dyn.string_char'] }) +
+					sort * sorted
+				);
+			})
+	};
+}
+
+test('audit: a round that blames another price still clears the case', () => {
+	// Two rounds follow an engine where joins cost nothing, one an engine where the sort costs
+	// nothing. Each kind is blamed by its own rounds alone; together the rounds disagree, and no
+	// price is named.
+	const t = two_prices();
+	const no_joins = t.ns(0, 1);
+	const no_sort = t.ns(1, 0);
+	assert.equal(
+		audit_case(t.input([no_joins, no_joins, no_joins]), prices.prices).suspect?.kind,
+		'dyn.string_char'
+	);
+	assert.equal(
+		audit_case(t.input([no_sort, no_sort, no_sort]), prices.prices).suspect?.kind,
+		'bi.Array.prototype.sort'
+	);
+	const mixed = audit_case(t.input([no_joins, no_joins, no_sort]), prices.prices);
+	assert.equal(mixed.suspect, null);
+	assert.equal(mixed.explained_by, null);
+});
+
+test('audit: a round that says the prices are right, or near right, still clears the case', () => {
+	const t = two_prices();
+	const no_joins = t.ns(0, 1);
+	// time exactly as the steps say: the steps model fits this round
+	assert.equal(audit_case(t.input([no_joins, no_joins, t.ns(1, 1)]), prices.prices).suspect, null);
+	// joins cost half their price: the steps miss time, but the joins' price is less than FACTOR off
+	const half = t.ns(0.5, 1);
+	assert.equal(audit_case(t.input([half, half, half]), prices.prices).suspect, null);
+	assert.equal(audit_case(t.input([no_joins, no_joins, half]), prices.prices).suspect, null);
+});
+
 test('audit: a planted underpriced built-in is found', () => {
 	// each call moves n elements, n grows with the input, and each element takes 0.4 ns more than
 	// the price says (about 4x its price)
@@ -174,33 +385,41 @@ test('audit: a planted underpriced built-in is found', () => {
 	assert.match(a.findings[0].text, /misses work the engine does/);
 });
 
+/**
+ * A random mix of linear, n log n and quadratic work, every price right. With `slows`, the engine
+ * gets a little slower per step: time grows as steps^g, g from 1.05 to 1.25 (inside ENGINE_GROWTH).
+ */
+function mix_plant(r: () => number, slows: boolean): Plant {
+	const lin = 500 + Math.floor(r() * 5000);
+	const sort = r() < 0.5 ? Math.floor(r() * 300) : 0;
+	const quad = r() < 0.3 ? Math.floor(r() * 50) : 0;
+	const chars = Math.floor(r() * 2000);
+	const g = slows ? 1.05 + r() * 0.2 : 1;
+	return {
+		units: (k) => {
+			const u: Units = {
+				...ops(k, { call: lin, prop_read: 3 * lin, compare: lin, assign: lin })
+			};
+			if (chars) u['dyn.string_char'] = chars * k;
+			if (sort) {
+				const n = sort * k;
+				u['bi.Array.prototype.sort.calls'] = 1;
+				u['bi.Array.prototype.sort.n'] = n;
+				u['bi.Array.prototype.sort.nlogn'] = n_log_n(n); // the runtime's own rounding, to 1/64
+			}
+			if (quad) u['bi.Object.keys.calls'] = quad * k;
+			if (quad) u['bi.Object.keys.n2'] = quad * k * (quad * k);
+			return u;
+		},
+		ns: slows ? (u) => fair(u) ** g : fair
+	};
+}
+
 test('audit: noise alone finds nothing (300 synthetic cases, 3% to 10% noise)', () => {
 	const r = rng(7);
 	const inputs: AuditInput[] = [];
 	for (let i = 0; i < 300; i++) {
-		// a random mix of linear, n log n and quadratic work, every price right
-		const lin = 500 + Math.floor(r() * 5000);
-		const sort = r() < 0.5 ? Math.floor(r() * 300) : 0;
-		const quad = r() < 0.3 ? Math.floor(r() * 50) : 0;
-		const chars = Math.floor(r() * 2000);
-		const plant: Plant = {
-			units: (k) => {
-				const u: Units = {
-					...ops(k, { call: lin, prop_read: 3 * lin, compare: lin, assign: lin })
-				};
-				if (chars) u['dyn.string_char'] = chars * k;
-				if (sort) {
-					const n = sort * k;
-					u['bi.Array.prototype.sort.calls'] = 1;
-					u['bi.Array.prototype.sort.n'] = n;
-					u['bi.Array.prototype.sort.nlogn'] = n_log_n(n); // the runtime's own rounding, to 1/64
-				}
-				if (quad) u['bi.Object.keys.calls'] = quad * k;
-				if (quad) u['bi.Object.keys.n2'] = quad * k * (quad * k);
-				return u;
-			},
-			ns: fair
-		};
+		const plant = mix_plant(r, false);
 		inputs.push(input(`mix ${i}`, plant, 1000 + i, 0.03 + r() * 0.07));
 	}
 	const a = analyze_audit(inputs, { sizes: SIZES, rounds: 5, prices });
@@ -210,6 +429,20 @@ test('audit: noise alone finds nothing (300 synthetic cases, 3% to 10% noise)', 
 	);
 	assert.equal(render_audit(a, { quiet: true }), '');
 	assert.match(render_audit(a), /No price suspect/);
+});
+
+test('audit: noise on an engine that slows per step finds nothing (300 synthetic cases)', () => {
+	const r = rng(7);
+	const inputs: AuditInput[] = [];
+	for (let i = 0; i < 300; i++) {
+		const plant = mix_plant(r, true);
+		inputs.push(input(`mix ${i}`, plant, 2000 + i, 0.03 + r() * 0.07));
+	}
+	const a = analyze_audit(inputs, { sizes: SIZES, rounds: 5, prices, ranges: null });
+	assert.deepEqual(
+		a.findings.map((f) => f.text),
+		[]
+	);
 });
 
 test('audit: a cost per call that steps do not see is not a price', () => {
