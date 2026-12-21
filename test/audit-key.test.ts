@@ -5,7 +5,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { PRICES_ENV } from '../src/prices.ts';
+import { analyze_audit } from '../src/audit/fit.ts';
+import type { AuditInput } from '../src/audit/fit.ts';
+import { render_audit } from '../src/audit/markdown.ts';
+import { load_prices, PRICES_ENV } from '../src/prices.ts';
 import type { Report } from '../src/report.ts';
 import { temp_dir } from './helpers.ts';
 
@@ -15,6 +18,12 @@ import { temp_dir } from './helpers.ts';
  * pricing from before cons strings (every join charged per character of its whole result, a
  * price file with `cons_min: null`) the steps of the page grow quadratic while its time grows
  * linear, and the audit must name `dyn.string_char` on the page and nothing on the control.
+ *
+ * The steps are exact, so the run checks them exactly. Which price the audit names also rests on
+ * real timing rounds, and on a busy 3 to 4 core runner two of three rounds can bend, so no voting
+ * rule can promise the finding there (#69, #74). The run may then name nothing, but never the
+ * control and never another kind. The finding itself is checked by judging the run's own counted
+ * units again with fixed linear times, which no runner's load can move.
  */
 
 const run = promisify(execFile);
@@ -77,6 +86,11 @@ test("audit key: today's join prices are quiet", async () => {
 	assert.equal(a.cases.find((c) => c.name.startsWith('total_length'))!.suspect, null);
 });
 
+/** Fixed linear times: `per` ns per size unit, the same in every round. */
+function linear_rounds(sizes: number[], rounds: number, per = 1000): number[][] {
+	return Array.from({ length: rounds }, () => sizes.map((k) => per * k));
+}
+
 test('audit key: joins charged for their whole result are found on the page, not the control', async () => {
 	const prices = JSON.parse(readFileSync(PRICES, 'utf8')) as Record<string, unknown>;
 	const file = join(tmp, 'old-join-prices.json');
@@ -93,12 +107,46 @@ test('audit key: joins charged for their whole result are found on the page, not
 		page.steps_exponent - page.time_exponent > 0.5,
 		`steps ${page.steps_exponent}, time ${page.time_exponent}`
 	);
-	assert.equal(page.suspect?.kind, 'dyn.string_char');
+	// Real timing may leave the page with no suspect on a busy runner. It never blames the
+	// control, and never a kind other than the joins.
 	assert.equal(control.suspect, null);
-	assert.equal(a.findings.length, 1);
-	const f = a.findings[0];
+	assert.ok(
+		page.suspect === null || page.suspect.kind === 'dyn.string_char',
+		`page blamed ${page.suspect?.kind}`
+	);
+	assert.ok(a.findings.length <= 1, a.findings.map((f) => f.text).join('; '));
+	for (const f of a.findings) {
+		assert.equal(f.kind, 'dyn.string_char');
+		assert.equal(f.direction, 'over');
+		assert.match(f.text, /^price suspect: dyn\.string_char: steps grow quadratic in render_page/);
+		assert.match(readFileSync(join(dir, 'audit.md'), 'utf8'), /price suspect: `dyn\.string_char`/);
+	}
+
+	// The finding, from the run's own counted units and fixed linear times: the same judgement,
+	// with the runner's load taken out.
+	const old = load_prices(file);
+	assert.equal(old.hash, a.prices.hash);
+	assert.equal(a.inputs.length, 2);
+	const inputs: AuditInput[] = a.inputs.map((i) => ({
+		...i,
+		rounds: linear_rounds(i.sizes, a.rounds)
+	}));
+	const replay = analyze_audit(inputs, {
+		sizes: a.sizes,
+		rounds: a.rounds,
+		prices: old,
+		ranges: null
+	});
+	const page2 = replay.cases.find((c) => c.name.startsWith('render_page'))!;
+	const control2 = replay.cases.find((c) => c.name.startsWith('total_length'))!;
+	assert.deepEqual(page2.steps, page.steps);
+	assert.equal(page2.time_class, 'linear');
+	assert.equal(page2.suspect?.kind, 'dyn.string_char');
+	assert.equal(control2.suspect, null);
+	assert.equal(replay.findings.length, 1);
+	const f = replay.findings[0];
 	assert.equal(f.kind, 'dyn.string_char');
 	assert.equal(f.direction, 'over');
 	assert.match(f.text, /^price suspect: dyn\.string_char: steps grow quadratic in render_page/);
-	assert.match(readFileSync(join(dir, 'audit.md'), 'utf8'), /price suspect: `dyn\.string_char`/);
+	assert.match(render_audit(replay), /price suspect: `dyn\.string_char`/);
 });
