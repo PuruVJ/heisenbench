@@ -715,6 +715,57 @@ test(
 );
 
 test(
+	'run: a bench that emits exit by hand inside a real exit listener does not end the child before the listeners after it',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-nested-exit-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'nested.bench.ts':
+				`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+				`let inside = false;\n` +
+				`process.on('exit', () => {\n\tif (inside) return;\n\tinside = true;\n\tprocess.emit('exit', 0);\n});\n` +
+				// called twice: by the hand-made emit, then by the real one after it returned
+				`let calls = 0;\n` +
+				`process.on('exit', () => {\n` +
+				`\tif (++calls < 2) return;\n` +
+				`\tconst c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });\n` +
+				`\twriteFileSync(${JSON.stringify(pids)}, JSON.stringify([c.pid]));\n` +
+				`});\n` +
+				`bench('one', () => 1);\n`
+		});
+		const report = await run({ root: dir, files: [join(dir, 'nested.bench.ts')], sha: 'f' });
+		assert.deepEqual(
+			report.cases.map((c) => c.name),
+			['one']
+		);
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		const left = started.filter(alive);
+		for (const p of left) process.kill(p, 'SIGKILL');
+		assert.deepEqual(left, [], 'the process the later exit listener started is gone');
+	}
+);
+
+test('heisenbench diff: a line on the channel that is not a message is told and fails the command', async () => {
+	const dir = temp_dir('heisenbench-cli-diff-bad-line-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }) });
+	assert.equal(cli(['run', 'a.bench.ts', '--sha', 'base', '--out', 'base.json'], dir).code, 0);
+	assert.equal(cli(['run', 'a.bench.ts', '--sha', 'pr', '--out', 'pr.json'], dir).code, 0);
+	// preloaded in the command and in its child: only the child has the channel open
+	write_files(dir, {
+		'junk.mjs': `import { writeSync } from 'node:fs';\ntry { writeSync(${CHANNEL_FD}, 'not a message\\n'); } catch {}\n`
+	});
+	const r = spawnSync(process.execPath, [CLI, 'diff', 'base.json', 'pr.json'], {
+		cwd: dir,
+		encoding: 'utf8',
+		timeout: 120_000,
+		env: { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(join(dir, 'junk.mjs')).href}` }
+	});
+	assert.equal(r.status, 1, r.stderr);
+	assert.match(r.stderr, /heisenbench diff: .*not a message on its channel/);
+});
+
+test(
 	'run: an exit listener that starts a process and then calls process.exit takes that process with it',
 	{ skip: !POSIX },
 	async () => {
