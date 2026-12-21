@@ -1,0 +1,4 @@
+import { bench } from 'HEISENBENCH_BENCH';
+import { pack } from './lib.ts';
+
+bench('pack', () => pack(100));
