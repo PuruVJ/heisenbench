@@ -1,0 +1,15 @@
+import { randomBytes } from 'node:crypto';
+
+// Set when the module loads, before the case runs: the case only reads them.
+const SIZE = 2.5;
+const LENGTH = 0;
+
+// Each odd size is read the way the engine reads a length: whole, and never below 0.
+export function pack(times: number): number {
+	let n = 0;
+	for (let i = 0; i < times; i++) {
+		n += randomBytes(SIZE).length;
+		n += Array.prototype.join.call({ length: LENGTH }, ',').length;
+	}
+	return n;
+}

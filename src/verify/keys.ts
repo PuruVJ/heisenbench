@@ -29,6 +29,8 @@ const exec = promisify(execFile);
  *                With `--measure leaks`: a leak and its no-leak twin.
  *   bytes-key    steps: an array a Map hands back, copied on every read; no-op: the stored array
  *                is bigger (a built-in that hands back a value makes nothing new).
+ *   size-key     no-ops: a fractional randomBytes size, a negative array-like length. The engine
+ *                reads each as a whole length of 0 or more, so the count equals the base's exactly.
  *   engine-key   V8: shape order, int -> double, delete (deopts), megamorphic access, each with a
  *                twin that changes the same line without changing a shape; no-ops.
  *   growth-key   a linear -> quadratic class change; a constant-factor change that is not one.
@@ -63,6 +65,11 @@ interface StepsExpect {
 	/** With `--measure bytes`: the planted allocation is real, flagged and never called elided. */
 	kept?: boolean;
 	leak?: { module: string; function: string; variable: string; line: number } | null;
+	/**
+	 * A no-op the engine cannot tell from the base: the PR's step count must equal the base's to
+	 * the bit, and neither is below 0.
+	 */
+	same_count?: boolean;
 }
 
 /** A planted change measured another way than its expect.json says (see `linked_checks`). */
@@ -76,7 +83,7 @@ interface Variation {
 	kept?: boolean;
 }
 
-/** A planted change of a steps key (`answer-key`, `bytes-key`): what the diff must flag. */
+/** A planted change of a steps key (`answer-key`, `bytes-key`, `size-key`): what the diff must flag. */
 function steps_check(key: string, name: string, v?: Variation): Check {
 	const e = { ...read_expect<StepsExpect>(key, name), ...v };
 	const layer = e.leak !== undefined ? 'leak' : e.elided || e.kept ? 'elision' : 'steps';
@@ -92,7 +99,9 @@ function steps_check(key: string, name: string, v?: Variation): Check {
 					? `lines ${e.planted.map((r) => r.join('-'))} elided, not a regression`
 					: planted
 						? `flag lines ${e.planted.map((r) => r.join('-')).join(' and ')}`
-						: 'nothing flagged';
+						: e.same_count
+							? 'nothing flagged, the same count as the base'
+							: 'nothing flagged';
 	return {
 		layer,
 		name: v?.name ?? name,
@@ -186,6 +195,14 @@ function steps_check(key: string, name: string, v?: Variation): Check {
 					got: fn
 						? `elided at lines ${fn.lines.join(',')} (est ${fn.estimated} B, real ${fn.real} B)${f.every((x) => x.elided) ? '' : ', but flagged'}${steps_shown ? '' : ', steps hidden'}`
 						: 'no elided function'
+				};
+			}
+			if (!planted && e.same_count) {
+				const b = base.cases[0].totals.steps;
+				const s = pr.cases[0].totals.steps;
+				return {
+					pass: f.length === 0 && s === b && b >= 0,
+					got: `${got_flags}; base ${b} steps, pr ${s} steps`
 				};
 			}
 			if (!planted) return { pass: f.length === 0, got: got_flags };
@@ -517,6 +534,7 @@ export function key_checks(): Check[] {
 		...linked_checks(),
 		workspace_check(),
 		...variants('bytes-key').map((name) => steps_check('bytes-key', name)),
+		...variants('size-key').map((name) => steps_check('size-key', name)),
 		...engine_checks(),
 		...growth_checks(),
 		...contract_checks(),

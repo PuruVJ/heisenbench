@@ -1,0 +1,5 @@
+{
+	"what": "no-op: a join of { length: -100000 } joins nothing, like { length: 0 }, so it counts the same",
+	"planted": [],
+	"same_count": true
+}

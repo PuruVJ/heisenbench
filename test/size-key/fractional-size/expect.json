@@ -1,0 +1,5 @@
+{
+	"what": "no-op: randomBytes(2.5) makes the same 2 bytes as randomBytes(2), so it counts the same",
+	"planted": [],
+	"same_count": true
+}
