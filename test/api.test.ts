@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HeisenbenchError, diff, run } from '../src/index.ts';
 import type { HeisenbenchErrorCode, Report, RunEvent } from '../src/index.ts';
 import { CONFIG_FILE } from '../src/config.ts';
-import { CHANNEL_ENV, CONFIG_ENV } from '../src/api/channel.ts';
+import { CHANNEL_ENV, CHANNEL_FD, CONFIG_ENV } from '../src/api/channel.ts';
 import { start_child } from '../src/api/launch.ts';
 import { temp_dir, write_files } from './helpers.ts';
 
@@ -607,12 +607,140 @@ test('run: a line on the channel that is not a message rejects with FAILED; the 
 	write_files(dir, {
 		'sum.ts': SUM,
 		'a.bench.ts':
-			`import { writeSync } from 'node:fs';\nwriteSync(3, 'not a message\\n');\n` +
+			`import { writeSync } from 'node:fs';\nwriteSync(${CHANNEL_FD}, 'not a message\\n');\n` +
 			bench_file({ a: 3 })
 	});
 	const e = await rejects(run({ root: dir, files: [join(dir, 'a.bench.ts')], sha: 'f' }), 'FAILED');
 	assert.match(e.message, /not a message on its channel/);
 });
+
+/** A bench file that writes a line on fd 3, as a bench of its own may; no case. */
+const FD3 = `import { writeSync } from 'node:fs';\nwriteSync(3, 'junk\\n');\n`;
+
+test('heisenbench run: a bench that writes on fd 3 fails to load as before, with and without isolate', async () => {
+	for (const isolate of [false, true]) {
+		const dir = temp_dir('heisenbench-cli-fd3-');
+		write_files(dir, {
+			'sum.ts': SUM,
+			'a.bench.ts': bench_file({ a: 3 }),
+			'fd3.bench.ts': FD3,
+			...(isolate && { [CONFIG_FILE]: config(`{ isolate: 'file' }`) })
+		});
+		const r = cli(['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', '--out', 'r.json'], dir);
+		assert.equal(r.code, 1, `isolate ${isolate}: ${r.err}`);
+		assert.ok(existsSync(join(dir, 'r.json')), `isolate ${isolate}: the report is written`);
+		const report = JSON.parse(readFileSync(join(dir, 'r.json'), 'utf8')) as Report;
+		assert.deepEqual(
+			report.cases.map((c) => c.name),
+			['a']
+		);
+		assert.deepEqual(
+			(report.load_errors ?? []).map((e) => e.file),
+			['fd3.bench.ts'],
+			`isolate ${isolate}`
+		);
+	}
+});
+
+test('run: a bench that writes on fd 3 is a load error in the report, never a line on the channel, with and without isolate', async () => {
+	for (const isolate of [false, true]) {
+		const dir = temp_dir('heisenbench-api-fd3-');
+		write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }), 'fd3.bench.ts': FD3 });
+		const report = await run({
+			root: dir,
+			files: ['a.bench.ts', 'fd3.bench.ts'],
+			sha: 'f',
+			...(isolate && { isolate: 'file' as const })
+		});
+		assert.deepEqual(
+			report.cases.map((c) => c.name),
+			['a']
+		);
+		assert.deepEqual(
+			(report.load_errors ?? []).map((e) => e.file),
+			['fd3.bench.ts'],
+			`isolate ${isolate}`
+		);
+	}
+});
+
+test('heisenbench run: a line on the channel that is not a message is told and fails the command, with and without isolate', async () => {
+	for (const isolate of [false, true]) {
+		const dir = temp_dir('heisenbench-cli-bad-line-');
+		write_files(dir, {
+			'sum.ts': SUM,
+			'a.bench.ts':
+				`import { writeSync } from 'node:fs';\nwriteSync(${CHANNEL_FD}, 'not a message\\n');\n` +
+				bench_file({ a: 3 }),
+			...(isolate && { [CONFIG_FILE]: config(`{ isolate: 'file' }`) })
+		});
+		const r = cli(['run', 'a.bench.ts', '--sha', 'f', '--out', 'r.json'], dir);
+		assert.equal(r.code, 1, `isolate ${isolate}: ${r.err}`);
+		assert.match(r.err, /not a message on its channel/, `isolate ${isolate}`);
+	}
+});
+
+test(
+	'run: a bench that emits exit by hand is not ended by it, and a process it starts after still goes when the call settles',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-hand-exit-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'hand.bench.ts':
+				`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+				`process.emit('exit', 0);\n` +
+				`const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });\n` +
+				`c.unref();\n` +
+				`writeFileSync(${JSON.stringify(pids)}, JSON.stringify([c.pid]));\n` +
+				`bench('one', () => 1);\n`
+		});
+		let report: Report | undefined;
+		let error: unknown;
+		try {
+			report = await run({ root: dir, files: [join(dir, 'hand.bench.ts')], sha: 'f' });
+		} catch (e) {
+			error = e;
+		}
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		const left = started.filter(alive);
+		for (const p of left) process.kill(p, 'SIGKILL');
+		assert.equal(error, undefined, `the run worked: ${String(error)}`);
+		assert.deepEqual(
+			report!.cases.map((c) => c.name),
+			['one']
+		);
+		assert.deepEqual(left, [], 'the process started after the hand-made exit is gone');
+	}
+);
+
+test(
+	'run: an exit listener that starts a process and then calls process.exit takes that process with it',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-exit-in-exit-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'again.bench.ts':
+				`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+				`process.on('exit', () => {\n` +
+				`\tconst c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });\n` +
+				`\twriteFileSync(${JSON.stringify(pids)}, JSON.stringify([c.pid]));\n` +
+				`\tprocess.exit(0);\n` +
+				`});\n` +
+				`bench('one', () => 1);\n`
+		});
+		const report = await run({ root: dir, files: [join(dir, 'again.bench.ts')], sha: 'f' });
+		assert.deepEqual(
+			report.cases.map((c) => c.name),
+			['one']
+		);
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		const left = started.filter(alive);
+		for (const p of left) process.kill(p, 'SIGKILL');
+		assert.deepEqual(left, [], 'the process the exit listener started is gone when run settles');
+	}
+);
 
 test('run: files and out are relative to root, not to the current directory', async () => {
 	const dir = temp_dir('heisenbench-api-paths-');
