@@ -70,7 +70,9 @@ const WORK = {
 	/** setup leaves socket or zlib work only */
 	stream: `{${item('stream', 'setup', false, true)}}`,
 	/** setup starts a read the case awaits, with counted work chained on it (PR #56 test 71674c8) */
-	awaited: `{${item('timer', 'setup', true, true)}}`
+	awaited: `{${item('timer', 'setup', true, true)}}`,
+	/** setup starts a socket read the case awaits, its callback running no counted code itself */
+	awaited_stream: `{${item('stream', 'setup', true, false)}}`
 };
 
 /**
@@ -266,6 +268,16 @@ const CHECKS: Check[] = [
 				why: `${R1}, when the read lands after the window opens; before it, the case is ok: which one, by the real clock`
 			}
 		]
+	},
+	{
+		name: 'window: the case awaits a socket read its setup started, PR #56',
+		model: 'MeasuringWindow',
+		constants: window('pr56', 'awaits', WORK.awaited_stream),
+		holds: ALL,
+		states: 30,
+		// the read wakes the case, so the case's own steps run in the marked turn: the run fails
+		own_ok: false,
+		fails: []
 	},
 	{
 		name: 'guard: two calls, a setup that times out, a throw, PR #56',

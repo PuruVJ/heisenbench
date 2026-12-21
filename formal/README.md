@@ -113,7 +113,8 @@ Also shown:
 
 Planted bugs, each on PR #56's design except `root_only_guard` (on main, where the bug was: PR #56
 holds the second call's real setup wait while the first window is open, so the two windows never
-overlap there), each failing with a trace:
+overlap there; this holds because the modelled setup wait is a timer, which PR #56 holds; a setup
+that waits on a socket would not be held), each failing with a trace:
 
 | Bug                      | What it breaks                                                      | Fails                           |
 | ------------------------ | ------------------------------------------------------------------- | ------------------------------- |
@@ -142,7 +143,8 @@ bugs #59 and #56 round 1 are the only things that fail them.
   a step. The model has no setup or teardown that waits on something real without a timeout check
   (`SetupAwaits` is the only one, and teardown waits on nothing real).
 - PR #56's seen layer fails a measured run only when a marked callback ran counted code
-  (`foreign_steps > 0`); in the model, a stream callback whose `work` is false is not flagged.
+  (`foreign_steps > 0`); in the model, a stream callback whose `work` is false is not flagged, unless it wakes the case
+  (then the case's own steps run in the same marked turn and count as foreign).
 - Real work comes due within settle's idle limit (1000 turns): a case is failed as stuck only
   when no pending real callback can run. Slower real work is out of the model.
 - `pr56_drain` waits for every piece of outside work to run. Work that never ends (an interval, a

@@ -288,8 +288,9 @@ Fire(i) ==
           /\ fake' = IF wakes THEN [fake EXCEPT ![e] = @ \ {"T"}] ELSE fake
           \* the hook marks the callback, and every step until the next event-loop callback; a
           \* measured run fails only when the marked steps are more than zero (foreign_steps > 0),
-          \* so a callback that runs no counted code is not flagged
-          /\ foreign' = IF Seen /\ i.kind = "stream" /\ i.work
+          \* so a callback that runs no counted code is not flagged, unless it wakes the case: the
+          \* case's own steps then run in the same marked turn and count as foreign
+          /\ foreign' = IF Seen /\ i.kind = "stream" /\ (i.work \/ wakes)
                         THEN [c \in Calls |-> foreign[c] \/ open[c]]
                         ELSE foreign
     /\ UNCHANGED <<run, busy, poisoned, open, globals, saved, snap, failed, result, falsestuck>>
@@ -332,6 +333,7 @@ SettleTimer(e) ==
 \* No fake timer left and done() says the case finished: settle returns, `await work` takes no
 \* real turn, and the finally closes.
 SettleDone(e) ==
+    /\ RealTurn
     /\ pc[e] = "settle"
     /\ fake[e] = {}
     /\ casest[e] = "finished"
