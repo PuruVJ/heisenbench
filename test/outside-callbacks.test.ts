@@ -747,3 +747,51 @@ bench('awaits a setup timer', grows, {
 	assert.deepEqual(c.steps, own.steps, 'the same counts as its own work');
 	assert.equal(c.stable, true);
 });
+
+test('an fs call that throws at once, or an fs.promises call that fails, leaves no pending work for its case or the cases after it', async () => {
+	const root = project({
+		'fails.bench.ts': `import { bench } from '${BENCH_API}';
+import { readFile } from 'node:fs';
+import { readFile as read_file } from 'node:fs/promises';
+import { work, own } from './lib.ts';
+
+bench('setup calls fs.readFile with a bad encoding, which throws at once', own, {
+	setup() {
+		try {
+			readFile(new URL(import.meta.url), { encoding: 'bogus' as BufferEncoding }, () => work(5000));
+		} catch {}
+	}
+});
+bench('setup lets an fs.promises.readFile fail', own, {
+	setup() {
+		void read_file('/heisenbench-no-such-file').catch(() => work(5000));
+	}
+});
+bench('own work only', own);
+`
+	});
+	const start = performance.now();
+	const cases = by_name(await heisenbench(root, ['run', 'fails.bench.ts']));
+	const took = performance.now() - start;
+	const own = cases.get('own work only')!;
+	assert.equal(own.error, null, String(own.error));
+	for (const c of cases.values()) counts_own_work(c, own.totals.steps);
+	// nothing waited on a token that never ends: each 5 s wait would fail its case
+	assert.ok(took < 5000, `no 5 s wait, took ${Math.round(took)} ms`);
+});
+
+test("rule 3: once nothing ref'd is pending, the window opens with no real turn after the last check, so an unref'd immediate that a setup timer starts is held and the case that awaits it never finishes", async () => {
+	const root = project({
+		'no-turn.bench.ts':
+			WAITS(`bench("awaits an unref'd immediate that a setup timer starts", after, {
+	setup: () => ({ p: new Promise((r) => setTimeout(() => setImmediate(r).unref(), 1)) })
+});`)
+	});
+	for (let i = 0; i < 2; i++) {
+		const cases = by_name(await heisenbench(root, ['run', 'no-turn.bench.ts']));
+		assert.equal(cases.get('awaits a settled promise')!.error, null);
+		const c = cases.get("awaits an unref'd immediate that a setup timer starts")!;
+		// a real turn before the window opens would run the immediate first and give a count
+		assert.match(c.error ?? '', /never finished/, `got ${c.error} with ${c.totals.steps} steps`);
+	}
+});
