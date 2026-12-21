@@ -9,22 +9,20 @@ import { promisify } from 'node:util';
  *
  * The window turns the real event loop on every fake-loop step (Determinism.settle), so a real
  * timer or read that outside code left pending could run inside it, at a point the real clock
- * picks, and be counted. Three layers stop that:
+ * picks, and be counted. Three layers stop that (the design is checked in formal/README.md,
+ * pr56_drain_unref):
  *
+ * - Waited for. After setup returns, the window opens only once no one-shot outside work is
+ *   pending and ref'd (outside_settled): a real timeout or immediate, an fs callback, an
+ *   fs.promises result, a fetch, a timers/promises sleep, and what their callbacks start. A timeout
+ *   or immediate counts only while `hasRef()` is true, read at each check; a timers/promises sleep
+ *   started with `{ ref: false }` never counts. Intervals and sockets are never waited for. Past
+ *   5 s the run fails as never finished and its window never opens.
  * - Held back. Once a case's code first runs, the real timers (setTimeout, setInterval,
  *   setImmediate, on globalThis and node:timers), node:timers/promises sleeps, fs callbacks and
- *   fs.promises results, and fetch know about the window: a callback started outside it that comes
- *   due while it is open waits. So does the settling of a promise they return, and a `then`
- *   callback that outside code put on it waits apart from that, so a case that awaits it can go on
- *   while setup's own callbacks stay held.
- *   A real timer function kept by reference and called inside the window goes to the window's fake
- *   loop, like the global one.
- * - Released uncounted. A case may wait on held work (a promise that setup's read or timer
- *   settles). When the fake loop has nothing left to run and the case has not finished, the window
- *   runs what waits as code outside it: the window's clock, randomness, fake timers and IO lifted,
- *   and every counter put back after (release_held). The case then goes on, counted. Outside work
- *   enters the window only there, when every fake timer has run, so where the case goes on among
- *   its own fake timers never depends on the real clock.
+ *   fs.promises results, and fetch know about the window: what is started outside it and comes due
+ *   while it is open waits until it closes, ref'd or not. A real timer function kept by reference
+ *   and called inside the window goes to the window's fake loop, like the global one.
  * - Seen. Anything else (a socket, a worker message, zlib or crypto work started outside) cannot be
  *   held back. While a window is open, an async hook marks each event-loop callback of a resource
  *   made before the window opened; steps counted from it until the next event-loop callback are
@@ -39,8 +37,14 @@ type Fn = (...args: never[]) => unknown;
 type Obj = Record<string, unknown>;
 
 interface Pending {
+	/** Node sets it on a timeout or immediate once it ran or was cleared. */
 	_destroyed?: boolean;
+	/** A timeout or immediate: whether it keeps the process alive now. */
+	hasRef?: () => boolean;
+	/** A token: its callback ran or its promise settled. */
 	done?: boolean;
+	/** A token for a timers/promises sleep started with `{ ref: false }`: never waited for. */
+	unref?: boolean;
 }
 
 interface Shared {
@@ -50,8 +54,6 @@ interface Shared {
 	deferred: Array<() => void>;
 	flush_queued: boolean;
 	installed: boolean;
-	/** Async id ranges (from, to) of resources that callbacks released in this window made. */
-	released: number[];
 	/**
 	 * One-shot outside work that may not have ended: a real timeout or immediate (Node marks it
 	 * `_destroyed` once it ran or was cleared), or a token for an fs callback or a promise.
@@ -73,7 +75,6 @@ const shared = ((globalThis as unknown as Record<symbol, Shared | undefined>)[KE
 	deferred: [],
 	flush_queued: false,
 	installed: false,
-	released: [],
 	pending: [],
 	real: { setTimeout, setImmediate }
 });
@@ -111,19 +112,26 @@ export function outside_flushed(): Promise<void> {
 }
 
 /**
- * Whether one-shot work that outside code started may still end: a real timeout, immediate, fs
- * callback or promise it started has not run or settled yet. While it may, a case waiting on
- * nothing the fake loop runs is not stuck (Determinism.settle).
+ * Whether one-shot outside work is still pending and ref'd, read now: a real timeout or immediate
+ * that has not run, was not cleared and has `hasRef()` true at this moment (never a flag, so a
+ * later `.ref()` or `.unref()` counts), or an fs callback, fs.promises result, fetch or ref'd
+ * timers/promises sleep that has not ended. What ended leaves the list; unref'd items stay, since
+ * a callback may mark them ref again.
  */
-export function outside_pending(): boolean {
+function pending_ref(): boolean {
 	const list = shared.pending;
 	let n = 0;
+	let wait = false;
 	for (let i = 0; i < list.length; i++) {
 		const x = list[i];
-		if (x.done !== true && x._destroyed !== true) list[n++] = x;
+		if (x.done === true || x._destroyed === true) continue;
+		list[n++] = x;
+		if (x.unref === true) continue;
+		if (typeof x.hasRef === 'function' && !x.hasRef()) continue;
+		wait = true;
 	}
 	list.length = n;
-	return n > 0;
+	return wait;
 }
 
 function track(x: Pending): void {
@@ -131,49 +139,56 @@ function track(x: Pending): void {
 	list[list.length] = x;
 }
 
-/** Whether callbacks wait for the window to close. */
-export function holding(): boolean {
-	return shared.deferred.length > 0;
+/**
+ * How long a run waits for outside work before its window may open, on the real clock: the
+ * owner's fixed value, no setting (formal/README.md, pr56_drain_unref).
+ */
+const SETTLE_LIMIT_MS = 5000;
+const real_now = performance.now.bind(performance);
+
+/**
+ * Call right after setup returns, before `Determinism.open`, with no `await` before it. Null when
+ * no ref'd one-shot outside work is pending: open the window now, in the same microtasks. Else a
+ * promise that waits in real turns, checking again on each, and resolves true once nothing is
+ * pending (open then, with no real turn in between), or false once 5 s have passed: the run never
+ * finished and its window must not open. What it gave up on is then no longer waited for (it is
+ * still held in every window), so one case's never-ending timer fails only that case.
+ */
+export function outside_settled(): Promise<boolean> | null {
+	if (!pending_ref()) return null;
+	const until = real_now() + SETTLE_LIMIT_MS;
+	return new Promise((resolve) => {
+		const turn = (): void => {
+			if (!pending_ref()) resolve(true);
+			else if (real_now() >= until) {
+				shared.pending.length = 0;
+				resolve(false);
+			} else real_set_immediate(turn);
+		};
+		real_set_immediate(turn);
+	});
+}
+
+/** The run fails: outside work was still pending when the wait of `outside_settled` ran out. */
+export function outside_unsettled_error(): Error {
+	return new Error(
+		`heisenbench: the case never finished: real work that setup, teardown or a module's top level started (a timer, an fs callback, a fetch) was still pending ${SETTLE_LIMIT_MS / 1000} s after setup returned, so the measuring window never opened; await that work in setup, or stop it`
+	);
 }
 
 /**
- * Run the callbacks that wait for the window to close now, each through `uncounted`, as code
- * outside the window: the guards here see no window open, so what they start is outside work too
- * (held if it comes due inside a window, seen by the async hook if it cannot be held). The caller
- * lifts the window's own patches around this (Determinism.settle).
+ * The run fails: the case waits on what the window never runs (a real socket, or an outside
+ * callback held until the close, such as an unref'd timer the case awaits).
  */
-export function release_held(uncounted: (f: () => void) => void): void {
-	const list = shared.deferred;
-	shared.deferred = [];
-	const open = shared.open;
-	const from = new AsyncResource('HEISENBENCH_RELEASE').asyncId();
-	shared.open = 0;
-	try {
-		for (let i = 0; i < list.length; i++) {
-			const f = list[i];
-			try {
-				uncounted(f);
-			} catch (e) {
-				// as if it had thrown on its own turn of the event loop
-				real_set_immediate(() => {
-					throw e;
-				});
-			}
-		}
-	} finally {
-		shared.open = open;
-		const r = shared.released;
-		r[r.length] = from;
-		r[r.length] = new AsyncResource('HEISENBENCH_RELEASE').asyncId();
-	}
+export function outside_stuck_error(): Error {
+	return new Error(
+		"heisenbench: the case never finished (waits on real IO, or on a timer marked unref that setup or a module's top level started?); await that work in setup"
+	);
 }
 
 /** A window opened. */
 export function window_entered(): void {
-	if (shared.open++ === 0) {
-		shared.released.length = 0;
-		outside_pending(); // drop what ended
-	}
+	shared.open++;
 }
 
 /** A window closed: what came due while it was open runs on the next turns of the event loop. */
@@ -197,58 +212,17 @@ function guarded<F extends Fn>(cb: F, token?: Pending): F {
 	} as unknown as F;
 }
 
-const RealPromise = Promise;
 const real_then = Promise.prototype.then;
 
-/** A `then` callback that outside code registered: if it comes due while a window is open, it waits. */
-function later(cb: Fn): Fn {
-	return function (this: unknown, v: unknown) {
-		if (shared.open === 0) return Reflect.apply(cb, this, [v]);
-		return new RealPromise((resolve, reject) => {
-			after_window(() => {
-				try {
-					resolve(Reflect.apply(cb, undefined, [v]));
-				} catch (e) {
-					reject(e);
-				}
-			});
-		});
-	} as Fn;
-}
-
 /**
- * The promise of real work started outside the window. Inside a window it settles when the window
- * releases held work (Determinism.settle, when the fake loop is idle): a case that awaits it then
- * goes on (its await registers inside the window). A callback that outside code registers on it (`then`, `catch`, `finally`, an `await` in an async function, which
- * calls `then` because this is not a plain Promise) waits if it comes due while a window is open.
- * Promises made from it by `then` are of this class too, so a chain holds at every link.
+ * A promise that settles like `p`, but when `p` settles inside a window, only once it closes:
+ * settling at once would let the case go on at a point the real clock picks. Its token is waited
+ * for before a window opens, unless `unref` (a `{ ref: false }` sleep).
  */
-class OutsidePromise<T> extends RealPromise<T> {
-	// a promise subclass: being awaited is its purpose, and its own `then` is how it sees who waits
-	// oxlint-disable-next-line unicorn/no-thenable
-	override then<A = T, B = never>(
-		onfulfilled?: ((value: T) => A | PromiseLike<A>) | null,
-		onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null
-	): Promise<A | B> {
-		if (shared.open === 0) {
-			if (typeof onfulfilled === 'function')
-				onfulfilled = later(onfulfilled as Fn) as typeof onfulfilled;
-			if (typeof onrejected === 'function')
-				onrejected = later(onrejected as Fn) as typeof onrejected;
-		}
-		return super.then(onfulfilled, onrejected);
-	}
-}
-
-/**
- * `p` as an OutsidePromise. When `p` settles inside a window, its settling waits like a held
- * callback: settling at once would let the case go on at a point the real clock picks, between its
- * own fake timers, and on a turn the async hook takes as outside work.
- */
-function held<T>(p: Promise<T>): Promise<T> {
-	const token: Pending = { done: false };
+function held<T>(p: Promise<T>, unref = false): Promise<T> {
+	const token: Pending = { done: false, unref };
 	track(token);
-	return new OutsidePromise<T>((resolve, reject) => {
+	return new Promise<T>((resolve, reject) => {
 		Reflect.apply(real_then, p, [
 			(v: T) => {
 				token.done = true;
@@ -302,13 +276,15 @@ export function install_outside_guards(): void {
 	const sleeps: Obj = {};
 	for (const name of ['setTimeout', 'setImmediate']) {
 		const orig = timers_promises[name] as (...a: unknown[]) => Promise<unknown>;
-		const wrapper = like(
-			(...args: unknown[]) =>
-				shared.open > 0
-					? Reflect.apply(orig, undefined, args)
-					: held(Reflect.apply(orig, undefined, args)),
-			orig as Fn
-		);
+		// setTimeout(delay, value, options), setImmediate(value, options)
+		const at = name === 'setTimeout' ? 2 : 1;
+		const wrapper = like((...args: unknown[]) => {
+			if (shared.open > 0) return Reflect.apply(orig, undefined, args);
+			const options = args[at] as { ref?: unknown } | null | undefined;
+			// read once, at the start: the sleep's ref state is fixed from then on
+			const unref = typeof options === 'object' && options !== null && options.ref === false;
+			return held(Reflect.apply(orig, undefined, args), unref);
+		}, orig as Fn);
 		sleeps[name] = wrapper;
 		put(timers_promises, name, wrapper);
 	}
@@ -406,11 +382,7 @@ function on_before(id: number): void {
 	if (Object.getPrototypeOf(r) === Object.prototype || r instanceof AsyncResource) return;
 	const now = w.read();
 	if (w.foreign) w.steps += now - w.mark;
-	let foreign = id <= w.start;
-	const ranges = shared.released;
-	for (let i = 0; !foreign && i < ranges.length; i += 2)
-		foreign = id > ranges[i] && id < ranges[i + 1];
-	w.foreign = foreign;
+	w.foreign = id <= w.start;
 	w.mark = now;
 }
 

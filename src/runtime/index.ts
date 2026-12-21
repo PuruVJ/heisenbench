@@ -666,83 +666,6 @@ export class Runtime {
 		this.spin = -1;
 	}
 
-	/**
-	 * Run `f` and then put every counter back as it was, so nothing `f` runs is counted, with no
-	 * step cap while it runs. For callbacks of work started outside the measuring window that the
-	 * window runs because the case waits on them (outside.ts release_held). Arrays that grew while
-	 * `f` ran (it loaded a module) keep their new entries at zero.
-	 */
-	uncounted(f: () => void): void {
-		const mods = this.modules;
-		const n = mods.length;
-		const blocks: Float64Array[] = [];
-		for (let i = 0; i < n; i++) {
-			blocks[2 * i] = mods[i].c.slice();
-			blocks[2 * i + 1] = mods[i].d.slice();
-		}
-		const steps = this.s[0];
-		const calls = this.calls.slice();
-		const incl = this.incl.slice();
-		const start = this.start.slice();
-		const on_stack = this.on_stack.slice();
-		const last_caller = this.last_caller.slice();
-		const last_count = this.last_count.slice();
-		const bsite_steps = this.bsite_steps.slice();
-		const bsite_calls = this.bsite_calls.slice();
-		const bsite_bytes = this.bsite_bytes.slice();
-		const bsite_allocs = this.bsite_allocs.slice();
-		const edges = this.edges;
-		const bunits = this.bunits;
-		this.edges = copy_table(edges);
-		this.bunits = copy_table(bunits);
-		const depth = this.depth;
-		const stack = this.stack.slice(0, depth);
-		const rx_n = this.rx_n;
-		const rx_site = this.rx_site.slice(0, rx_n);
-		const rx_val: unknown[] = [];
-		for (let i = 0; i < rx_n; i++) rx_val[i] = this.rx_val[i];
-		const { rx, rx_url, site, bdepth, cap, spin } = this;
-		this.cap = Infinity;
-		try {
-			f();
-		} finally {
-			for (let i = 0; i < mods.length; i++) {
-				if (i < n) {
-					mods[i].c.set(blocks[2 * i]);
-					mods[i].d.set(blocks[2 * i + 1]);
-				} else {
-					mods[i].c.fill(0);
-					mods[i].d.fill(0);
-				}
-			}
-			this.s[0] = steps;
-			put_back(this.calls, calls, 0);
-			put_back(this.incl, incl, 0);
-			put_back(this.start, start, 0);
-			put_back(this.on_stack, on_stack, 0);
-			put_back(this.last_caller, last_caller, NO_CALLER);
-			put_back(this.last_count, last_count, 0);
-			put_back(this.bsite_steps, bsite_steps, 0);
-			put_back(this.bsite_calls, bsite_calls, 0);
-			put_back(this.bsite_bytes, bsite_bytes, 0);
-			put_back(this.bsite_allocs, bsite_allocs, 0);
-			this.edges = edges;
-			this.bunits = bunits;
-			this.stack.set(stack);
-			this.depth = depth;
-			this.rx_site.set(rx_site);
-			for (let i = 0; i < this.rx_val.length; i++)
-				this.rx_val[i] = i < rx_n ? rx_val[i] : undefined;
-			this.rx_n = rx_n;
-			this.rx = rx;
-			this.rx_url = rx_url;
-			this.site = site;
-			this.bdepth = bdepth;
-			this.cap = cap;
-			this.spin = spin;
-		}
-	}
-
 	snapshot(): Snapshot {
 		for (let f = 0; f < this.fn_count; f++) {
 			if (this.last_count[f] > 0) this.flush_edge(f);
@@ -762,18 +685,6 @@ export class Runtime {
 			steps: this.s[0]
 		};
 	}
-}
-
-function copy_table(t: Table): Table {
-	const out = table();
-	for (const k in t) out[k] = t[k];
-	return out;
-}
-
-/** `saved` back into `now` (the same array, or a bigger one it grew into), the rest `fill`. */
-function put_back<A extends Float64Array | Int32Array>(now: A, saved: A, fill: number): void {
-	now.set(saved);
-	if (now.length > saved.length) now.fill(fill, saved.length);
 }
 
 function same_table(a: Table, b: Table): boolean {

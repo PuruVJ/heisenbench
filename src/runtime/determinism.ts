@@ -3,11 +3,8 @@ import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	foreign_steps_done,
-	holding,
 	install_outside_guards,
-	outside_pending,
 	real_set_immediate,
-	release_held,
 	watch_foreign,
 	window_entered,
 	window_left
@@ -28,7 +25,7 @@ import type { Runtime } from './index.ts';
  * - FinalizationRegistry callbacks are queued and only run at fixed points (`drain_finalizers`,
  *   outside the window); WeakRefs made inside the window hold their target, so deref never changes.
  * - Outside callbacks: real timers and IO that a case's code left outside the window wait until it
- *   closes, or until the case waits on them (settle runs them then, uncounted), and steps counted
+ *   closes (the runner waits for the one-shot kinds before it opens the window), and steps counted
  *   from any other outside callback are `foreign_steps` (outside.ts).
  *
  * Code here runs while instrumented code is on the stack, so it avoids the priced built-ins
@@ -140,8 +137,6 @@ export class Determinism {
 	/** Calls of `hold` still running: the clock is patched while it is above 0. */
 	#held = 0;
 	#foreign = 0;
-	/** Runs held outside callbacks inside the window without counting them (Runtime.uncounted). */
-	#uncounted: (f: () => void) => void = (f) => f();
 
 	constructor(o: DeterminismOptions = {}) {
 		this.seed = o.seed ?? 0xabac;
@@ -222,9 +217,7 @@ export class Determinism {
 
 	/**
 	 * Open the window. `rt` (the counting runtime) turns on the outside-callback watch: after
-	 * `close`, `foreign_steps` is what callbacks from outside the window counted inside it. It also
-	 * keeps held outside callbacks that settle runs from being counted; without it they are run as
-	 * they are.
+	 * `close`, `foreign_steps` is what callbacks from outside the window counted inside it.
 	 */
 	open(mode: IoMode, rt?: Runtime): void {
 		if (this.#open) throw new Error('heisenbench: measuring window already open');
@@ -234,10 +227,7 @@ export class Determinism {
 		this.#open = true;
 		this.#foreign = 0;
 		window_entered();
-		if (rt) {
-			watch_foreign(() => rt.s[0]);
-			this.#uncounted = (f) => rt.uncounted(f);
-		} else this.#uncounted = (f) => f();
+		if (rt) watch_foreign(() => rt.s[0]);
 		try {
 			this.#patch_clock();
 			this.#patch_random();
@@ -267,25 +257,6 @@ export class Determinism {
 	 */
 	get foreign_steps(): number {
 		return this.#foreign;
-	}
-
-	/**
-	 * Run the outside callbacks that wait for the window to close now, as code outside it: the
-	 * window's patches (clock, randomness, fake timers, IO, weak references, paths) are lifted and
-	 * put back with the same values, so nothing they read or start is the window's, and
-	 * `#uncounted` puts every counter back after them.
-	 */
-	#release_outside(): void {
-		const kept: Array<{ owner: Obj; prop: string; value: unknown }> = [];
-		for (const p of this.#patches)
-			kept[kept.length] = { owner: p.owner, prop: p.prop, value: p.owner[p.prop] };
-		this.#restore();
-		try {
-			release_held(this.#uncounted);
-		} finally {
-			for (let i = 0; i < kept.length; i++) this.#set(kept[i].owner, kept[i].prop, kept[i].value);
-			syncBuiltinESMExports();
-		}
 	}
 
 	/**
@@ -528,11 +499,9 @@ export class Determinism {
 
 	/**
 	 * Run every pending fake timer in order, draining microtasks between them, until the queue is
-	 * empty and `done()` says the measured work finished. When the queue is empty and the work has
-	 * not finished, it may be waiting on real work that code outside the window started: what came
-	 * due of that runs then, uncounted (#release_outside), and while one-shot outside work has not
-	 * ended (outside_pending) the turns are not idle. Work that waits on nothing else (a real
-	 * socket, an interval, a never-resolved promise) ends the run after `idle_limit` turns.
+	 * empty and `done()` says the measured work finished. Work that waits on nothing the fake loop
+	 * controls (a real socket, an outside callback held until the close, a never-resolved promise)
+	 * ends the run after `idle_limit` turns.
 	 */
 	async settle(
 		done: () => boolean = () => true,
@@ -545,16 +514,6 @@ export class Determinism {
 			const t = this.#shift();
 			if (!t) {
 				if (done()) return { timers: runs, runaway: false, stuck: false };
-				if (this.#open && holding()) {
-					this.#release_outside();
-					idle = 0;
-					continue;
-				}
-				// one-shot outside work the case may wait on has not ended yet: not stuck
-				if (this.#open && outside_pending()) {
-					idle = 0;
-					continue;
-				}
 				if (++idle > idle_limit) return { timers: runs, runaway: false, stuck: true };
 				continue;
 			}

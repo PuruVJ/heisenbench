@@ -11,7 +11,13 @@ import { get_runtime, same_counts } from './runtime/index.ts';
 import type { Snapshot } from './runtime/index.ts';
 import { Builtins } from './runtime/builtins.ts';
 import { Determinism } from './runtime/determinism.ts';
-import { outside_callback_error, outside_flushed } from './runtime/outside.ts';
+import {
+	outside_callback_error,
+	outside_flushed,
+	outside_settled,
+	outside_stuck_error,
+	outside_unsettled_error
+} from './runtime/outside.ts';
 import type { IoMode } from './runtime/determinism.ts';
 import { REPORT_SCHEMA, build_case_report, environment, error_frames, one_line } from './report.ts';
 import type { LoadError } from './report.ts';
@@ -258,6 +264,13 @@ export async function run_case(
 	const run_once = async (mode: IoMode, cap: number, rule: string): Promise<RunResult> => {
 		const c = fresh ? await outside('loading a fresh copy of the bench file', fresh) : case_;
 		const ctx = c.setup ? await outside('setup', () => c.setup?.()) : undefined;
+		// no await before this check: one real turn would let an unref'd timer the case awaits run
+		// first on some runs only (formal/README.md, drain_waits_turn)
+		const settling = outside_settled();
+		if (settling && !(await settling)) {
+			if (c.teardown) await outside('teardown', () => c.teardown?.(ctx));
+			throw outside_unsettled_error();
+		}
 		watch?.before_window();
 		rt.reset();
 		rt.cap = cap;
@@ -275,8 +288,7 @@ export async function run_case(
 				});
 			work.catch(() => {});
 			settled = await det.settle(() => finished);
-			if (settled.stuck)
-				throw new Error('heisenbench: the case never finished (waits on real IO?)');
+			if (settled.stuck) throw outside_stuck_error();
 			await work;
 		} catch (e) {
 			failure = e;

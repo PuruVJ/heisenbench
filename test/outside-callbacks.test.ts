@@ -231,8 +231,8 @@ bench('awaits a timers/promises sleep setup started', after, {
 bench('awaits a promise a real setTimeout of setup resolves', after, {
 	setup: () => ({ p: new Promise((r) => setTimeout(r, 5)) })
 });
-// far more turns of an idle event loop than the never-finished rule allows: not stuck
-bench('awaits a setup timer that ends long after the window opens', after, {
+// the window waits for it before it opens, far longer than the never-finished rule's idle turns
+bench('awaits a setup timer that ends 200 ms after setup returns', after, {
 	setup: () => ({ p: new Promise((r) => setTimeout(r, 200)) })
 });
 bench('awaits a promise an fs.readFile callback of setup resolves', after, {
@@ -273,7 +273,7 @@ test('a case that awaits a promise its setup started counts only its own work, t
 	}
 });
 
-test('outside work that a held callback starts while the case waits on it is outside work too', async () => {
+test('outside work that a setup timer starts, which Heisenbench cannot hold back, fails the case when it is counted', async () => {
 	const root = project({
 		'released.bench.ts': `import { bench } from '${BENCH_API}';
 import { gzip } from 'node:zlib';

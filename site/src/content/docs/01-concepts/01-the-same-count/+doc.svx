@@ -43,7 +43,7 @@ Your bench file's top level, `setup`, `scale` and `teardown` run outside the cou
 
 What they leave running never runs inside the counting. A timer your setup starts and doesn't wait for, or a file read it doesn't await, waits until the counting is over, even if it comes due in the middle. Otherwise it would be counted at a moment the real clock picks. Other leftover work that can't be held back, like a socket or zlib work, fails the case if it runs code inside the counting, so you never get a count that quietly includes it.
 
-Your case can still wait for that work. If setup returns a file read or a timer and the case awaits it, the case goes on when it's done and counts only its own work. Setup's own callbacks run then without being counted.
+Before the counting starts, Heisenbench waits for the timers, file reads and fetches your setup left running, up to 5 s. So your case can await them, and it counts only its own work. Past 5 s the case fails as "never finished". A timer marked unref is not waited for, so a case that awaits one fails as "never finished", on some runs or all of them. Await that work in setup instead. Counts never change because of this, only whether the case finishes.
 
 That used to be a real bug. One of ogygia's benches signs some data in `setup`, with an expiry 30 minutes after `Date.now()`. With the real clock, the signatures changed every run, and so did the steps it took to check them. Now setup reads the same starting time the counting does, and the data is still valid when the counting starts.
 

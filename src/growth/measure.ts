@@ -10,7 +10,13 @@ import type { Runtime, Snapshot } from '../runtime/index.ts';
 import { Builtins } from '../runtime/builtins.ts';
 import { Determinism } from '../runtime/determinism.ts';
 import type { IoMode } from '../runtime/determinism.ts';
-import { outside_callback_error, outside_flushed } from '../runtime/outside.ts';
+import {
+	outside_callback_error,
+	outside_flushed,
+	outside_settled,
+	outside_stuck_error,
+	outside_unsettled_error
+} from '../runtime/outside.ts';
 import { one_line } from '../report.ts';
 import type { LoadError } from '../report.ts';
 import type { CaseWatch } from '../cache/index.ts';
@@ -124,6 +130,12 @@ export class Measurer {
 	 */
 	async once(c: BenchCase, ctx: unknown, mode: IoMode, cap = Infinity): Promise<Snapshot> {
 		const { rt, det, builtins } = this;
+		// no await between setup and this check, as in runner.ts
+		const settling = outside_settled();
+		if (settling && !(await settling)) {
+			if (c.teardown) await c.teardown(ctx);
+			throw outside_unsettled_error();
+		}
 		this.watch?.before_window();
 		rt.reset();
 		rt.cap = cap;
@@ -139,8 +151,7 @@ export class Measurer {
 				});
 			work.catch(() => {});
 			const settled = await det.settle(() => finished);
-			if (settled.stuck)
-				throw new Error('heisenbench: the case never finished (waits on real IO?)');
+			if (settled.stuck) throw outside_stuck_error();
 			await work;
 		} catch (e) {
 			failure = e;

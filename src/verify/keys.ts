@@ -519,16 +519,18 @@ bench('built', () => built(1000));
  * a sleep that setup or teardown leaves must wait until the window closes (the case
  * counts its own work); zlib work, which cannot be held back, must fail the case, never count.
  * A case that awaits a promise its setup's timer resolves goes on and counts only its own work,
- * while a setup timer nobody awaits, due at the same time, is still not counted.
+ * while a setup timer nobody awaits, due at the same time, is still not counted. A case that
+ * awaits two setup timers, whose count depends on which comes back first, counts as if both had
+ * ended before the window opened: the window waits for them, so the real clock never picks.
  */
 function outside_check(): Check {
 	return {
 		layer: 'steps',
 		name: 'outside-callbacks',
-		what: 'a real timer, read or sleep that setup or teardown leaves, due inside the window: not counted; zlib work: the case fails; a case awaiting a setup timer: its own work',
+		what: 'a real timer, read or sleep that setup or teardown leaves, due inside the window: not counted; zlib work: the case fails; a case awaiting a setup timer: its own work; awaiting two setup timers: as if both had ended',
 		planted: true,
 		expect:
-			'each held-back case = own work, stable; the zlib case fails, naming the window; awaits setup timer = awaits settled',
+			'each held-back case = own work, stable; the zlib case fails, naming the window; awaits setup timer = awaits settled; awaits two setup timers = awaits two settled, stable',
 		exclusive: false,
 		run: async () => {
 			const dir = temp_dir('heisenbench-verify-outside-');
@@ -561,6 +563,14 @@ bench('setup gzip', own, { setup() { gzip(Buffer.from('x'), () => work(5000)); b
 const after = async (ctx: { p: Promise<unknown> }) => { await ctx.p; work(10); };
 bench('awaits settled', after, { setup: () => ({ p: Promise.resolve() }) });
 bench('awaits setup timer', after, { setup() { setTimeout(() => work(5000), 1); block(2); return { p: new Promise((r) => setTimeout(r, 6)) }; } });
+const two = async (ctx: { p1: Promise<unknown>; p2: Promise<unknown> }) => {
+	let flag = false;
+	const a = ctx.p1.then(() => new Promise((r) => setTimeout(() => { flag = true; r(0); }, 1)));
+	const b = ctx.p2.then(() => work(flag ? 1000 : 1));
+	await Promise.all([a, b]);
+};
+bench('awaits two settled', two, { setup: () => ({ p1: Promise.resolve(), p2: Promise.resolve() }) });
+bench('awaits two setup timers', two, { setup() { const p1 = new Promise((r) => setTimeout(r, 1)); const p2 = new Promise((r) => setTimeout(r, 8)); block(5); return { p1, p2 }; } });
 `
 			});
 			const out = join(dir, 'heisenbench-report.json');
@@ -580,6 +590,8 @@ bench('awaits setup timer', after, { setup() { setTimeout(() => work(5000), 1); 
 			const gzip = by.get('setup gzip');
 			const settled = by.get('awaits settled');
 			const awaits = by.get('awaits setup timer');
+			const two_settled = by.get('awaits two settled');
+			const two = by.get('awaits two setup timers');
 			const got = r.cases.map((c) =>
 				c.error
 					? `${c.name}: failed${/ran inside it/.test(c.error) ? ' (window)' : ''}`
@@ -601,7 +613,13 @@ bench('awaits setup timer', after, { setup() { setTimeout(() => work(5000), 1); 
 				awaits !== undefined &&
 				awaits.error === null &&
 				awaits.stable &&
-				awaits.totals.steps === settled.totals.steps;
+				awaits.totals.steps === settled.totals.steps &&
+				two_settled !== undefined &&
+				two_settled.error === null &&
+				two !== undefined &&
+				two.error === null &&
+				two.stable &&
+				two.totals.steps === two_settled.totals.steps;
 			return { pass, got: got.join('; ') };
 		}
 	};
