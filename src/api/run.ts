@@ -15,7 +15,7 @@ import type { FoundConfig, HeisenbenchConfig, Limit } from '../config.ts';
 import { write_json } from '../json-out.ts';
 import type { Layer } from '../measure/index.ts';
 import type { LoadError, Report } from '../report.ts';
-import { CHANNEL_ENV, CONFIG_ENV, SUPERVISED_ENV } from './channel.ts';
+import { CHANNEL_ENV, CHANNEL_FD, CONFIG_ENV, SUPERVISED_ENV } from './channel.ts';
 import { on_process_exit, start_child } from './launch.ts';
 import type { ChildEnd, ChildExit } from './launch.ts';
 import { HeisenbenchError, code_of } from './errors.ts';
@@ -355,7 +355,24 @@ function cli_outcome(
 		say('stderr', `heisenbench run: ${limit_words(call)}`);
 		return { code: 1, report: null };
 	}
+	if (end.outcome === 'bad_channel') return told_bad_channel(end, say);
 	return exit_outcome(end.exit);
+}
+
+/**
+ * A child that wrote a line that is not a message on its channel, from the CLI: told on stderr
+ * as the API's FAILED is, and the command fails (its signal, if one killed it, re-raised).
+ *
+ * @why Its exit code alone made `heisenbench run` end 0 with nothing said (test: api.test.ts ›
+ * a line on the channel that is not a message is told and fails the command).
+ */
+function told_bad_channel(
+	end: Extract<ChildEnd, { outcome: 'bad_channel' }>,
+	say: (s: 'stdout' | 'stderr', l: string) => void
+): RunOutcome {
+	say('stderr', bad_channel(end.line).message);
+	const r = exit_outcome(end.exit);
+	return r.signal !== undefined || r.code !== 0 ? r : { code: 1, report: null };
 }
 
 /** A child's exit, as the CLI exits: its code, or (killed) its signal, which the CLI re-raises. */
@@ -386,7 +403,7 @@ function api_result(end: ChildEnd, call: Call): Report {
 function bad_channel(line: string): HeisenbenchError {
 	return new HeisenbenchError(
 		'FAILED',
-		`heisenbench run: its process wrote something that is not a message on its channel (fd 3): ${JSON.stringify(line)}`
+		`heisenbench run: its process wrote something that is not a message on its channel (fd ${CHANNEL_FD}): ${JSON.stringify(line)}`
 	);
 }
 
@@ -465,8 +482,9 @@ async function isolated(
 				limited++;
 				continue;
 			}
+			// as the API: the call stops, and no report is written
 			if (end.outcome === 'bad_channel') {
-				if (mode.cli) return exit_outcome(end.exit);
+				if (mode.cli) return told_bad_channel(end, say);
 				throw bad_channel(end.line);
 			}
 			// as `run <file> --append` per file: by its exit code

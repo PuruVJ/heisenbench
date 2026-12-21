@@ -588,7 +588,8 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
   exited before the tree is read is missed (issue #43), and a detached process started by a
   child that was killed from outside cannot be found. Bench code that replaces `process.emit` or
   `process.reallyExit`, starts a process from a worker thread while the child ends, or writes on
-  file descriptor 3 (the child's channel to the caller) can get past the rest. Not on Windows:
+  file descriptor 99 on purpose (the child's channel to the caller) can get past the rest. A
+  bench's own fd 3 is Node's, as in a process of its own. Not on Windows:
   there a child kills nothing below it when it ends by itself.
 - Calls may run at once: each has its own processes. Two calls that write the same `out` or use
   the same `cache` directory can race (issue #42), as two CLI runs can.

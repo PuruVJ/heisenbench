@@ -8,7 +8,7 @@ import type { TimeComparison } from '../measure/time.ts';
 import type { Report } from '../report.ts';
 import type { SectionsDiff } from '../sections.ts';
 import type { Ranking } from '../weight/rank.ts';
-import { CHANNEL_ENV, CONFIG_ENV } from './channel.ts';
+import { CHANNEL_ENV, CHANNEL_FD, CONFIG_ENV } from './channel.ts';
 import { start_child } from './launch.ts';
 import { HeisenbenchError, code_of } from './errors.ts';
 import type { CallMode, RunOutcome } from './run.ts';
@@ -205,16 +205,22 @@ export async function diff_command(
 			}
 			throw new HeisenbenchError('LIMIT_EXCEEDED', line);
 		}
+		const bad =
+			end.outcome === 'bad_channel'
+				? `heisenbench diff: its process wrote something that is not a message on its channel (fd ${CHANNEL_FD}): ${JSON.stringify(end.line)}`
+				: null;
+		// told as the API's FAILED is, and the command fails, never a quiet exit 0
+		if (mode.cli && bad !== null) {
+			console.error(bad);
+			if (end.exit.signal !== null) return { code: 1, signal: end.exit.signal, output: null };
+			return { code: end.exit.code || 1, output: null };
+		}
 		if (mode.cli && (end.outcome !== 'done' || end.exit.code !== 0)) {
 			// the child printed its own errors; a signal that killed it, the CLI re-raises
 			if (end.exit.signal !== null) return { code: 1, signal: end.exit.signal, output: null };
 			return { code: end.exit.code ?? 1, output: null };
 		}
-		if (end.outcome === 'bad_channel')
-			throw new HeisenbenchError(
-				'FAILED',
-				`heisenbench diff: its process wrote something that is not a message on its channel (fd 3): ${JSON.stringify(end.line)}`
-			);
+		if (end.outcome === 'bad_channel') throw new HeisenbenchError('FAILED', bad!);
 		if (end.outcome === 'exited') {
 			const how =
 				end.spawn_error ??

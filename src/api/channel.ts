@@ -3,8 +3,10 @@ import type { HeisenbenchErrorCode } from './errors.ts';
 import type { RunEvent } from './events.ts';
 
 /*
- * How a child that `run` or `diff` started talks to the caller: one JSON object per line on fd 3,
- * a pipe the caller opened (api/launch.ts). The child's stdout and stderr stay what the CLI writes.
+ * How a child that `run` or `diff` started talks to the caller: one JSON object per line on
+ * CHANNEL_FD, a pipe the caller opened (api/launch.ts). The child's stdout and stderr stay what the
+ * CLI writes, and fds 3 up to CHANNEL_FD are closed when it starts, so Node and the code under
+ * test get the same low fds as in a process of their own (fd 3 is Node's own, as on main).
  *
  *   { t: 'event', e }             a RunEvent (file, case) as it happens
  *   { t: 'result' }               the command's files are written whole (run's report, diff's
@@ -19,7 +21,7 @@ import type { RunEvent } from './events.ts';
  * code under test loads.
  */
 
-/** Set in a child of `run` or `diff`: it writes on fd 3. */
+/** Set in a child of `run` or `diff`: it writes on CHANNEL_FD. */
 export const CHANNEL_ENV = 'HEISENBENCH_CHANNEL';
 /** The JSON file holding the child's config (config.ts FoundConfig, or null). */
 export const CONFIG_ENV = 'HEISENBENCH_CONFIG_INPUT';
@@ -28,8 +30,15 @@ export const CONFIG_ENV = 'HEISENBENCH_CONFIG_INPUT';
  * `diff`): the child runs the command itself. `file`: one bench file of an isolated `run`.
  */
 export const SUPERVISED_ENV = 'HEISENBENCH_SUPERVISED';
-/** The channel's file descriptor in the child. */
-export const CHANNEL_FD = 3;
+/**
+ * The channel's file descriptor in the child: far above the fds Node opens for itself (0 to 16
+ * when a bench loads) and a bench's own files get, so ordinary fd use never reaches it.
+ *
+ * @why On fd 3 a bench's own `writeSync(3, ...)` went down the channel, where in a process of its
+ * own fd 3 is Node's and the write fails (test: api.test.ts › a bench that writes on fd 3 fails
+ * to load as before, with and without isolate).
+ */
+export const CHANNEL_FD = 99;
 
 /** A line on the channel. */
 export type ChannelMessage =
@@ -39,7 +48,7 @@ export type ChannelMessage =
 
 let open = false;
 
-/** In the child: the channel is fd 3 from now on. */
+/** In the child: the channel is CHANNEL_FD from now on. */
 export function open_channel(): void {
 	open = true;
 }
@@ -84,7 +93,7 @@ const KINDS: ReadonlySet<unknown> = new Set(['event', 'result', 'error']);
 
 /**
  * Lines of the channel, as they come in pieces: each whole line parsed, the rest kept. A line
- * that is not a message (code under test can write on fd 3 too) goes to `bad`, never thrown.
+ * that is not a message (code under test can write on CHANNEL_FD too) goes to `bad`, never thrown.
  */
 export function line_reader(
 	on: (m: ChannelMessage) => void,

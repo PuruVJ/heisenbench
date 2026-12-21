@@ -212,8 +212,15 @@ async function supervised_command(
  * exit listener of its own). So the kill runs after `process.emit('exit')` returns: Node emits
  * `exit` through `process.emit`, from `process.exit` and from the natural end alike. An `exit`
  * listener that calls `process.exit` again goes straight to `process.reallyExit`, so that runs it
- * too. `emit` is set on the prototype `process` has of its own (not on `process`), so the code
- * under test sees the same own keys.
+ * too (test: api.test.ts › an exit listener that starts a process and then calls process.exit).
+ * `emit` is set on the prototype `process` has of its own (not on `process`), so the code under
+ * test sees the same own keys.
+ *
+ * @why Only the real exit runs it: Node sets `process._exiting` before it emits `exit`, on the
+ * natural end and in `process.exit` (Node 26.4 on), and a bench or library that calls
+ * `process.emit('exit')` by hand does not. A hand call inside a real `exit` listener is nested:
+ * only the outermost `exit` emit runs it (test: api.test.ts › a bench that emits exit by hand is
+ * not ended by it). formal `HandEmit`.
  */
 function channel_exit(): void {
 	let done = false;
@@ -223,9 +230,18 @@ function channel_exit(): void {
 		kill_process_tree(process.pid, { spare_root: true });
 		close_channel();
 	};
+	const exiting = (): boolean => (process as unknown as { _exiting?: boolean })._exiting === true;
+	let depth = 0;
 	const emit = process.emit;
 	Object.defineProperty(Object.getPrototypeOf(process) as object, 'emit', {
 		value: function (this: NodeJS.Process, event: string | symbol, ...args: unknown[]): boolean {
+			if (event !== 'exit')
+				return (emit as (e: string | symbol, ...a: unknown[]) => boolean).call(
+					this,
+					event,
+					...args
+				);
+			depth++;
 			try {
 				return (emit as (e: string | symbol, ...a: unknown[]) => boolean).call(
 					this,
@@ -233,7 +249,8 @@ function channel_exit(): void {
 					...args
 				);
 			} finally {
-				if (event === 'exit') final();
+				depth--;
+				if (depth === 0 && exiting()) final();
 			}
 		},
 		writable: true,

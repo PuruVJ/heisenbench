@@ -937,7 +937,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g', 'd'], ['abort', 'limit']),
 		holds: SHUTDOWN,
-		states: 196,
+		states: 260,
 		reach: ['NeverResult', 'NeverAborted', 'NeverLimit'],
 		fails: []
 	},
@@ -946,7 +946,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g', 'd'], ['abort', 'limit'], { pipe: true }),
 		holds: SHUTDOWN,
-		states: 196,
+		states: 260,
 		reach: ['NeverResult', 'NeverAborted', 'NeverLimit'],
 		fails: []
 	},
@@ -955,7 +955,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g', 'd'], ['exit', 'sigkill']),
 		holds: SHUTDOWN,
-		states: 184,
+		states: 200,
 		reach: ['NeverResult', 'NeverCallerGone'],
 		fails: []
 	},
@@ -964,7 +964,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g'], ['crash', 'abort', 'exit']),
 		holds: SHUTDOWN,
-		states: 144,
+		states: 208,
 		reach: ['NeverResult', 'NeverExited', 'NeverAborted'],
 		fails: []
 	},
@@ -1010,6 +1010,41 @@ CHECKS.push(
 			{
 				invariant: 'Gone',
 				why: 'a detached process an exit listener starts after the kill outlives the call'
+			}
+		]
+	},
+	{
+		name: 'shutdown: code under test emits exit by hand, before the real exit or inside its listeners',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g', 'd'], ['emit']),
+		holds: SHUTDOWN,
+		states: 68,
+		reach: ['NeverResult'],
+		fails: []
+	},
+	{
+		name: 'shutdown planted kill_on_any_emit: a hand-made exit emit runs the kill and closes the channel',
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], ['emit'], { bugs: ['kill_on_any_emit'] }),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'Gone',
+				why: 'a detached process started after the hand-made emit outlives the call: the real exit kills nothing'
+			}
+		]
+	},
+	{
+		name: 'shutdown planted kill_on_nested_emit: a hand-made exit emit inside a real exit listener runs the kill',
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], ['emit'], { bugs: ['kill_on_nested_emit'] }),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'Gone',
+				why: 'a detached process a later exit listener starts outlives the call'
 			}
 		]
 	},

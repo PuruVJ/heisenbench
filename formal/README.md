@@ -374,7 +374,11 @@ The design, as the model runs it:
    (`Exit`), and any of them may start a process. Only then does the child kill every process
    below it (`kill_process_tree` sparing itself) and exit (`Final`). These are two steps because
    the bench's listeners run between them. The kill runs after `process.emit('exit')` returns, and
-   in `process.reallyExit` for an `exit` listener that calls `process.exit` again.
+   in `process.reallyExit` for an `exit` listener that calls `process.exit` again. Code under
+   test may call `process.emit('exit')` by hand (`HandEmit`, outside event `emit`): that runs the
+   listeners but not the kill. Only the real exit does: the outermost `exit` emit, with
+   `process._exiting` set (Node sets it before it emits `exit`, on the natural end and in
+   `process.exit`; checked on Node 26.4, the oldest supported).
 4. An abort or the limit kills the child's whole tree from the caller, until the caller sees the
    child's `exit` (a child that died a moment before still has its group killed).
 5. When the caller sees the child's `exit`, it kills the child's group. A process left in the
@@ -404,17 +408,19 @@ where a check names them: that outcome is reached, so what holds there is not va
 
 ### Planted bugs
 
-| Bug                      | The broken design                                        | Fails             |
-| ------------------------ | -------------------------------------------------------- | ----------------- |
-| `settle_on_exit`         | settle on `exit`, not `close` after the group kill       | `Gone`            |
-| `kill_child_only`        | abort kills the child alone (`child.kill()`)             | `Gone`            |
-| `kill_group_only`        | abort kills the child's group alone (`kill(-pid)`)       | `Gone`            |
-| `no_self_kill`           | the child exits without killing what is below it         | `Gone`            |
-| `no_exit_group_kill`     | the caller does not kill the child's group on its `exit` | `Gone`            |
-| `kill_in_first_listener` | the kill runs in the child's first `exit` listener       | `Gone`            |
-| `first_cause_wins`       | a `result` sent before the abort resolves the promise    | `AbortRejectsP`   |
-| `crash_resolves`         | an exit with no `result` is read as a result             | `NoResultUnsentP` |
-| `watch_kills_self_only`  | the watch thread kills the child alone                   | `CallerGone`      |
+| Bug                      | The broken design                                                   | Fails             |
+| ------------------------ | ------------------------------------------------------------------- | ----------------- |
+| `settle_on_exit`         | settle on `exit`, not `close` after the group kill                  | `Gone`            |
+| `kill_child_only`        | abort kills the child alone (`child.kill()`)                        | `Gone`            |
+| `kill_group_only`        | abort kills the child's group alone (`kill(-pid)`)                  | `Gone`            |
+| `no_self_kill`           | the child exits without killing what is below it                    | `Gone`            |
+| `no_exit_group_kill`     | the caller does not kill the child's group on its `exit`            | `Gone`            |
+| `kill_in_first_listener` | the kill runs in the child's first `exit` listener                  | `Gone`            |
+| `kill_on_any_emit`       | a hand-made `exit` emit runs the kill and closes the channel        | `Gone`            |
+| `kill_on_nested_emit`    | a hand-made `exit` emit inside a real `exit` listener runs the kill | `Gone`            |
+| `first_cause_wins`       | a `result` sent before the abort resolves the promise               | `AbortRejectsP`   |
+| `crash_resolves`         | an exit with no `result` is read as a result                        | `NoResultUnsentP` |
+| `watch_kills_self_only`  | the watch thread kills the child alone                              | `CallerGone`      |
 
 ### Bounds, and what they cannot see
 
@@ -432,10 +438,14 @@ where a check names them: that outcome is reached, so what holds there is not va
   start it after the last read.
 - `Final` runs after `process.emit('exit')` returns, or in `process.reallyExit`. Code under test
   that replaces `process.emit` with a function of its own (not calling the one it found), or
-  `process.reallyExit`, can skip it; the model does not see that code.
-- The channel is file descriptor 3, which code under test can write on too. A line that is not a
-  message makes the call fail (`FAILED`); a forged `result` line is not seen as forged. The
-  model's `sent` is the child's own.
+  `process.reallyExit`, can skip it; the model does not see that code. Neither does it see code
+  that sets `process._exiting` itself before a hand-made `exit` emit: that runs the kill early,
+  as the planted `kill_on_any_emit` does.
+- The channel is file descriptor 99 (`CHANNEL_FD`), and fds 3 to 98 are closed when the child
+  starts, so a bench's own fd 3 is Node's, as on main. Code under test that writes on fd 99 on
+  purpose (or a process it starts, which inherits it) still reaches the channel. A line that is
+  not a message makes the call fail (`FAILED`; the CLI says so and exits 1); a forged `result`
+  line is not seen as forged. The model's `sent` is the child's own.
 - The tree is at most two deep, and the child starts each kind of grandchild once. Deeper trees
   use the same kill rule.
 - A grandchild that holds the child's pipes and is never killed keeps `close` from firing, so

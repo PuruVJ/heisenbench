@@ -26,7 +26,9 @@
 \* child's end is two steps, because other code runs between them: `Exit` (the `exit` event:
 \* every listener, any of which may start a process) and `Final` (the kill below, run after
 \* `process.emit('exit')` returns, or in `process.reallyExit`, and the exit; nothing of the
-\* code under test runs after it).
+\* code under test runs after it). Code under test may also call `process.emit('exit')` by hand
+\* (`HandEmit`): only the real exit, the outermost `exit` emit with `process._exiting` set, runs
+\* the kill.
 \*
 \* Processes: "c" the child; "g" one it starts in its own group; "d" one it starts detached (a
 \* group of its own, "d"); "o" a process whose parent and group leader ("l") exited before any
@@ -37,10 +39,10 @@ EXTENDS FiniteSets, Planted, ProcessShutdownPromise
 CONSTANTS
     \* the processes the child starts, a subset of {"g", "d", "o"}
     Shape,
-    \* what can happen from outside, a subset of {"abort", "limit", "crash", "exit", "sigkill"}:
-    \* the signal aborts; the limit passes; the child dies with no handler run (out of memory,
-    \* SIGKILL from outside); the caller exits (its `exit` handlers run); the caller is killed
-    \* with no handler run
+    \* what can happen from outside, a subset of {"abort", "limit", "crash", "exit", "sigkill",
+    \* "emit"}: the signal aborts; the limit passes; the child dies with no handler run (out of
+    \* memory, SIGKILL from outside); the caller exits (its `exit` handlers run); the caller is
+    \* killed with no handler run; code under test calls `process.emit('exit')` by hand
     Events,
     \* the processes the child starts hold the child's stdout and stderr pipes (they inherit them)
     PipeHeld
@@ -57,6 +59,7 @@ VARIABLES
     started,  \* grandchildren started so far
     sent,     \* the child sent `result` (its files written) or its error, on its channel
     exiting,  \* the child's `exit` event was emitted: its listeners run, it has not ended yet
+    finaled,  \* the child's kill below ran and its channel is closed (cli.ts channel_exit `done`)
     aborted,  \* the signal aborted (before the promise settled)
     limited,  \* the limit passed (before the child sent `done`)
     exitseen, \* the caller saw the child's `exit` and killed its group
@@ -65,8 +68,8 @@ VARIABLES
     settled,  \* "no", or how the promise settled
     caller    \* "alive", "exited" (its exit handlers ran) or "killed" (none ran)
 
-vars == <<live, parent, started, sent, exiting, aborted, limited, exitseen, killed, closed, settled,
-         caller>>
+vars == <<live, parent, started, sent, exiting, finaled, aborted, limited, exitseen, killed, closed,
+         settled, caller>>
 
 Init ==
     /\ live = {"c"}
@@ -74,6 +77,7 @@ Init ==
     /\ started = {}
     /\ sent = FALSE
     /\ exiting = FALSE
+    /\ finaled = FALSE
     /\ aborted = FALSE
     /\ limited = FALSE
     /\ exitseen = FALSE
@@ -117,21 +121,22 @@ Start(p) ==
     /\ ChildLive
     /\ started' = started \cup {p}
     /\ live' = live \cup {p}
-    /\ UNCHANGED <<parent, sent, exiting, aborted, limited, exitseen, killed, closed, settled, caller>>
+    /\ UNCHANGED <<parent, sent, exiting, finaled, aborted, limited, exitseen, killed, closed, settled, caller>>
 
 \* a grandchild ends by itself
 GrandEnds(p) ==
     /\ p \in live \cap Grand
     /\ Die({p})
-    /\ UNCHANGED <<started, sent, exiting, aborted, limited, exitseen, killed, closed, settled, caller>>
+    /\ UNCHANGED <<started, sent, exiting, finaled, aborted, limited, exitseen, killed, closed, settled, caller>>
 
 \* the child's files are written: it sends `result` (cli-main.ts send_result)
 Result ==
     /\ ChildLive
     /\ ~exiting
+    /\ ~finaled
     /\ ~sent
     /\ sent' = TRUE
-    /\ UNCHANGED <<live, parent, started, exiting, aborted, limited, exitseen, killed, closed, settled,
+    /\ UNCHANGED <<live, parent, started, exiting, finaled, aborted, limited, exitseen, killed, closed, settled,
                    caller>>
 
 \* the child's `exit` event, with or without its `result` before it (a bench that calls
@@ -143,15 +148,34 @@ Exit ==
     /\ ~exiting
     /\ exiting' = TRUE
     /\ Die(IF Bug("kill_in_first_listener") THEN KillBelow("c") ELSE {})
-    /\ UNCHANGED <<started, sent, aborted, limited, exitseen, killed, closed, settled, caller>>
+    /\ UNCHANGED <<started, sent, finaled, aborted, limited, exitseen, killed, closed, settled, caller>>
 
-\* every `exit` listener has run: the kill below, then the process ends (cli.ts channel_exit).
+\* every `exit` listener has run: the kill below, unless it ran already (`done`), then the process
+\* ends (cli.ts channel_exit).
 \* Bug no_self_kill: it only exits.
 Final ==
     /\ ChildLive
     /\ exiting
-    /\ Die((IF Bug("no_self_kill") \/ Bug("kill_in_first_listener") THEN {} ELSE KillBelow("c"))
+    /\ finaled' = TRUE
+    /\ Die((IF Bug("no_self_kill") \/ Bug("kill_in_first_listener") \/ finaled THEN {}
+             ELSE KillBelow("c"))
             \cup {"c"})
+    /\ UNCHANGED <<started, sent, exiting, aborted, limited, exitseen, killed, closed, settled, caller>>
+
+\* code under test calls `process.emit('exit')` by hand, before the real exit or inside one of its
+\* listeners: the listeners run (any may start a process: Start), and `process._exiting` is unset
+\* (before) or the emit is nested (inside), so the kill does not run and the channel stays open.
+\* Bug kill_on_any_emit: every `exit` emit runs the kill and closes the channel (`done` is set,
+\* so the real exit kills nothing). Bug kill_on_nested_emit: `_exiting` is checked, the nesting
+\* is not, so a hand emit inside a real `exit` listener runs it.
+HandEmit ==
+    /\ "emit" \in Events
+    /\ ChildLive
+    /\ ~finaled
+    /\ IF Bug("kill_on_any_emit") \/ (Bug("kill_on_nested_emit") /\ exiting)
+       THEN /\ finaled' = TRUE
+            /\ Die(KillBelow("c"))
+       ELSE UNCHANGED <<finaled, live, parent>>
     /\ UNCHANGED <<started, sent, exiting, aborted, limited, exitseen, killed, closed, settled, caller>>
 
 \* the child dies with no handler run
@@ -159,7 +183,7 @@ Crash ==
     /\ "crash" \in Events
     /\ ChildLive
     /\ Die({"c"})
-    /\ UNCHANGED <<started, sent, exiting, aborted, limited, exitseen, killed, closed, settled, caller>>
+    /\ UNCHANGED <<started, sent, exiting, finaled, aborted, limited, exitseen, killed, closed, settled, caller>>
 
 \* the signal aborts (or onEvent throws) while the promise is pending; the abort listener kills
 \* the child's tree, unless the child's `exit` was seen (launch.ts kill_tree): a child that died a
@@ -178,7 +202,7 @@ Abort ==
     /\ aborted' = TRUE
     /\ killed' = TRUE
     /\ Die(IF ~exitseen THEN AbortKill ELSE {})
-    /\ UNCHANGED <<started, sent, exiting, limited, exitseen, closed, settled, caller>>
+    /\ UNCHANGED <<started, sent, exiting, finaled, limited, exitseen, closed, settled, caller>>
 
 \* the limit passes before the caller sees the child's `exit` (the timer is cleared on `exit`,
 \* and on settle): after its `result` too
@@ -190,7 +214,7 @@ Limit ==
     /\ limited' = TRUE
     /\ killed' = TRUE
     /\ Die(AbortKill)
-    /\ UNCHANGED <<started, sent, exiting, aborted, exitseen, closed, settled, caller>>
+    /\ UNCHANGED <<started, sent, exiting, finaled, aborted, exitseen, closed, settled, caller>>
 
 \* the caller sees the child's `exit` and kills its group (process.kill(-pid)).
 \* Bug no_exit_group_kill: it does not.
@@ -200,7 +224,7 @@ ExitSeen ==
     /\ ~exitseen
     /\ exitseen' = TRUE
     /\ Die(IF Bug("no_exit_group_kill") THEN {} ELSE {p \in live : Grp[p] = "c"})
-    /\ UNCHANGED <<started, sent, exiting, aborted, limited, killed, closed, settled, caller>>
+    /\ UNCHANGED <<started, sent, exiting, finaled, aborted, limited, killed, closed, settled, caller>>
 
 \* `close`: the child exited and every pipe to it is closed. Node emits it after `exit`, and the
 \* caller's `exit` listener (ExitSeen) runs synchronously when `exit` is emitted.
@@ -209,7 +233,7 @@ Close ==
     /\ ~closed
     /\ PipeHeld => live \cap Grand = {}
     /\ closed' = TRUE
-    /\ UNCHANGED <<live, parent, started, sent, exiting, aborted, limited, exitseen, killed, settled,
+    /\ UNCHANGED <<live, parent, started, sent, exiting, finaled, aborted, limited, exitseen, killed, settled,
                    caller>>
 
 \* how the promise settles: an abort or a limit first, then the child's `result` (or error).
@@ -228,7 +252,7 @@ Settle ==
     /\ settled = "no"
     /\ IF Bug("settle_on_exit") THEN ~ChildLive ELSE closed /\ exitseen
     /\ settled' = Outcome
-    /\ UNCHANGED <<live, parent, started, sent, exiting, aborted, limited, exitseen, killed, closed,
+    /\ UNCHANGED <<live, parent, started, sent, exiting, finaled, aborted, limited, exitseen, killed, closed,
                    caller>>
 
 \* the caller exits: its `exit` handler kills the tree of the child, unless the child's own `exit`
@@ -238,14 +262,14 @@ CallerExit ==
     /\ caller = "alive"
     /\ caller' = "exited"
     /\ Die(IF exitseen THEN {} ELSE KillTree("c"))
-    /\ UNCHANGED <<started, sent, exiting, aborted, limited, exitseen, killed, closed, settled>>
+    /\ UNCHANGED <<started, sent, exiting, finaled, aborted, limited, exitseen, killed, closed, settled>>
 
 \* the caller is killed with no handler run
 CallerKilled ==
     /\ "sigkill" \in Events
     /\ caller = "alive"
     /\ caller' = "killed"
-    /\ UNCHANGED <<live, parent, started, sent, exiting, aborted, limited, exitseen, killed, closed,
+    /\ UNCHANGED <<live, parent, started, sent, exiting, finaled, aborted, limited, exitseen, killed, closed,
                    settled>>
 
 \* the child's watch thread sees its parent gone: kill_process_tree(process.pid).
@@ -254,13 +278,14 @@ Watch ==
     /\ caller # "alive"
     /\ ChildLive
     /\ Die(IF Bug("watch_kills_self_only") THEN {"c"} ELSE KillTree("c"))
-    /\ UNCHANGED <<started, sent, exiting, aborted, limited, exitseen, killed, closed, settled, caller>>
+    /\ UNCHANGED <<started, sent, exiting, finaled, aborted, limited, exitseen, killed, closed, settled, caller>>
 
 Next ==
     \/ \E p \in Grand : Start(p) \/ GrandEnds(p)
     \/ Result
     \/ Exit
     \/ Final
+    \/ HandEmit
     \/ Crash
     \/ Abort
     \/ Limit
@@ -277,7 +302,7 @@ TypeOK ==
     /\ \A p \in Procs : parent[p] \in Procs \cup {"caller", "init"}
     /\ settled \in {"no", "result", "aborted", "limit", "exited"}
     /\ caller \in {"alive", "exited", "killed"}
-    /\ {sent, exiting, aborted, limited, exitseen, killed, closed} \subseteq BOOLEAN
+    /\ {sent, exiting, finaled, aborted, limited, exitseen, killed, closed} \subseteq BOOLEAN
 
 \* ---------------------------------------------------------------- the promises
 
