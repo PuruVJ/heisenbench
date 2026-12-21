@@ -925,7 +925,7 @@ const shutdown = (
 	Bugs: `{${bugs.map((s) => `"${s}"`).join(', ')}}`
 });
 
-const SHUTDOWN = ['Gone', 'AbortRejectsP', 'LimitRejectsP', 'NoResultWithoutDoneP', 'CallerGone'];
+const SHUTDOWN = ['Gone', 'AbortRejectsP', 'LimitRejectsP', 'NoResultUnsentP', 'CallerGone'];
 const I43 =
 	'issue #43: an orphan whose parent and group leader exited before the table is read is in no tree and no group a kill reaches';
 const CRASH_BOUND =
@@ -937,7 +937,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g', 'd'], ['abort', 'limit']),
 		holds: SHUTDOWN,
-		states: 73,
+		states: 196,
 		reach: ['NeverResult', 'NeverAborted', 'NeverLimit'],
 		fails: []
 	},
@@ -946,7 +946,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g', 'd'], ['abort', 'limit'], { pipe: true }),
 		holds: SHUTDOWN,
-		states: 73,
+		states: 196,
 		reach: ['NeverResult', 'NeverAborted', 'NeverLimit'],
 		fails: []
 	},
@@ -955,7 +955,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g', 'd'], ['exit', 'sigkill']),
 		holds: SHUTDOWN,
-		states: 74,
+		states: 184,
 		reach: ['NeverResult', 'NeverCallerGone'],
 		fails: []
 	},
@@ -964,7 +964,7 @@ CHECKS.push(
 		model: 'ProcessShutdown',
 		constants: shutdown(['g'], ['crash', 'abort', 'exit']),
 		holds: SHUTDOWN,
-		states: 69,
+		states: 144,
 		reach: ['NeverResult', 'NeverExited', 'NeverAborted'],
 		fails: []
 	},
@@ -1001,6 +1001,19 @@ CHECKS.push(
 		fails: [{ invariant: 'Gone', why: 'the detached grandchild is orphaned and outlives the call' }]
 	},
 	{
+		name: "shutdown planted kill_in_first_listener: the child's kill runs before the bench's exit listeners",
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], [], { bugs: ['kill_in_first_listener'] }),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'Gone',
+				why: 'a detached process an exit listener starts after the kill outlives the call'
+			}
+		]
+	},
+	{
 		name: "shutdown planted no_exit_group_kill: the caller does not kill the child's group on exit",
 		model: 'ProcessShutdown',
 		constants: shutdown(['g'], ['crash'], { bugs: ['no_exit_group_kill'] }),
@@ -1009,7 +1022,7 @@ CHECKS.push(
 		fails: [{ invariant: 'Gone', why: 'a crashed child leaves its group behind' }]
 	},
 	{
-		name: 'shutdown planted first_cause_wins: a done written before the abort wins',
+		name: 'shutdown planted first_cause_wins: a result sent before the abort wins',
 		model: 'ProcessShutdown',
 		constants: shutdown([], ['abort'], { bugs: ['first_cause_wins'] }),
 		holds: [],
@@ -1017,12 +1030,12 @@ CHECKS.push(
 		fails: [{ invariant: 'AbortRejectsP', why: 'an abort before the promise settles resolves it' }]
 	},
 	{
-		name: 'shutdown planted crash_resolves: an exit with no done is read as done',
+		name: 'shutdown planted crash_resolves: an exit with no result is read as one',
 		model: 'ProcessShutdown',
 		constants: shutdown([], ['crash'], { bugs: ['crash_resolves'] }),
 		holds: [],
 		states: 0,
-		fails: [{ invariant: 'NoResultWithoutDoneP', why: 'a crash settles as a result' }]
+		fails: [{ invariant: 'NoResultUnsentP', why: 'an exit with no result settles as a result' }]
 	},
 	{
 		name: 'shutdown planted watch_kills_self_only: the watch thread kills the child alone',

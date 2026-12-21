@@ -6,9 +6,13 @@ import type { RunEvent } from './events.ts';
  * How a child that `run` or `diff` started talks to the caller: one JSON object per line on fd 3,
  * a pipe the caller opened (api/launch.ts). The child's stdout and stderr stay what the CLI writes.
  *
- *   { t: 'event', e }           a RunEvent (file, case) as it happens
+ *   { t: 'event', e }             a RunEvent (file, case) as it happens
+ *   { t: 'result' }               the command's files are written whole (run's report, diff's
+ *                                 section and JSON): only now may the caller read them
  *   { t: 'error', code, message } the error the command stopped on, as the CLI printed it
- *   { t: 'done', code }         written last, from the child's `exit` listener, with its exit code
+ *
+ * A child that ends with neither `result` nor `error` ended before it had an answer
+ * (PROCESS_EXITED), whatever its exit code: a file at `out` is then not this call's.
  *
  * The child learns it is one from CHANNEL_ENV, and where its config is from CONFIG_ENV (a JSON
  * file of the merged FoundConfig, or `null`). The CLI takes both out of `process.env` before any
@@ -30,8 +34,8 @@ export const CHANNEL_FD = 3;
 /** A line on the channel. */
 export type ChannelMessage =
 	| { t: 'event'; e: RunEvent }
-	| { t: 'error'; code: HeisenbenchErrorCode; message: string }
-	| { t: 'done'; code: number };
+	| { t: 'result' }
+	| { t: 'error'; code: HeisenbenchErrorCode; message: string };
 
 let open = false;
 
@@ -60,10 +64,14 @@ export function emit(e: RunEvent): void {
 	if (open) send({ t: 'event', e });
 }
 
-/** The last message: `done`, then the channel is closed. */
-export function send_done(code: number): void {
+/** The command's files are written whole: the caller may read them now. */
+export function send_result(): void {
+	send({ t: 'result' });
+}
+
+/** The channel is done with: closed, and nothing more is written. */
+export function close_channel(): void {
 	if (!open) return;
-	send({ t: 'done', code });
 	open = false;
 	try {
 		closeSync(CHANNEL_FD);
@@ -72,8 +80,16 @@ export function send_done(code: number): void {
 	}
 }
 
-/** Lines of the channel, as they come in pieces: each whole line parsed, the rest kept. */
-export function line_reader(on: (m: ChannelMessage) => void): (chunk: string) => void {
+const KINDS: ReadonlySet<unknown> = new Set(['event', 'result', 'error']);
+
+/**
+ * Lines of the channel, as they come in pieces: each whole line parsed, the rest kept. A line
+ * that is not a message (code under test can write on fd 3 too) goes to `bad`, never thrown.
+ */
+export function line_reader(
+	on: (m: ChannelMessage) => void,
+	bad: (line: string) => void
+): (chunk: string) => void {
 	let rest = '';
 	return (chunk) => {
 		rest += chunk;
@@ -81,7 +97,17 @@ export function line_reader(on: (m: ChannelMessage) => void): (chunk: string) =>
 		while ((nl = rest.indexOf('\n')) !== -1) {
 			const line = rest.slice(0, nl);
 			rest = rest.slice(nl + 1);
-			if (line !== '') on(JSON.parse(line) as ChannelMessage);
+			if (line === '') continue;
+			let m: unknown;
+			try {
+				m = JSON.parse(line);
+			} catch {
+				bad(line);
+				continue;
+			}
+			if (m !== null && typeof m === 'object' && KINDS.has((m as { t?: unknown }).t))
+				on(m as ChannelMessage);
+			else bad(line);
 		}
 	};
 }

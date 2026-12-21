@@ -15,28 +15,25 @@ import type { FoundConfig, HeisenbenchConfig, Limit } from '../config.ts';
 import { write_json } from '../json-out.ts';
 import type { Layer } from '../measure/index.ts';
 import type { LoadError, Report } from '../report.ts';
-import { read_report } from '../report-file.ts';
-import { existing_report_text } from '../sections.ts';
 import { CHANNEL_ENV, CONFIG_ENV, SUPERVISED_ENV } from './channel.ts';
-import { start_child } from './launch.ts';
-import type { ChildEnd } from './launch.ts';
+import { on_process_exit, start_child } from './launch.ts';
+import type { ChildEnd, ChildExit } from './launch.ts';
 import { HeisenbenchError, code_of } from './errors.ts';
 import type { RunEvent } from './events.ts';
 
 /**
  * Options of {@link run}: every `heisenbench.config.ts` key, which replaces the config file's key
- * of the same name (never merged into it), and the flags of `heisenbench run`. Relative paths in
- * the config keys are from `root`; `files` and `out` are from the current directory, as on the
- * command line.
+ * of the same name (never merged into it), and the flags of `heisenbench run`. Relative paths,
+ * `files` and `out` among them, are from `root`.
  */
 export interface RunCommandOptions extends HeisenbenchConfig {
 	/** The directory measured. The config is the nearest at or above it. Default: the current directory. */
 	readonly root?: string;
-	/** Exact bench files (no globs). When given, `benches` is not read. */
+	/** Exact bench files (no globs), relative to `root`. When given, `benches` is not read. */
 	readonly files?: readonly string[];
 	/** Only cases whose name contains this (`--filter`). */
 	readonly filter?: string;
-	/** Also write the report here (`--out`). Without it and without `outDir`, no file is written. */
+	/** Also write the report here (`--out`), relative to `root`. Without it and without `outDir`, no file is written. */
 	readonly out?: string;
 	/** Dependencies counted: all (`true`, the default), none, or these packages (`--deps`). */
 	readonly deps?: boolean | readonly string[];
@@ -95,6 +92,8 @@ export interface CallMode {
 /** How a call ended, for the CLI. */
 export interface RunOutcome {
 	readonly code: number;
+	/** The child was killed by this signal: the CLI ends the same way. */
+	readonly signal?: NodeJS.Signals;
 	readonly report: Report | null;
 }
 
@@ -153,16 +152,21 @@ export async function run_command(options: RunCommandOptions, mode: CallMode): P
 			timeout_ms: call.limit?.timeoutMs,
 			on_event: event
 		};
-		if (call.isolate) return await isolated(call, common, mode, say);
-		const end = await start_child({
-			...common,
-			args: ['run', ...call.files, ...call.flags, `--out=${call.out}`].concat(
-				options.append ? ['--append'] : []
-			)
-		});
-		const code = settled_code(end, call, mode, say);
-		if (mode.cli) return { code, report: null };
-		return { code, report: read_result(call.out) };
+		let r: RunOutcome;
+		if (call.isolate) r = await isolated(call, common, mode, say);
+		else {
+			const end = await start_child({
+				...common,
+				args: ['run', ...call.files, ...call.flags, `--out=${call.out}`].concat(
+					options.append ? ['--append'] : []
+				)
+			});
+			r = mode.cli ? cli_outcome(end, call, say) : { code: 0, report: api_result(end, call) };
+		}
+		// formal AbortRejects: an abort (or an onEvent throw) before the promise settles rejects,
+		// even one that came after the last child ended
+		if (stop.signal.aborted) throw aborted(stop.signal.reason);
+		return r;
 	} finally {
 		outer?.removeEventListener('abort', forward);
 		rmSync(scratch, { recursive: true, force: true });
@@ -226,8 +230,10 @@ function prepare(options: RunCommandOptions, mode: CallMode, scratch: string): C
 				throw new HeisenbenchError('INVALID_OPTIONS', `heisenbench run: import: no such file ${f}`);
 	const config = merged as FoundConfig | null;
 
+	// the CLI's files and out are the command line's, from the current directory (the child's too)
+	const from_call = (p: string): string => (mode.cli ? p : from_root(p));
 	let files: string[];
-	if (options.files !== undefined) files = [...options.files];
+	if (options.files !== undefined) files = options.files.map(from_call);
 	else if (keys.benches !== undefined)
 		files = guard(() => glob_benches(keys.benches!, root, 'run options'), 'INVALID_OPTIONS').map(
 			(p) => relative(process.cwd(), p) || p
@@ -249,7 +255,7 @@ function prepare(options: RunCommandOptions, mode: CallMode, scratch: string): C
 				throw new HeisenbenchError('INVALID_OPTIONS', `heisenbench run: no such file: ${f}`);
 	}
 
-	let out = options.out;
+	let out = options.out === undefined ? undefined : from_call(options.out);
 	let scratch_out = false;
 	if (out === undefined && config?.outDir !== undefined) {
 		mkdirSync(config.outDir, { recursive: true });
@@ -338,38 +344,50 @@ function guard<T>(fn: () => T, code?: 'INVALID_OPTIONS'): T {
 	}
 }
 
-/** The CLI's exit code for a child that ended, or (for a caller) the error it ended on. */
-function settled_code(
+/** What the CLI exits with when its child ended: the child's exit code, or its signal. */
+function cli_outcome(
 	end: ChildEnd,
 	call: Call,
-	mode: CallMode,
-	say: (s: 'stdout' | 'stderr', l: string) => void,
-	file?: string
-): number {
+	say: (s: 'stdout' | 'stderr', l: string) => void
+): RunOutcome {
 	if (end.outcome === 'aborted') throw aborted(end.reason);
 	if (end.outcome === 'limit') {
-		const line = `heisenbench run: ${file ? `${file}: ` : ''}${limit_words(call)}`;
-		if (mode.cli) {
-			say('stderr', line);
-			return 1;
-		}
-		throw new HeisenbenchError('LIMIT_EXCEEDED', line);
+		say('stderr', `heisenbench run: ${limit_words(call)}`);
+		return { code: 1, report: null };
 	}
-	if (end.outcome === 'exited') {
-		if (mode.cli) return end.code ?? 1;
+	return exit_outcome(end.exit);
+}
+
+/** A child's exit, as the CLI exits: its code, or (killed) its signal, which the CLI re-raises. */
+function exit_outcome(exit: ChildExit): RunOutcome {
+	if (exit.signal !== null) return { code: 1, signal: exit.signal, report: null };
+	return { code: exit.code ?? 1, report: null };
+}
+
+/**
+ * The report of a child that ended (for a caller), or the error it ended on. Only a child that
+ * sent `result` wrote its report: one that ended without it (a bench that calls `process.exit`
+ * first) is PROCESS_EXITED, whatever its exit code, and the file at `out` is never read.
+ */
+function api_result(end: ChildEnd, call: Call): Report {
+	if (end.outcome === 'aborted') throw aborted(end.reason);
+	if (end.outcome === 'limit')
+		throw new HeisenbenchError('LIMIT_EXCEEDED', `heisenbench run: ${limit_words(call)}`);
+	if (end.outcome === 'bad_channel') throw bad_channel(end.line);
+	if (end.outcome === 'exited')
 		throw new HeisenbenchError(
 			'PROCESS_EXITED',
-			`heisenbench run: ${end.spawn_error ?? `its process ${how(end.code, end.signal)} before it sent its result`}`
+			`heisenbench run: ${end.spawn_error ?? `its process ${how(end.exit.code, end.exit.signal)} before it sent its result`}`
 		);
-	}
-	if (mode.cli) return end.code;
 	if (end.error) throw new HeisenbenchError(end.error.code, end.error.message);
-	if (end.code !== 0 && end.code !== 1)
-		throw new HeisenbenchError(
-			'PROCESS_EXITED',
-			`heisenbench run: its process exited with ${end.code} before it sent its result`
-		);
-	return end.code;
+	return read_result(call.out);
+}
+
+function bad_channel(line: string): HeisenbenchError {
+	return new HeisenbenchError(
+		'FAILED',
+		`heisenbench run: its process wrote something that is not a message on its channel (fd 3): ${JSON.stringify(line)}`
+	);
 }
 
 function how(code: number | null, signal: NodeJS.Signals | null): string {
@@ -389,7 +407,7 @@ function limit_words(call: Call): string {
 	return `stopped at the limit of ${call.limit!.timeoutMs} ms (limits.run.timeoutMs in ${call.limit_where}), with every process it started`;
 }
 
-/** The report the child wrote. */
+/** The report a child wrote (it sent `result`, or the isolated run moved it into place). */
 function read_result(out: string): Report {
 	if (!existsSync(out))
 		throw new HeisenbenchError('FAILED', `heisenbench run: the child wrote no report to ${out}`);
@@ -413,12 +431,14 @@ async function isolated(
 	mode: CallMode,
 	say: (s: 'stdout' | 'stderr', l: string) => void
 ): Promise<RunOutcome> {
+	const { read_report } = await import('../report-file.ts');
+	const { existing_report_text } = await import('../sections.ts');
 	const out = call.out;
 	const dir = mkdtempSync(join(dirname(resolve(out)), '.heisenbench-isolate-'));
 	const merged = join(dir, basename(out));
 	// Ctrl-C exits from its handler (proc.ts), past the finally below
 	const clean = (): void => rmSync(dir, { recursive: true, force: true });
-	process.once('exit', clean);
+	const off_exit = on_process_exit(clean);
 	try {
 		if (call.append && existing_report_text(out) !== null) {
 			guard(() => read_report(out));
@@ -445,7 +465,12 @@ async function isolated(
 				limited++;
 				continue;
 			}
-			const code = end.outcome === 'done' ? end.code : null;
+			if (end.outcome === 'bad_channel') {
+				if (mode.cli) return exit_outcome(end.exit);
+				throw bad_channel(end.line);
+			}
+			// as `run <file> --append` per file: by its exit code
+			const code = end.exit.code;
 			if (code === 2) {
 				if (mode.cli) return { code: 2, report: null };
 				const e = end.outcome === 'done' ? end.error : undefined;
@@ -457,13 +482,15 @@ async function isolated(
 			if (code !== 0 && code !== 1) {
 				// `run` exits 0 or 1 once its report is written: anything else ended before that
 				const h =
-					end.outcome === 'exited'
-						? (end.spawn_error ?? how(end.code, end.signal))
-						: how(code, null);
+					end.outcome === 'exited' && end.spawn_error !== undefined
+						? end.spawn_error
+						: how(end.exit.code, end.exit.signal);
 				say('stderr', `heisenbench run: ${file}: its process ${h} before its cases were written`);
 				stop(`its process ${h} before its cases were written`);
 			}
 		}
+		// an onEvent that threw on the last file's events: nothing more is written
+		if (common.signal?.aborted) throw aborted(common.signal.reason);
 		if (!existsSync(merged)) {
 			const line = 'heisenbench run: no file wrote a report';
 			if (mode.cli) {
@@ -501,7 +528,7 @@ async function isolated(
 			report.cases.some((c) => c.error !== null || c.measure?.errors !== undefined);
 		return { code: bad ? 1 : 0, report: mode.cli ? null : read_result(out) };
 	} finally {
-		process.off('exit', clean);
+		off_exit();
 		clean();
 	}
 }

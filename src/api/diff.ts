@@ -6,13 +6,12 @@ import type { HeisenbenchConfig } from '../config.ts';
 import type { DiffResult } from '../diff/index.ts';
 import type { TimeComparison } from '../measure/time.ts';
 import type { Report } from '../report.ts';
-import { checked_report } from '../report-file.ts';
 import type { SectionsDiff } from '../sections.ts';
 import type { Ranking } from '../weight/rank.ts';
 import { CHANNEL_ENV, CONFIG_ENV } from './channel.ts';
 import { start_child } from './launch.ts';
 import { HeisenbenchError, code_of } from './errors.ts';
-import type { CallMode } from './run.ts';
+import type { CallMode, RunOutcome } from './run.ts';
 
 /** Options of {@link diff}: the flags of `heisenbench diff`, and the config's `limits`. */
 export interface DiffCommandOptions {
@@ -80,7 +79,12 @@ export async function diff_command(
 	sides: Sides,
 	options: DiffCommandOptions,
 	mode: CallMode
-): Promise<{ code: number; output: DiffOutput | null; json_text?: string }> {
+): Promise<{
+	code: number;
+	signal?: RunOutcome['signal'];
+	output: DiffOutput | null;
+	json_text?: string;
+}> {
 	const bad = (m: string): never => {
 		throw new HeisenbenchError('INVALID_OPTIONS', `heisenbench diff: ${m}`);
 	};
@@ -144,6 +148,7 @@ export async function diff_command(
 		let paths: readonly [string, string];
 		if ('paths' in sides) paths = sides.paths;
 		else {
+			const { checked_report } = await import('../report-file.ts');
 			const write = (side: 'base' | 'pr', r: Report): string => {
 				let text: string | undefined;
 				try {
@@ -185,7 +190,7 @@ export async function diff_command(
 		writeFileSync(config, JSON.stringify(found ?? null));
 		const end = await start_child({
 			args: ['diff', paths[0], paths[1], ...flags],
-			env: { ...process.env, [CHANNEL_ENV]: '1', [CONFIG_ENV]: config },
+			env: { ...process.env, [CHANNEL_ENV]: '1', [CONFIG_ENV]: config } as NodeJS.ProcessEnv,
 			stdio: mode.cli ? 'inherit' : 'pipe',
 			exec_argv: mode.cli ? process.execArgv : [],
 			signal: options.signal,
@@ -200,24 +205,29 @@ export async function diff_command(
 			}
 			throw new HeisenbenchError('LIMIT_EXCEEDED', line);
 		}
+		if (mode.cli && (end.outcome !== 'done' || end.exit.code !== 0)) {
+			// the child printed its own errors; a signal that killed it, the CLI re-raises
+			if (end.exit.signal !== null) return { code: 1, signal: end.exit.signal, output: null };
+			return { code: end.exit.code ?? 1, output: null };
+		}
+		if (end.outcome === 'bad_channel')
+			throw new HeisenbenchError(
+				'FAILED',
+				`heisenbench diff: its process wrote something that is not a message on its channel (fd 3): ${JSON.stringify(end.line)}`
+			);
 		if (end.outcome === 'exited') {
-			if (mode.cli) return { code: end.code ?? 1, output: null };
 			const how =
 				end.spawn_error ??
-				(end.signal !== null ? `was killed (${end.signal})` : `exited with ${end.code}`);
+				(end.exit.signal !== null
+					? `was killed (${end.exit.signal})`
+					: `exited with ${end.exit.code}`);
 			throw new HeisenbenchError(
 				'PROCESS_EXITED',
 				`heisenbench diff: its process ${how} before it sent its result`
 			);
 		}
-		if (end.code !== 0) {
-			if (mode.cli) return { code: end.code, output: null };
-			if (end.error) throw new HeisenbenchError(end.error.code, end.error.message);
-			throw new HeisenbenchError(
-				'PROCESS_EXITED',
-				`heisenbench diff: its process exited with ${end.code} before it sent its result`
-			);
-		}
+		// it sent its result, or the error it stopped on
+		if (end.error) throw new HeisenbenchError(end.error.code, end.error.message);
 		const text = readFileSync(md, 'utf8');
 		const json_text = readFileSync(json, 'utf8');
 		const output = {

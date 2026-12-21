@@ -248,12 +248,7 @@ export function env_mismatch(a: Report, b: Report): string[] {
 	return out;
 }
 
-/** An error as one line for a report or a log (the first line of its message). */
-export function one_line(e: unknown): string {
-	const msg = e instanceof Error ? e.message : String(e);
-	const first = msg.split('\n').find((l) => l.trim() !== '') ?? msg;
-	return first.trim().slice(0, 500);
-}
+export { one_line } from './one-line.ts';
 
 /** Stack frames an error keeps: enough to find the line, few enough for a report. */
 export const STACK_FRAMES = 8;

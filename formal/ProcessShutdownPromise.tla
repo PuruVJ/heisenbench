@@ -5,6 +5,7 @@
 \* `live`: the processes of the call still running (the child and everything below it).
 \* `settled`: "no", or how the promise settled: "result" (the child's result: a report, or an
 \* error the child reported), "aborted", "limit" (LIMIT_EXCEEDED), "exited" (PROCESS_EXITED).
+\* `sent`: the child sent its result (its files written whole) or the error it stopped on.
 
 \* README: "When the promise settles, every process the call started has ended."
 SettledMeansGone(settled, live) == settled # "no" => live = {}
@@ -19,7 +20,7 @@ LimitRejects(limited, settled) == limited /\ settled # "no" => settled = "limit"
 
 \* README: "A child that ends before it sends its result (killed from outside, out of memory)
 \* rejects with `PROCESS_EXITED`, never with a report."
-NoResultWithoutDone(sent, settled) == settled = "result" => sent
+NoResultUnsent(sent, settled) == settled = "result" => sent
 
 \* README: "If the calling process exits, or is killed, the call's processes go with it."
 \* An invariant sees one state: checked as "once the child is gone after the caller went, nothing

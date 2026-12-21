@@ -560,8 +560,8 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
   instrumented: it loads no code under test and patches nothing.
 - The options are the keys of `heisenbench.config.ts` and the flags of the command, in camelCase
   (`timeMs` for `--time-ms`). The config is read from `root`, as the CLI reads it, and an option
-  replaces the config's key of the same name (it is never merged into it). Relative paths in the
-  config keys are from `root`; `files` and `out` are from the current directory.
+  replaces the config's key of the same name (it is never merged into it). Relative paths, in
+  the config keys and in `files` and `out`, are from `root`.
 - `run` resolves with the report, the same object the JSON file holds. Without `out` (or the
   config's `outDir`) it writes no file. Failed and unstable cases are in the report; the promise
   rejects only when there is no report to give.
@@ -579,19 +579,25 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
   `HeisenbenchError` whose code is `ABORTED`. Past `limits.run.timeoutMs` (`limits.diff` for
   `diff`) the tree is killed the same way, and the promise rejects with `LIMIT_EXCEEDED`. A child
   that ends before it sends its result (killed from outside, out of memory) rejects with
-  `PROCESS_EXITED`, never with a report. If the calling process exits, or is killed, the call's
-  processes go with it.
-- Two bounds (formal/README.md, model 2): a process whose parent and process group leader both
+  `PROCESS_EXITED`, never with a report. So does one whose bench code calls `process.exit` before
+  the report is written, whatever the exit code: a file already at `out` is never read as this
+  call's. If the calling process exits, or is killed, the call's processes go with it.
+- The child's stdin is empty (`ignore`) under `run` and `diff`; under `heisenbench run` bench code
+  reads the command's stdin, as it always has.
+- Bounds (formal/README.md, model 2): a process whose parent and process group leader both
   exited before the tree is read is missed (issue #43), and a detached process started by a
-  child that was killed from outside cannot be found. Not on Windows: there a child kills nothing
-  below it when it ends by itself.
+  child that was killed from outside cannot be found. Bench code that replaces `process.emit` or
+  `process.reallyExit`, starts a process from a worker thread while the child ends, or writes on
+  file descriptor 3 (the child's channel to the caller) can get past the rest. Not on Windows:
+  there a child kills nothing below it when it ends by itself.
 - Calls may run at once: each has its own processes. Two calls that write the same `out` or use
   the same `cache` directory can race (issue #42), as two CLI runs can.
 - `runBenches` stays as the low-level API: it counts in the calling process.
 
 The CLI's `run` and `diff` are these functions: `heisenbench run` always counts in a child of its
-own, which writes to the terminal as before. That child takes every process it started with it
-when it ends, detached ones too.
+own, which writes to the terminal and reads stdin as before. That child takes every process it
+started with it when it ends, detached ones too, and ones its bench code starts in an `exit`
+listener.
 
 ## CLI
 
