@@ -151,6 +151,109 @@ test('audit: a bent round cannot make a finding the others do not', () => {
 	assert.equal(audit_case(i, prices.prices).suspect, null);
 });
 
+/** Steps of each size of an input, as the audit prices them. */
+function steps_of(i: AuditInput): number[] {
+	return i.units.map((u) => [...kind_steps(u, prices.prices).values()].reduce((a, b) => a + b, 0));
+}
+
+test('audit: a bent round that only a cost per call explains abstains, the others still decide', () => {
+	// One round's 1x timed 5x slow: a cost per call (ns = c + t * steps) then fits that round
+	// better than any price, so no price is blamed in it. It used to clear the case.
+	const i = bent(input('page: built with +=', old_joins, 1, 0.03, 3), 0, 0, 5);
+	const c = audit_case(i, prices.prices);
+	assert.equal(c.suspect?.kind, 'dyn.string_char');
+});
+
+test('audit: a bent round that only a slower engine explains abstains, the others still decide', () => {
+	// One round's time grows as steps^1.2: the engine model fits it, no price does.
+	const i = input('page: built with +=', old_joins, 1, 0.03, 3);
+	const steps = steps_of(i);
+	const r0 = steps.map((s) => i.rounds[0][0] * (s / steps[0]) ** 1.2);
+	const c = audit_case({ ...i, rounds: [r0, i.rounds[1], i.rounds[2]] }, prices.prices);
+	assert.equal(c.suspect?.kind, 'dyn.string_char');
+});
+
+test('audit: the CLI answer key run that failed on a busy runner now finds the join price', () => {
+	// test/audit-key.test.ts's page under the old join prices: its counted units, and the rounds
+	// of two runs beside 24 busy processes on 16 Linux cores that found nothing (#69). In each, one
+	// round has 1x about 3x slow, and a cost per call explains that round.
+	const units: Units[] = [1, 10, 100].map((k) => ({
+		alloc: 80 * k + 1,
+		assign: 40 * k + 2,
+		concat: 40 * k + 1,
+		'dyn.string_char': [99540, 9006000, 905388600][Math.log10(k)],
+		iter_init: 1,
+		iter_step: 40 * k,
+		prop_read: 120 * k,
+		template: 120 * k
+	}));
+	const page = (rounds: number[][]): AuditInput => ({
+		file: 'lib.bench.ts',
+		name: 'render_page: a list page built with +=',
+		sizes: SIZES,
+		units,
+		rounds
+	});
+	for (const rounds of [
+		[
+			[3742, 24977, 247001],
+			[3326, 25513, 464884],
+			[11677, 24761, 251305]
+		],
+		[
+			[4122, 28178, 322974],
+			[16461, 33181, 298407],
+			[4228, 35065, 287883]
+		]
+	]) {
+		assert.equal(audit_case(page(rounds), prices.prices).suspect?.kind, 'dyn.string_char');
+	}
+});
+
+test('audit: rounds that only a cost per call explains leave no vote, so no finding', () => {
+	// Every round bent the same way: nothing votes, nothing is found.
+	let i = input('page: built with +=', old_joins, 1, 0.03, 3);
+	for (let r = 0; r < 3; r++) i = bent(i, r, 0, 5);
+	assert.equal(audit_case(i, prices.prices).suspect, null);
+	// Two of three abstain: one vote is not enough.
+	const two = bent(bent(input('page: built with +=', old_joins, 1, 0.03, 3), 0, 0, 5), 1, 0, 5);
+	assert.equal(audit_case(two, prices.prices).suspect, null);
+});
+
+test('audit: a round that blames another price still clears the case', () => {
+	// Two kinds grow apart from the rest: joins (n^2) and a sort (n log n). Two rounds follow an
+	// engine where joins cost nothing, one an engine where the sort costs nothing. Each kind is
+	// blamed by its own rounds alone; together the rounds disagree, and no price is named.
+	const units = SIZES.map((k) => {
+		const n = 2000 * k;
+		return {
+			...ops(k, OPS),
+			'dyn.string_char': 200_000 * k * k,
+			'bi.Array.prototype.sort.calls': 1,
+			'bi.Array.prototype.sort.n': n,
+			'bi.Array.prototype.sort.nlogn': n * Math.log2(n)
+		};
+	});
+	const no_joins = units.map((u) => fair({ ...u, 'dyn.string_char': 0 }));
+	const no_sort = units.map((u) =>
+		fair(Object.fromEntries(Object.entries(u).filter(([k]) => !k.startsWith('bi.'))))
+	);
+	const two = (rounds: number[][]): AuditInput => ({
+		file: 'synthetic.bench.ts',
+		name: 'two prices',
+		sizes: SIZES,
+		units,
+		rounds
+	});
+	const joins = audit_case(two([no_joins, no_joins, no_joins]), prices.prices);
+	assert.equal(joins.suspect?.kind, 'dyn.string_char');
+	const sort = audit_case(two([no_sort, no_sort, no_sort]), prices.prices);
+	assert.equal(sort.suspect?.kind, 'bi.Array.prototype.sort');
+	const mixed = audit_case(two([no_joins, no_joins, no_sort]), prices.prices);
+	assert.equal(mixed.suspect, null);
+	assert.equal(mixed.explained_by, null);
+});
+
 test('audit: a planted underpriced built-in is found', () => {
 	// each call moves n elements, n grows with the input, and each element takes 0.4 ns more than
 	// the price says (about 4x its price)
