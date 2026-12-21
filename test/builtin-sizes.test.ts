@@ -423,13 +423,31 @@ test('every priced built-in, called on odd values, is sized a whole count of 0 o
 	for (const a of values) arg_lists.push([a]);
 	for (const a of few) for (const b of values) arg_lists.push([a, b]);
 	for (const a of few.slice(2)) for (const b of few) for (const c of few) arg_lists.push([a, b, c]);
+	/** One valid call for built-ins that throw on every odd value, so each key is sized at least once. */
+	const valid_of = (key: string): Array<Array<() => unknown>> =>
+		key === 'URL'
+			? [[() => 'https://a.b/c?d=e']]
+			: key === 'node:crypto.createHmac'
+				? [[() => 'sha256', () => 'k']]
+				: key === 'node:crypto.hash'
+					? [[() => 'sha256', () => 'abc']]
+					: key === 'node:crypto.timingSafeEqual'
+						? [[() => Buffer.from('ab'), () => Buffer.from('ab')]]
+						: key === 'Crypto.prototype.getRandomValues'
+							? [[() => new Uint8Array(4)]]
+							: [];
 	const { prices } = load_prices();
 	let sized = 0;
+	const unsized: string[] = [];
 	for (const [key, price] of Object.entries(prices.builtins)) {
 		const f = original(key);
-		if (f === null) continue;
+		if (f === null) {
+			unsized.push(`${key} (no function)`);
+			continue;
+		}
+		const before = sized;
 		for (const make_self of receivers_of(key)) {
-			for (const make_args of arg_lists) {
+			for (const make_args of [...arg_lists, ...valid_of(key)]) {
 				const self = make_self();
 				const args = make_args.map((m) => m());
 				label = key;
@@ -445,6 +463,8 @@ test('every priced built-in, called on odd values, is sized a whole count of 0 o
 				sizing = true;
 				const n = builtin_size(key, self, args, result, from);
 				sizing = false;
+				// Terms are checked for whole counts of 0 or more, but not for running user code:
+				// `replaced()` still does (issue #73).
 				const terms = builtin_terms(key, self, args, result) ?? [];
 				for (const [what, v] of [
 					['start', from],
@@ -458,7 +478,10 @@ test('every priced built-in, called on odd values, is sized a whole count of 0 o
 				sized++;
 			}
 		}
+		if (sized === before) unsized.push(key);
 	}
 	assert.ok(sized > 1000, `sized ${sized} calls`);
+	// @why a key whose every call throws was skipped silently before (test: this one)
+	assert.deepEqual(unsized, [], 'priced built-ins no call reached');
 	assert.deepEqual([...new Set(reruns)], [], 'user code the size code ran again');
 });
