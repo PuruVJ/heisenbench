@@ -1,6 +1,6 @@
 {
 	"name": "heisenbench",
-	"version": "0.4.4",
+	"version": "0.5.0",
 	"description": "A benchmark engine that counts the work each function does, line by line, the same on every run.",
 	"keywords": [
 		"benchmark",
@@ -139,6 +139,7 @@
 		"calibrate": "node scripts/calibrate.ts",
 		"feel": "node src/cli.ts feel train",
 		"fuzz": "node fuzz/cli.ts",
+		"formal": "node formal/run.ts",
 		"typecheck": "tsc --noEmit -p .",
 		"lint": "oxlint",
 		"format": "oxfmt .",
@@ -159,6 +160,7 @@
 		"@changesets/cli": "^3.0.3",
 		"@types/node": "26.1.2",
 		"devalue": "5.9.4",
+		"everystate": "0.4.13",
 		"oxfmt": "^0.75.0",
 		"oxlint": "~1.91.0",
 		"playwright": "1.62.1",

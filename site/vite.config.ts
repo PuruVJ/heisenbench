@@ -3,6 +3,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { content, extensions, preprocess } from '@ogygia/content/vite';
 import { ogygia } from 'ogygia/vite';
+import { cloudflare, image } from '@ogygia/image/vite';
 import { defineConfig } from 'vite';
 import { transformerTwoslash } from '@shikijs/twoslash';
 import { join } from 'node:path';
@@ -52,7 +53,12 @@ export default defineConfig({
 	plugins: [
 		// before the content layer, so it reads each page already cut into words and code
 		pairs(),
-		ogygia(),
+		// page changes swap at once: the animated swap flashes the "skip to content" button on the left
+		// while it runs (same on neosanitize, which turned it off for the same reason)
+		ogygia({ router: { viewTransitions: false } }),
+		// the share cards (src/lib/og): every page is prerendered, so the build draws each card once
+		// and the Worker only serves the PNG
+		image({ encoder: cloudflare() }),
 		markdown,
 		sveltekit({
 			adapter: adapter(),

@@ -16,7 +16,11 @@
 	},
 	"dependencies": {
 		"@ogygia/content": "0.19.4",
-		"ogygia": "0.19.4"
+		"@ogygia/image": "0.19.4",
+		"@resvg/resvg-js": "2.6.2",
+		"ogygia": "0.19.4",
+		"satori": "0.67.1",
+		"satori-html": "0.3.2"
 	},
 	"devDependencies": {
 		"@fontsource-variable/archivo": "5.3.1",
@@ -27,6 +31,7 @@
 		"@sveltejs/kit": "3.5.3",
 		"@sveltejs/vite-plugin-svelte": "7.3.3",
 		"cf": "1.2.0",
+		"sharp": "0.35.6",
 		"shiki": "4.6.1",
 		"subset-font": "2.9.0",
 		"svelte": "5.62.0",

@@ -16,6 +16,7 @@ import { blame, emptied, growers, shrink } from './shrink.ts';
 import type { Blame, GrowWay } from './shrink.ts';
 import { StepCapError } from '../runtime/index.ts';
 import type { Snapshot } from '../runtime/index.ts';
+import { measuring } from '../loader/one-root.ts';
 
 /*
  * Worst-case input search (spec 9). Starting from the case's own input, the search changes one
@@ -790,7 +791,15 @@ function finding_text(s: SearchCase, reasons: FindingReason[]): string {
 	return `${parts.join(', ')}, on ${code(p.input)} (shrunk from ${p.from_size} to ${p.size})${where}`;
 }
 
-export async function run_search(opts: SearchOptions): Promise<SearchReport> {
+/**
+ * Search every case of `opts.files` for slow inputs, in this process. One call at a time: while
+ * another measures in this process, it is refused at once (loader/one-root.ts).
+ */
+export function run_search(opts: SearchOptions): Promise<SearchReport> {
+	return measuring(opts.root ?? process.cwd(), () => search_held(opts));
+}
+
+async function search_held(opts: SearchOptions): Promise<SearchReport> {
 	const log = opts.log ?? (() => {});
 	const loaded = await load_cases(opts);
 	const m = new Measurer(opts.root);

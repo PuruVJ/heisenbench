@@ -19,7 +19,7 @@ import { record_transform } from './record-transform.ts';
 import { SIZE_BANDS, load_records, replay, size_band } from './recorder.ts';
 import type { FunctionRecord, ReplayResult } from './recorder.ts';
 import { canonical_path } from '../canonical.ts';
-import { claim_root } from '../loader/one-root.ts';
+import { claim_root, measuring } from '../loader/one-root.ts';
 
 /*
  * Replaying what a test run recorded (spec 8): the sample files of every test process merged into
@@ -255,12 +255,21 @@ function module_of(id: string): string {
 
 /**
  * Replay `records` against the modules under `root` they name (module ids are paths relative to
- * root). A module that fails to load makes its functions `not replayable`.
+ * root). A module that fails to load makes its functions `not replayable`. One call at a time:
+ * while another measures in this process, it is refused at once (loader/one-root.ts).
  */
-export async function replay_records(
+export function replay_records(
 	given_root: string,
 	records: readonly FunctionRecord[],
 	log: (line: string) => void = () => {}
+): Promise<ReplayResult[]> {
+	return measuring(given_root, () => replay_held(given_root, records, log));
+}
+
+async function replay_held(
+	given_root: string,
+	records: readonly FunctionRecord[],
+	log: (line: string) => void
 ): Promise<ReplayResult[]> {
 	// the modules load by their real paths, which the targets are keyed by (canonical.ts)
 	const root = canonical_path(given_root);

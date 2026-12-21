@@ -41,6 +41,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
+      # The TLA+ models (formal/README.md): every design check, planted bug and known bug, about 15 s.
+      - run: pnpm formal
       # The answer key: every planted slowdown and no-op of every layer, measured by the CLI the way
       # a PR is, with the pass table in the job summary.
       - name: Heisenbench verify
