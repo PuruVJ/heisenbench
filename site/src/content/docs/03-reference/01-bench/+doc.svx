@@ -39,7 +39,7 @@ bench<T>(name: string, fn: (ctx: T) => unknown, options?: {
 
 Each case runs three times. Once to warm up and record any file reads, then twice counted. The two counted runs have to match exactly, or the case gets reported as unstable.
 
-The top of your bench file, `setup`, `scale` and `teardown` all run outside the counting, but they read the same fake clock and the same seeded random numbers the counting does, starting from 2024-01-01 every time. So an input built from `Date.now()` or `Math.random()` comes out the same in every run. Files, timers and the network are real there, so a setup can still read a fixture.
+The top of your bench file, `setup`, `scale` and `teardown` all run outside the counting, but they read the same fake clock and the same seeded random numbers the counting does, starting from 2024-01-01 every time. So an input built from `Date.now()` or `Math.random()` comes out the same in every run. Files, timers and the network are real there, so a setup can still read a fixture. Before the counting starts, Heisenbench waits up to 5 s for a timer or read that setup leaves running, and anything that still comes due during the counting is held until it is over.
 
 ```ts
 import { bench } from 'heisenbench/bench';

@@ -12,7 +12,7 @@ import {
 } from '../src/audit/fit.ts';
 import type { AuditInput } from '../src/audit/fit.ts';
 import { render_audit } from '../src/audit/markdown.ts';
-import { load_prices } from '../src/prices.ts';
+import { load_prices, n_log_n } from '../src/prices.ts';
 import type { Units } from '../src/units.ts';
 
 /*
@@ -238,7 +238,10 @@ test('audit: noisy rounds of an engine that slows per step, which it explains ca
 		file: 'synthetic.bench.ts',
 		name: 'engine: slows per step, noisy',
 		sizes: SIZES,
-		units: SIZES.map((k) => ({ ...ops(k, OPS), 'dyn.string_char': (2031 * k * k) / 20 + 1 })),
+		units: SIZES.map((k) => ({
+			...ops(k, OPS),
+			'dyn.string_char': Math.floor((2031 * k * k) / 20) + 1
+		})),
 		rounds: [
 			[373, 4188, 61744],
 			[370, 4841, 66864],
@@ -302,7 +305,7 @@ function two_prices(): {
 			'dyn.string_char': 200_000 * k * k,
 			'bi.Array.prototype.sort.calls': 1,
 			'bi.Array.prototype.sort.n': n,
-			'bi.Array.prototype.sort.nlogn': n * Math.log2(n)
+			'bi.Array.prototype.sort.nlogn': n_log_n(n)
 		};
 	});
 	return {
@@ -402,7 +405,7 @@ function mix_plant(r: () => number, slows: boolean): Plant {
 				const n = sort * k;
 				u['bi.Array.prototype.sort.calls'] = 1;
 				u['bi.Array.prototype.sort.n'] = n;
-				u['bi.Array.prototype.sort.nlogn'] = n * Math.log2(n);
+				u['bi.Array.prototype.sort.nlogn'] = n_log_n(n); // the runtime's own rounding, to 1/64
 			}
 			if (quad) u['bi.Object.keys.calls'] = quad * k;
 			if (quad) u['bi.Object.keys.n2'] = quad * k * (quad * k);
@@ -461,7 +464,7 @@ test('audit: an engine that slows a little per step as the input grows is not a 
 				...ops(k, OPS),
 				'bi.Array.prototype.sort.calls': 1,
 				'bi.Array.prototype.sort.n': n,
-				'bi.Array.prototype.sort.nlogn': n * Math.log2(n)
+				'bi.Array.prototype.sort.nlogn': n_log_n(n)
 			};
 		},
 		ns: (u) => 0.1 * fair(u) ** 1.15

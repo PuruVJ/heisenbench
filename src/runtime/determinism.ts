@@ -1,6 +1,15 @@
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+	foreign_steps_done,
+	install_outside_guards,
+	real_set_immediate,
+	watch_foreign,
+	window_entered,
+	window_left
+} from './outside.ts';
+import type { Runtime } from './index.ts';
 
 /*
  * The deterministic environment of the measuring window (spec 3).
@@ -15,6 +24,9 @@ import { fileURLToPath } from 'node:url';
  *   not recorded, any write, and any socket (http, https, net) throws inside the window.
  * - FinalizationRegistry callbacks are queued and only run at fixed points (`drain_finalizers`,
  *   outside the window); WeakRefs made inside the window hold their target, so deref never changes.
+ * - Outside callbacks: real timers and IO that a case's code left outside the window wait until it
+ *   closes (the runner waits for the one-shot kinds before it opens the window), and steps counted
+ *   from any other outside callback are `foreign_steps` (outside.ts).
  *
  * Code here runs while instrumented code is on the stack, so it avoids the priced built-ins
  * (no sort/splice/slice/map/Map/Set): their wrappers would charge the measured function.
@@ -102,7 +114,6 @@ export function real_path(p: unknown, root: string): unknown {
 }
 
 const RealDate = Date;
-const real_set_immediate = setImmediate;
 const real_fetch = globalThis.fetch;
 const RealFinalizationRegistry = FinalizationRegistry;
 
@@ -125,6 +136,7 @@ export class Determinism {
 	#finalizers: Array<() => void> = [];
 	/** Calls of `hold` still running: the clock is patched while it is above 0. */
 	#held = 0;
+	#foreign = 0;
 
 	constructor(o: DeterminismOptions = {}) {
 		this.seed = o.seed ?? 0xabac;
@@ -203,11 +215,19 @@ export class Determinism {
 
 	// -------------------------------------------------------------- window
 
-	open(mode: IoMode): void {
+	/**
+	 * Open the window. `rt` (the counting runtime) turns on the outside-callback watch: after
+	 * `close`, `foreign_steps` is what callbacks from outside the window counted inside it.
+	 */
+	open(mode: IoMode, rt?: Runtime): void {
 		if (this.#open) throw new Error('heisenbench: measuring window already open');
+		install_outside_guards();
 		this.reset();
 		this.#mode = mode;
 		this.#open = true;
+		this.#foreign = 0;
+		window_entered();
+		if (rt) watch_foreign(() => rt.s[0]);
 		try {
 			this.#patch_clock();
 			this.#patch_random();
@@ -224,8 +244,19 @@ export class Determinism {
 
 	close(): void {
 		if (!this.#open) return;
+		this.#foreign = foreign_steps_done();
 		this.#restore();
 		this.#open = false;
+		window_left();
+	}
+
+	/**
+	 * Steps the last window counted from callbacks of real work started outside it (a socket, a
+	 * worker message, zlib work that setup left): when they ran depended on the real clock, so a
+	 * count that includes them is not exact. Only with `open(mode, rt)`; else 0.
+	 */
+	get foreign_steps(): number {
+		return this.#foreign;
 	}
 
 	/**
@@ -235,6 +266,7 @@ export class Determinism {
 	 */
 	hold<T>(f: () => T): T {
 		if (this.#open || globalThis.Date !== RealDate) return f();
+		install_outside_guards();
 		if (this.#held++ === 0) {
 			this.reset();
 			try {
@@ -468,7 +500,8 @@ export class Determinism {
 	/**
 	 * Run every pending fake timer in order, draining microtasks between them, until the queue is
 	 * empty and `done()` says the measured work finished. Work that waits on nothing the fake loop
-	 * controls (a real socket, a never-resolved promise) ends the run after `idle_limit` turns.
+	 * controls (a real socket, an outside callback held until the close, a never-resolved promise)
+	 * ends the run after `idle_limit` turns.
 	 */
 	async settle(
 		done: () => boolean = () => true,
@@ -733,7 +766,8 @@ const CASE_WORLD = new Determinism();
  * Run a case's own code that runs outside the measuring window (loading its bench file, `setup`,
  * `scale`, `teardown`) on the window's clock and randomness: `Date.now()` is 2024-01-01 and
  * `Math.random()` starts from the same seed every time, so an input built from them is the same
- * in every run and every process. Timers, IO and paths stay real. Sync stays sync.
+ * in every run and every process. Timers, IO and paths stay real, but what they leave pending never
+ * runs inside a measuring window (outside.ts). Sync stays sync.
  */
 export function case_world<T>(f: () => T): T {
 	return CASE_WORLD.hold(f);

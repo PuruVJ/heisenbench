@@ -11,6 +11,13 @@ import { get_runtime, same_counts } from './runtime/index.ts';
 import type { Snapshot } from './runtime/index.ts';
 import { Builtins } from './runtime/builtins.ts';
 import { Determinism } from './runtime/determinism.ts';
+import {
+	outside_callback_error,
+	outside_flushed,
+	outside_settled,
+	outside_stuck_error,
+	outside_unsettled_error
+} from './runtime/outside.ts';
 import type { IoMode } from './runtime/determinism.ts';
 import { REPORT_SCHEMA, build_case_report, environment, error_frames, one_line } from './report.ts';
 import type { LoadError } from './report.ts';
@@ -257,10 +264,17 @@ export async function run_case(
 	const run_once = async (mode: IoMode, cap: number, rule: string): Promise<RunResult> => {
 		const c = fresh ? await outside('loading a fresh copy of the bench file', fresh) : case_;
 		const ctx = c.setup ? await outside('setup', () => c.setup?.()) : undefined;
+		// no await before this check: one real turn would let an unref'd timer the case awaits run
+		// first on some runs only (formal/README.md, drain_waits_turn)
+		const settling = outside_settled();
+		if (settling && !(await settling)) {
+			if (c.teardown) await outside('teardown', () => c.teardown?.(ctx));
+			throw outside_unsettled_error();
+		}
 		watch?.before_window();
 		rt.reset();
 		rt.cap = cap;
-		det.open(mode);
+		det.open(mode, rt);
 		builtins.install();
 		let failure: unknown = null;
 		let settled = { timers: 0, runaway: false, stuck: false };
@@ -274,8 +288,7 @@ export async function run_case(
 				});
 			work.catch(() => {});
 			settled = await det.settle(() => finished);
-			if (settled.stuck)
-				throw new Error('heisenbench: the case never finished (waits on real IO?)');
+			if (settled.stuck) throw outside_stuck_error();
 			await work;
 		} catch (e) {
 			failure = e;
@@ -286,11 +299,22 @@ export async function run_case(
 		}
 		if (rt.s[0] > cap)
 			failure = runaway(case_, cap, rule, rt.spin >= 0 ? rt.describe(rt.spin) : null);
-		const snap = rt.snapshot();
-		watch?.after_window(snap);
+		// the recording run's count only sets the replay cap: a server setup started may answer it
+		else if (mode === 'replay' && det.foreign_steps > 0)
+			failure ??= outside_callback_error(case_.name, case_.file);
+		// a total that is not exact fails the case like a throw, and teardown still runs
+		let snap: Snapshot | null = null;
+		try {
+			snap = rt.snapshot();
+		} catch (e) {
+			failure ??= e;
+		}
+		if (snap) watch?.after_window(snap);
+		// @why teardown sees a setup timer that came due inside the window as fired (test: outside-callbacks.test.ts › a real timer that setup leaves due inside the window runs after it closes and before teardown)
+		await outside_flushed();
 		if (c.teardown) await outside('teardown', () => c.teardown?.(ctx));
 		det.drain_finalizers();
-		if (failure) throw failure;
+		if (failure || !snap) throw failure;
 		return { snap, timers: settled.timers, runaway: settled.runaway };
 	};
 	const recorded = (await once('record', CEILING.steps, 'the ceiling of every run')).snap.steps;

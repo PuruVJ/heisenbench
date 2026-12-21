@@ -354,6 +354,58 @@ the window starts from, so a claim that expires in 30 minutes is still valid ins
 `test/case-world.test.ts` counts a case whose file, setup, scale and teardown read the clock and
 randomness every way, in two processes: the counts are the same.
 
+What that outside code leaves running never runs inside the window (`src/runtime/outside.ts`).
+The window turns the real event loop on every fake-loop step, so a real timer that setup armed (a
+debounce, a library's flush timer) or a read it did not await could otherwise run inside it, at a
+point the real clock picks, and be counted. Two rules stop that. The design is checked in the TLA+
+model (`formal/README.md`, design `pr56_drain_unref`).
+
+First, the window waits. Right after setup returns, before the window opens, Heisenbench checks
+whether any one-shot outside work is still pending: a real timeout or immediate, an `fs` callback,
+an `fs.promises` result, a `fetch`, or a `node:timers/promises` sleep. It counts whether the top
+level, setup, the last teardown, or a callback of any of them started it. If nothing is pending,
+the window opens at once. If something is, Heisenbench waits on the real event loop, checking again
+on each turn, until nothing is, and then opens the window. A timer counts only while it is ref'd:
+`hasRef()` is read at each check, so a later `.ref()` or `.unref()` counts. A sleep started with
+`{ ref: false }` is never waited for. Intervals and sockets are never waited for. Each run waits at
+most 5 s. Past that, the run fails as "never finished" and its window never opens (teardown still
+runs). So a case can await work its setup started (a read, a sleep, a promise a setup timer
+resolves): it has ended by the time the window opens.
+
+Second, the window holds. Real timers (`setTimeout`, `setInterval`, `setImmediate`, and
+`node:timers/promises`), `fs` callbacks and `fs.promises` results, and `fetch` that the code outside
+started and that come due while the window is open wait until it closes, ref'd or not. Nothing held
+is let in early. A real timer function kept by reference and called inside the window goes to the
+fake loop, like the global one. Teardown runs after every held callback has run. Other work started
+outside (a socket, a worker message, zlib or crypto work) cannot be held back: an async hook marks
+each event-loop callback of a resource made outside the window, and if the steps counted from one
+are not 0, the measured run fails the case, naming the window. The recording run is exempt (its
+count only sets the replay cap, and a server that setup started may answer it).
+`test/outside-callbacks.test.ts` makes each kind certain to be due inside the window.
+
+What this means for you:
+
+- A case waits for setup's one-shot work even when it does not use it, and that work counts
+  against the run's 5 s. The pending work is one list for the process, so work an earlier case
+  left running (a ref'd timer it never cleared) counts against this case's 5 s too.
+- Work that ends close to 5 s after setup returns gives ok on some runs and "never finished" on
+  others.
+- A case that awaits a timer marked unref (often inside a library) is not waited for, so it fails
+  as "never finished". If a real turn comes first (setup awaits something real, the top level
+  started the timer, or setup also left ref'd work), the timer may run before the window opens, and
+  the case is ok on some runs and "never finished" on others. The fix: await the work in setup, or
+  do not unref the timer.
+- An unref'd timer held in the window runs after it closes. Ref'd work it starts is waited for by
+  the next run and counts against that run's 5 s, so run 1 can be ok and run 2 "never finished".
+- A socket the case awaits answers inside the window, so the run fails, naming the window.
+- Counts never depend on any of this. Only whether the case finishes can.
+
+What this cannot see:
+
+- Work that ends as a V8 task instead of an event-loop callback, such as `WebAssembly.compile` that
+  setup started: its promise settles without a callback the hook sees, so `then` work on it that
+  setup added is counted if it ends inside the window (issue #60).
+
 Each case runs three times: a warm-up that records IO, then two measured runs. If the two
 measured counts differ in any function, the case is reported **unstable**. That is a finding: the
 code reads something the window does not control.

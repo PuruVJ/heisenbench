@@ -3,7 +3,7 @@ import { relative, sep } from 'node:path';
 import { run_benches_held } from '../runner.ts';
 import { OP_KINDS, load_prices } from '../prices.ts';
 import type { Prices } from '../prices.ts';
-import { add_units, price_units } from '../units.ts';
+import { add_units, estimate_units } from '../units.ts';
 import type { Units } from '../units.ts';
 import type { CaseReport } from '../report.ts';
 import { run_child } from '../measure/spawn.ts';
@@ -137,6 +137,10 @@ export function case_units(c: CaseReport): Units {
 	return u;
 }
 
+/**
+ * The weights' features of a set of units. An estimate's input, not a count: `u` may be units per
+ * call or a difference of two cases (weight/rank.ts), fractions the exact sum would refuse.
+ */
 export function features_of(u: Units, prices: Prices): number[] {
 	const builtin: Units = {};
 	const dynamic: Units = {};
@@ -146,8 +150,8 @@ export function features_of(u: Units, prices: Prices): number[] {
 	}
 	return [
 		...OP_KINDS.map((k) => u[k] ?? 0),
-		price_units(builtin, prices),
-		price_units(dynamic, prices),
+		estimate_units(builtin, prices),
+		estimate_units(dynamic, prices),
 		1
 	];
 }
