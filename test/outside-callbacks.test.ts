@@ -534,3 +534,216 @@ test('a case awaiting outside work goes on at the same point among its own fake 
 	const first = runs[0].get('awaits a sleep that is due when the window opens')!;
 	for (const r of runs) for (const c of r.values()) counts_own_work(c, first.totals.steps);
 });
+
+// ------------------------------------------------- the wait for outside work before the window
+
+/*
+ * After setup returns, the window opens only once no ref'd one-shot outside work (a real timeout
+ * or immediate, an fs callback, an fs.promises result, a fetch, a timers/promises sleep) is
+ * pending, or the run fails as "never finished" once 5 s have passed. Inside the window every held
+ * callback waits for the close. A timer that is unref'd at the check is not waited on.
+ */
+
+const WAITS = (cases: string) => `import { bench } from '${BENCH_API}';
+import { readFile } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { work, block, own } from './lib.ts';
+
+const after = async (ctx: { p: Promise<unknown> }) => {
+	await ctx.p;
+	work(500);
+};
+bench('awaits a settled promise', after, { setup: () => ({ p: Promise.resolve() }) });
+${cases}
+`;
+
+test('a case awaiting two setup timers counts the same in every fresh process, whichever the real clock ends first', async () => {
+	const steps = new Set<string>();
+	for (const d of [7, 8, 9]) {
+		const root = project({
+			'two.bench.ts': `import { bench } from '${BENCH_API}';
+import { work, block } from './lib.ts';
+bench(
+	'awaits two held items',
+	async (ctx: { p1: Promise<unknown>; p2: Promise<unknown> }) => {
+		let flag = false;
+		const a = ctx.p1.then(
+			() =>
+				new Promise((r) =>
+					setTimeout(() => {
+						flag = true;
+						r(0);
+					}, 1)
+				)
+		);
+		const b = ctx.p2.then(() => work(flag ? 1000 : 1));
+		await Promise.all([a, b]);
+	},
+	{
+		setup() {
+			const p1 = new Promise((r) => setTimeout(r, 1));
+			const p2 = new Promise((r) => setTimeout(r, ${d}));
+			block(5);
+			return { p1, p2 };
+		}
+	}
+);
+`
+		});
+		for (let i = 0; i < 4; i++) {
+			const c = by_name(await heisenbench(root, ['run', 'two.bench.ts'])).get(
+				'awaits two held items'
+			)!;
+			assert.equal(c.error, null, `d=${d}: ${c.error}`);
+			assert.equal(c.stable, true, `d=${d}: stable`);
+			steps.add(String(c.totals.steps));
+		}
+	}
+	assert.equal(steps.size, 1, `one count in 12 fresh processes, got ${[...steps].join(', ')}`);
+});
+
+test(
+	"a ref'd setup timer that never ends fails the case as never finished after 5 s, and its window never opens",
+	{ timeout: 300_000 },
+	async () => {
+		const root = project({
+			'forever.bench.ts': `import { bench } from '${BENCH_API}';
+import { writeFileSync } from 'node:fs';
+import { own } from './lib.ts';
+interface Ctx { t: ReturnType<typeof setTimeout>; ran: boolean }
+bench(
+	"setup leaves a ref'd timer that never ends",
+	(ctx: Ctx) => {
+		ctx.ran = true;
+	},
+	{
+		setup: (): Ctx => ({ t: setTimeout(() => {}, 1e9), ran: false }),
+		teardown(ctx: Ctx) {
+			clearTimeout(ctx.t);
+			writeFileSync(new URL('./ran.txt', import.meta.url), String(ctx.ran));
+		}
+	}
+);
+bench('own work only', own);
+`
+		});
+		const start = performance.now();
+		const cases = by_name(await heisenbench(root, ['run', 'forever.bench.ts']));
+		const took = performance.now() - start;
+		const c = cases.get("setup leaves a ref'd timer that never ends")!;
+		assert.match(c.error ?? '', /never finished/, `got ${c.error}`);
+		assert.ok(took >= 5000, `it waited 5 s before failing, took ${Math.round(took)} ms`);
+		assert.equal(readFileSync(join(root, 'ran.txt'), 'utf8'), 'false', 'the case never ran');
+		// the timer it gave up on is not waited on again by the next case
+		assert.equal(cases.get('own work only')!.error, null);
+	}
+);
+
+test("an unref'd timer or a { ref: false } sleep that setup leaves and the case does not await is not waited on", async () => {
+	const root = project({
+		'unref.bench.ts': WAITS(`bench("setup leaves an unref'd timer that never ends", own, {
+	setup: () => setTimeout(() => work(5000), 1e9).unref(),
+	teardown: (t) => clearTimeout(t)
+});
+bench('setup leaves a { ref: false } sleep that never ends', own, {
+	setup() {
+		void sleep(1e9, undefined, { ref: false }).then(() => work(5000));
+	}
+});
+bench('setup leaves an unref\\'d immediate', own, {
+	setup() {
+		setImmediate(() => work(5000)).unref();
+	}
+});
+bench('own work only', own);`)
+	});
+	for (let i = 0; i < 2; i++) {
+		const cases = by_name(await heisenbench(root, ['run', 'unref.bench.ts']));
+		const own = cases.get('own work only')!.totals.steps;
+		counts_own_work(cases.get("setup leaves an unref'd timer that never ends"), own);
+		counts_own_work(cases.get('setup leaves a { ref: false } sleep that never ends'), own);
+		counts_own_work(cases.get("setup leaves an unref'd immediate"), own);
+	}
+});
+
+test("a case that awaits an unref'd timer or { ref: false } sleep its setup started, due when setup returns, never finishes on any run", async () => {
+	const root = project({
+		'awaits-unref.bench.ts': WAITS(`bench("awaits an unref'd timer", after, {
+	setup() {
+		const p = new Promise((r) => setTimeout(r, 1).unref());
+		block(5);
+		return { p };
+	}
+});
+bench('awaits a { ref: false } sleep', after, {
+	setup() {
+		const p = sleep(1, undefined, { ref: false });
+		block(5);
+		return { p };
+	}
+});`)
+	});
+	for (let i = 0; i < 2; i++) {
+		const cases = by_name(await heisenbench(root, ['run', 'awaits-unref.bench.ts']));
+		assert.equal(cases.get('awaits a settled promise')!.error, null);
+		for (const name of ["awaits an unref'd timer", 'awaits a { ref: false } sleep']) {
+			const c = cases.get(name)!;
+			assert.match(c.error ?? '', /never finished/, `${name}: got ${c.error}`);
+		}
+	}
+});
+
+test('setup work the window waits for: a timer marked ref again by a callback, a timer a callback starts, an fs callback', async () => {
+	const root = project({
+		'waited.bench.ts':
+			WAITS(`bench('awaits an unref\\'d timer that a setup callback marks ref again', after, {
+	setup() {
+		let t: ReturnType<typeof setTimeout> | undefined;
+		const p = new Promise((r) => {
+			t = setTimeout(r, 30);
+			t.unref();
+		});
+		setTimeout(() => t!.ref(), 1);
+		return { p };
+	}
+});
+bench('awaits a timer that a setup timer starts', after, {
+	setup: () => ({ p: new Promise((r) => setTimeout(() => setTimeout(r, 20), 1)) })
+});
+bench('awaits a promise an fs.readFile callback of setup resolves', after, {
+	setup: () => ({ p: new Promise((r) => readFile(new URL(import.meta.url), () => r(0))) })
+});`)
+	});
+	const cases = by_name(await heisenbench(root, ['run', 'waited.bench.ts']));
+	const own = cases.get('awaits a settled promise')!.totals.steps;
+	for (const c of cases.values()) counts_own_work(c, own);
+});
+
+test('growth waits for a setup timer the case awaits before it opens the window', async () => {
+	const root = project({
+		'grow-await.bench.ts': `import { bench } from '${BENCH_API}';
+import { work } from './lib.ts';
+const grows = async ({ xs, p }: { xs: number[]; p: Promise<unknown> }) => {
+	await p;
+	work(xs.length);
+};
+bench('awaits a settled promise', grows, { setup: () => ({ xs: [1, 2, 3], p: Promise.resolve() }) });
+bench('awaits a setup timer', grows, {
+	setup: () => ({ xs: [1, 2, 3], p: new Promise((r) => setTimeout(r, 5)) })
+});
+`
+	});
+	await run(
+		process.execPath,
+		['--no-warnings', CLI, 'growth', 'grow-await.bench.ts', '--root', root, '--sizes', '1,2,4'],
+		{ cwd: root, maxBuffer: 1 << 26 }
+	).catch(() => {});
+	const report = JSON.parse(readFileSync(join(root, 'heisenbench-report.json'), 'utf8')) as Report;
+	const by = new Map(report.growth!.cases.map((c) => [c.name, c]));
+	const own = by.get('awaits a settled promise')!;
+	const c = by.get('awaits a setup timer')!;
+	assert.equal(own.error, null, String(own.error));
+	assert.equal(c.error, null, String(c.error));
+	assert.deepEqual(c.steps, own.steps, 'the same counts as its own work');
+	assert.equal(c.stable, true);
+});
