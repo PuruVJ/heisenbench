@@ -70,3 +70,69 @@ One line per event: agent started, review verdict, merge, decision. Newest last.
 - 2026-12-20: #28 round 7 (Opus) pass on faa24bd. Waiting on CI to merge.
 - 2026-12-20: #28 merged 0ee3acf (checked locally on top of #46: 565 tests, verify ok). Closed #4. Unblocks #45, #5, #24.
 - 2026-12-20: Started Opus implementers for #41 (setup timer in window) and #45 (refuse two measuring calls at once).
+- 2026-12-20: PR #52 (log + decisions) merged. Site commit cdfe37b moved to PR #53 (Easy).
+- 2026-12-20: PR #53 (site: no view transitions, section rules) merged.
+- 2026-12-20: #45 implementer done: PR #54 (measuring() guard, 9+ entries, counts unchanged). Filed #55 (child-only calls not guarded); CPU-per-call flake added to #48. Opus round 1 reviewer started.
+- 2026-12-20: #41 implementer done: PR #56 (src/runtime/outside.ts holds outside callbacks until the window closes; async-hook check fails the case otherwise). Filed #57 (timers/promises in window), #58 (kept fs.readFile ref). Opus round 1 reviewer started. Open: AGENTS.md wants a window model before a protocol change.
+- 2026-12-20: #54 round 1 (Opus) blocked (1): calibratePrices and measure_points guards untested. Filed #59 (timed-out setup outlives guard). Opus fixer started.
+- 2026-12-20: Owner asked: docs live + npm trusted publishing from the new repo. Deployed site from main 1d9ef59 to heisenbench.puruvj.dev (version ce79f39e). Aside set npm trusted publisher to PuruVJ/heisenbench release.yml (old ogygiajs/bench entry deleted); pending until first publish before 2026-12-22 15:25 UTC. Release workflow failed (Actions could not create PRs): turned on can_approve_pull_request_reviews, re-ran; version PR #62 opened. #56 r1 (Opus) blocked (2): awaited setup promise regression + uncaught mutants; filed #60, #61; Opus fixer started. #54 fixes pushed (30d46ac); Opus round 2 started.
+- 2026-12-20: Owner: release 0.5.0 now (merge #62 when green) to validate trusted publishing; #54/#56 go in 0.5.1.
+- 2026-12-20: heisenbench 0.5.0 published to npm from PuruVJ/heisenbench release.yml via trusted publishing (validates the setup). Started Opus site agent for prerendered OG images (site/og-images).
+- 2026-12-20: CS Theory thread's method list read (it had replied at 12:56; I missed it). Work order: (1) TLA+ model of the measuring window + process holder (everystate, pnpm formal), (2) price-sum exactness guard, (3) cache key metamorphic tests, (4) deterministic simulation of the window, (5) differential event order vs real Node, gc/merge property tests, store model tests (fast-check needs owner yes). Mutation testing (Stryker) once per big change.
+- 2026-12-20: Owner: merge #56 when its review passes; the window TLA+ model comes next and checks the new design (one-off exception to model-first). Goes in decisions.md.
+- 2026-12-20: #54 round 2 (Opus) pass; merged, closed #45.
+- 2026-12-20: Started Opus agent for the first TLA+ model (measuring window + process holder; main vs #56 designs; everystate + pnpm formal).
+- 2026-12-20: OG images agent done: PR #64 (ogygia's built-in @ogygia/image cards, 26 PNGs, 796 KB). Sonnet round 1 review started.
+- 2026-12-20: Owner said merge #64 without review; reviewer stopped; merge on green CI, then deploy.
+- 2026-12-20: Connected heisenbench-site to Workers Builds via cf CLI (prod: main, site/, pnpm install && pnpm build, cf deploy --prebuilt; Previews: pnpm install, cf previews deploy). PR #64 merged.
+- 2026-12-20: TLA+ model done: PR #65 (7 properties, 5 planted bugs, main fails same-count (#41), #56 passes; paused-release fix design unsound, settle-before-open sound but hangs on never-ending work; pnpm formal 11.5s in CI). Steered #56 fixer. Release PR #63 (0.5.1) held for #56.
+- 2026-12-20: Queued TLA findings to #56 fixer. Opus round 1 review of #65 started. Opus agent for price-sum exactness guard started.
+- 2026-12-21: #65 round 1 (Opus, 55ec77c) blocked (1): model splits steps the code does not split; false #56 flaky claim. Fixer sent back to model author.
+- 2026-12-21: price-sum guard agent opened PR #67 (issue #66), head 282f558. Bound 2^41 on a 1/64 grid; refuses negative prices (owner call asked). Opus round 1 review started.
+- 2026-12-21: owner: refuse negative prices (#67 rule kept).
+- 2026-12-21: #67 round 1 (Opus, 282f558) blocked (3): fractional and negative sizes break the premise; untested guards. Filed #68 (floor and clamp sizes); #67 waits on it. Opus fixer started on #68.
+- 2026-12-21: #56 fixer pushed 9e1208d (single release point design). Opus round 2 review started.
+- 2026-12-21: #65 fixer pushed e5a9fd6 (RealTurn rule; #56 round 1 now never ok; root_only_guard planted on main). Opus round 2 review started.
+- 2026-12-21: #65 round 2 (Opus, e5a9fd6) blocked (1): seen layer missed a waking socket callback. Coordinator fixed in 0324553 with a pinned check. Round 3 review started.
+- 2026-12-21: #56 round 2 (Opus, 9e1208d) blocked (3): real clock picks which held items release together; unbounded not-stuck wait (owner call); untested guards. Plan: model the design in #65's model before round 3.
+- 2026-12-21: owner: a case waits up to 5 s for unfinished setup work, then 'never finished' (fixed value, no setting). #56 design gets modelled before its round 3 fix.
+- 2026-12-21: #65 round 3 (Opus, 0324553) pass. Waiting on CI (audit-key flake #69 failed check; rerun).
+- 2026-12-21: #69 filed (audit-key flake blocks merges); fixer started.
+- 2026-12-21: #68 fixer opened PR #70 (to_length helper), head cad10a5. Opus round 1 review started.
+- 2026-12-21: #70 round 1 (Opus, cad10a5) blocked (2): regex search size and position() valueOf rerun. Opus fixer started.
+- 2026-12-21: model of #56 designs (branch formal/pr56-ordered-release b58ea6d): ordered release unsound; drain-before-window with 5 s budget sound. Owner call pending on unawaited long setup work.
+- 2026-12-21: merged #65 (TLA+ window model) as 1a173d4.
+- 2026-12-21: owner: #56 waits for setup's unfinished work before the window (5 s, else never finished), except unref timers, which are held until close. Model it first.
+- 2026-12-21: owner: audit rounds explained only by constant/engine abstain instead of clearing (#69). Same agent building it, hard tier.
+- 2026-12-21: PR #72 (model: #56 drain + unref design sound for counts), head f31696a. Opus round 1 review started.
+- 2026-12-21: #72 round 1 (Opus, f31696a) blocked (1): timers/promises ref:false text. Coordinator fixed in c1d05e2. Round 2 review started.
+- 2026-12-21: #72 round 2 (Opus, c1d05e2) pass; waiting on CI. #56 fixer started on the drain + unref design.
+- 2026-12-21: #70 fixer pushed e6ad17b (regex and position fixes). Opus round 2 review started.
+- 2026-12-21: merged #72 (model: #56 drain + unref design) as e485743.
+- 2026-12-21: #70 round 2 (Opus, e6ad17b) blocked (1): central test skipped 5 builtins. Coordinator fixed in 64c54b0. Round 3 started.
+- 2026-12-21: #56 fixer pushed df9b955 (drain + unref design). Opus round 3 review started (last before the 3-round stop).
+- 2026-12-21: #70 round 3 pass; merged as 5437d96. Closed #68. #67 unblocked.
+- 2026-12-21: owner: ship #69 rule change, fix CI test in a separate PR (new issue). #56 round 3 (Opus, df9b955) blocked (2): stuck fs token on throw/reject; rule 3 untested on the wait path. Third failed round: asked owner.
+- 2026-12-21: owner: #56 round 4 allowed (fix the two narrow findings). Fixer started. Filed #74 (CLI audit-key test replay) and scheduler.wait issue.
+- 2026-12-21: #67 fixer pushed 6f734a3 (main merged, 6 guards tested, teardown test). Opus round 2 started.
+- 2026-12-21: #69 rule change opened as PR #76, head 46cb881. Opus round 1 started.
+- 2026-12-21: #76 round 1 blocked (1): false findings with a slowing engine. Owner: add the case-wide guard and document the trade. Fixer started.
+- 2026-12-21: owner: #76 adds case-wide explained guard and documents the trade.
+- 2026-12-21: #56 fixer pushed fcd8c0d (round 3 fixes). Opus round 4 started.
+- 2026-12-21: #67 round 2 pass; merged as b80a56e. Closed #66.
+- 2026-12-21: filed #77 (throw on bad size), #78 (terms_cost product checks untested). #74 fixer started.
+- 2026-12-21: #56 round 4 (Opus, fcd8c0d) pass. Merge-main fixer started (conflict with #67).
+- 2026-12-21: #56 main merged + nits, head 6644b04. Opus round 5 (merge only) started.
+- 2026-12-21: #56 round 5 pass; merged as c55d30d. Closed #41.
+- 2026-12-21: merged release PR #63 (0.5.1) as 7ad44da.
+- 2026-12-21: 0.5.1 published by release.yml (trusted publishing); GitHub release v0.5.1.
+- 2026-12-21: owner: build the full programmatic API (#24). Work order: (1) run + diff + HeisenbenchError + CLI wrapper; (2) gate #6; (3) pr #7; (4) affected #8. Agent started on (1), phase 1 = proposal for events and error codes.
+- 2026-12-21: owner: when done, release as 0.6.0 (API changesets are minor), then tell the dnd and ogygia threads to upgrade and simplify.
+- 2026-12-21: owner approved the run/diff API surface as proposed (options, events start/file/case/output, 7 error codes, inline replaces config, both in a child). Shutdown model goes first in the same PR. Changeset minor.
+- 2026-12-21: coordinator: #74 ships with the median gap check kept (load-dependent only above CI load; own issue if CI hits it).
+- 2026-12-21: #76 fixer done: guard a0e828b, merged main, head 2da95e9. Round 2 Opus review started.
+- 2026-12-21: #74 PR #82 opened, head 8922ce5, test-only. Medium review next.
+- 2026-12-21: #76 round 2 Opus pass at 2da95e9. Merged 1780ef3. Closed #69. Nits filed as #83.
+- 2026-12-21: #82 round 1 Sonnet pass at 8922ce5. Waiting on CI.
+- 2026-12-21: #76 reviewer saw test/prove.test.ts "a recording too deep to read back" fail on origin/main too (likely load). Watch for it.
+- 2026-12-21: #82 merged d1263d4. Closed #74.
