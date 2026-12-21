@@ -1005,3 +1005,33 @@ test('run: eleven calls at once add one exit listener between them, and no warni
 	assert.equal(process.listenerCount('exit'), before, 'none left after them');
 	assert.deepEqual(warnings, []);
 });
+
+test('run: starting calls while a worker thread opens and closes files neither aborts nor hangs the caller', async () => {
+	const dir = temp_dir('heisenbench-api-fd-race-');
+	const launch = pathToFileURL(
+		fileURLToPath(new URL('../src/api/launch.ts', import.meta.url))
+	).href;
+	// a worker that opens and closes files without a pause, while the main thread starts 100 calls
+	write_files(dir, {
+		'race.ts':
+			`import { Worker } from 'node:worker_threads';\nimport { start_child } from ${JSON.stringify(launch)};\n` +
+			`const busy = \`const { openSync, closeSync } = require('node:fs');\\nfor (;;) closeSync(openSync(${JSON.stringify(join(dir, 'race.ts'))}, 'r'));\\n\`;\n` +
+			`const workers = Array.from({ length: 4 }, () => new Worker(busy, { eval: true }));\n` +
+			`let settled = 0;\n` +
+			// 100 starts, 10 at a time
+			`for (let i = 0; i < 10; i++)\n` +
+			`\tawait Promise.all(Array.from({ length: 10 }, () => start_child({ args: ['--version'], env: process.env, stdio: 'pipe', exec_argv: [] }).then(() => settled++)));\n` +
+			`await Promise.all(workers.map((w) => w.terminate()));\n` +
+			`console.log('settled ' + settled);\n`
+	});
+	const r = spawnSync(process.execPath, [join(dir, 'race.ts')], {
+		cwd: dir,
+		encoding: 'utf8',
+		// a few seconds on a Mac, more on a busy box; a hang is killed here
+		timeout: 120_000,
+		killSignal: 'SIGKILL'
+	});
+	assert.equal(r.signal, null, `the caller was not killed (${r.signal}): ${r.stderr}`);
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.stdout.trim(), 'settled 100');
+});
