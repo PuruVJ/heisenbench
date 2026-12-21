@@ -634,7 +634,7 @@ bench('own work only', own);
 		assert.match(c.error ?? '', /never finished/, `got ${c.error}`);
 		assert.ok(took >= 5000, `it waited 5 s before failing, took ${Math.round(took)} ms`);
 		assert.equal(readFileSync(join(root, 'ran.txt'), 'utf8'), 'false', 'the case never ran');
-		// the timer it gave up on is not waited on again by the next case
+		// teardown ran and cleared the timer, so the next case does not wait for it
 		assert.equal(cases.get('own work only')!.error, null);
 	}
 );

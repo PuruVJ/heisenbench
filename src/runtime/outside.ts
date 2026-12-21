@@ -151,8 +151,8 @@ const real_now = performance.now.bind(performance);
  * no ref'd one-shot outside work is pending: open the window now, in the same microtasks. Else a
  * promise that waits in real turns, checking again on each, and resolves true once nothing is
  * pending (open then, with no real turn in between), or false once 5 s have passed: the run never
- * finished and its window must not open. What it gave up on is then no longer waited for (it is
- * still held in every window), so one case's never-ending timer fails only that case.
+ * finished and its window must not open. What is still pending stays on the list: the next run
+ * waits for it too, as the model's process-wide pending list does.
  */
 export function outside_settled(): Promise<boolean> | null {
 	if (!pending_ref()) return null;
@@ -160,10 +160,8 @@ export function outside_settled(): Promise<boolean> | null {
 	return new Promise((resolve) => {
 		const turn = (): void => {
 			if (!pending_ref()) resolve(true);
-			else if (real_now() >= until) {
-				shared.pending.length = 0;
-				resolve(false);
-			} else real_set_immediate(turn);
+			else if (real_now() >= until) resolve(false);
+			else real_set_immediate(turn);
 		};
 		real_set_immediate(turn);
 	});
