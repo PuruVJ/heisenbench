@@ -1,5 +1,17 @@
 # heisenbench
 
+## 0.5.1
+
+### Patch Changes
+
+- [#67](https://github.com/PuruVJ/heisenbench/pull/67) [`b80a56e`](https://github.com/PuruVJ/heisenbench/commit/b80a56e128b6ed166fef0db1bb5d9ada1f2b4b36) Thanks [@PuruVJ](https://github.com/PuruVJ)! - A price file with a price that is not a multiple of 1/64, or is negative, is now refused with the key named, and a count or recount past 2^41 steps fails instead of rounding.
+
+- [#54](https://github.com/PuruVJ/heisenbench/pull/54) [`677f1de`](https://github.com/PuruVJ/heisenbench/commit/677f1de7863fb8305f8581ac6dab657db35a3db8) Thanks [@PuruVJ](https://github.com/PuruVJ)! - Two measuring calls at once in one process (`runBenches`, `runGrowth`, `runSearch`, `replayRecords`, `runAudit` and the others) no longer mix their cases or crash: the second is refused at once with a clear error.
+
+- [#56](https://github.com/PuruVJ/heisenbench/pull/56) [`c55d30d`](https://github.com/PuruVJ/heisenbench/commit/c55d30d1489dd5d976fa75d75744d1635ee32426) Thanks [@PuruVJ](https://github.com/PuruVJ)! - A timer, read or fetch that setup, teardown or a top level leaves running is never counted: the window waits up to 5 s for it, or the case fails as never finished. Other outside work counted fails the case.
+
+- [#70](https://github.com/PuruVJ/heisenbench/pull/70) [`5437d96`](https://github.com/PuruVJ/heisenbench/commit/5437d96cc7200408df3e03c04179cfcb7f7c66c3) Thanks [@PuruVJ](https://github.com/PuruVJ)! - A built-in given an odd size, such as `randomBytes(2.5)`, a negative array-like length or a NaN regex `lastIndex`, is now charged for what the engine really does, so a count never goes below zero.
+
 ## 0.5.0
 
 ### Minor Changes
