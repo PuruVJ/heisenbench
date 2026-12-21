@@ -41,6 +41,18 @@ Environment variables that mention the real folder get the same treatment. A pac
 
 Your bench file's top level, `setup`, `scale` and `teardown` run outside the counting, but they get the same fake clock and the same random numbers, starting from the same place every time. Timers, files and paths are real there, so your setup can still wait on a server or read a fixture.
 
+What they leave running never runs inside the counting. A timer your setup starts and doesn't wait for, or a file read it doesn't await, waits until the counting is over, even if it comes due in the middle. Otherwise it would be counted at a moment the real clock picks. Other leftover work that can't be held back, like a socket or zlib work, fails the case if it runs code inside the counting, so you never get a count that quietly includes it.
+
+Before the counting starts, Heisenbench waits for the timers, file reads and fetches left running, up to 5 s per run. So your case can await work its setup started, and it counts only its own work. A few things follow:
+
+- The case waits for that work even if it never uses it. Work an earlier case left running, like a timer it never cleared, counts against this case's 5 s too.
+- Past 5 s the case fails as "never finished". Work that ends close to 5 s can pass on some runs and fail on others.
+- A timer marked unref is not waited for. A case that awaits one fails as "never finished", on some runs or all of them. Await that work in setup instead, or don't unref the timer.
+- An unref'd timer that comes due during the counting waits until it is over. If it then starts a normal timer, the next run waits for that one, and it counts against the next run's 5 s.
+- A socket your case awaits answers during the counting, so the run fails.
+
+Counts never change because of this, only whether the case finishes.
+
 That used to be a real bug. One of ogygia's benches signs some data in `setup`, with an expiry 30 minutes after `Date.now()`. With the real clock, the signatures changed every run, and so did the steps it took to check them. Now setup reads the same starting time the counting does, and the data is still valid when the counting starts.
 
 ## three runs
