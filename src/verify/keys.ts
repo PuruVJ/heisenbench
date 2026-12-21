@@ -29,8 +29,9 @@ const exec = promisify(execFile);
  *                With `--measure leaks`: a leak and its no-leak twin.
  *   bytes-key    steps: an array a Map hands back, copied on every read; no-op: the stored array
  *                is bigger (a built-in that hands back a value makes nothing new).
- *   size-key     no-ops: a fractional randomBytes size, a negative array-like length. The engine
- *                reads each as a whole length of 0 or more, so the count equals the base's exactly.
+ *   size-key     no-ops: a fractional randomBytes size, a negative array-like length, an empty u
+ *                regex from inside an emoji (it steps back), a search position whose valueOf changes.
+ *                The engine reads each as a whole size of 0 or more, so the count equals the base's.
  *   engine-key   V8: shape order, int -> double, delete (deopts), megamorphic access, each with a
  *                twin that changes the same line without changing a shape; no-ops.
  *   growth-key   a linear -> quadratic class change; a constant-factor change that is not one.

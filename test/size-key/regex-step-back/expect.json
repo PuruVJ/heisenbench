@@ -1,0 +1,5 @@
+{
+	"what": "no-op: an empty u regex from lastIndex 1 inside an emoji steps back to 0, so exec and test count the same as from 0",
+	"planted": [],
+	"same_count": true
+}
