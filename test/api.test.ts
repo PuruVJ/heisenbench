@@ -7,6 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HeisenbenchError, diff, run } from '../src/index.ts';
 import type { HeisenbenchErrorCode, Report, RunEvent } from '../src/index.ts';
 import { CONFIG_FILE } from '../src/config.ts';
+import { CHANNEL_ENV, CONFIG_ENV } from '../src/api/channel.ts';
+import { start_child } from '../src/api/launch.ts';
 import { temp_dir, write_files } from './helpers.ts';
 
 /*
@@ -353,7 +355,7 @@ function caller(dir: string, after: string) {
 	writeFileSync(
 		script,
 		`import { run } from ${JSON.stringify(INDEX)};\n` +
-			`import { existsSync } from 'node:fs';\n` +
+			`import { existsSync, readFileSync } from 'node:fs';\n` +
 			`run({ root: ${JSON.stringify(dir)}, files: [${JSON.stringify(join(dir, 'hang.bench.ts'))}] }).catch(() => {});\n` +
 			`const t = setInterval(() => { if (existsSync(${JSON.stringify(join(dir, 'pids.json'))})) { clearInterval(t); ${after} } }, 100);\n`
 	);
@@ -564,7 +566,7 @@ test(
 			'z.bench.ts': `process.kill(process.pid, 'SIGKILL');\n`
 		});
 		const files = [join(dir, 'a.bench.ts'), join(dir, 'z.bench.ts')];
-		// the `stopped` event of the last file
+		// the `stopped` event of the last file: no report is written after it
 		const stopped = new Error('stopped broke');
 		const e1 = await rejects(
 			run({
@@ -572,6 +574,7 @@ test(
 				files,
 				isolate: 'file',
 				sha: 'f',
+				out: join(dir, 'stopped.json'),
 				onEvent: (e) => {
 					if (e.type === 'file' && e.status === 'stopped') throw stopped;
 				}
@@ -579,6 +582,7 @@ test(
 			'ABORTED'
 		);
 		assert.equal(e1.cause, stopped);
+		assert.equal(existsSync(join(dir, 'stopped.json')), false, 'nothing written after the abort');
 		// the `wrote ...` line, the last event of all
 		const wrote = new Error('wrote broke');
 		const e2 = await rejects(
@@ -656,3 +660,169 @@ test(
 		assert.equal(r.signal, 'SIGKILL', `status ${r.status}: ${r.stderr}`);
 	}
 );
+
+test(
+	"run: the caller's own exit kills the call's tree, with the child's watch thread unable to",
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-caller-exit-alone-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, { 'hang.bench.ts': STARTS(pids, true) });
+		// the child stopped (its watch thread with it): only the caller's exit listener can kill
+		const { done } = caller(
+			dir,
+			`const go = () => { let c; try { [c] = JSON.parse(readFileSync(${JSON.stringify(pids)}, 'utf8')); } catch { setTimeout(go, 50); return; } process.kill(c, 'SIGSTOP'); process.exit(0); }; go();`
+		);
+		await done;
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		const left = await gone(started);
+		for (const p of left) process.kill(p, 'SIGKILL');
+		assert.deepEqual(left, [], 'no process of the call is left');
+	}
+);
+
+test(
+	'run: an abort after the child sent its result, before the promise settles, still rejects with ABORTED',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-abort-after-result-');
+		const out = join(dir, 'r.json');
+		write_files(dir, {
+			'sum.ts': SUM,
+			// a timer left open: the child waits (2 s) to be idle after its report is written
+			'a.bench.ts': `setInterval(() => {}, 1000);\n` + bench_file({ a: 3 })
+		});
+		const ctl = new AbortController();
+		const e = await rejects(
+			run({
+				root: dir,
+				files: [join(dir, 'a.bench.ts')],
+				sha: 'f',
+				out,
+				signal: ctl.signal,
+				onEvent: (ev) => {
+					// printed after the report is written and `result` sent, before the child exits
+					if (ev.type === 'output' && ev.text.includes('still kept the process alive'))
+						ctl.abort(new Error('late'));
+				}
+			}),
+			'ABORTED'
+		);
+		assert.equal((e.cause as Error).message, 'late');
+		assert.equal(JSON.parse(readFileSync(out, 'utf8')).cases[0].name, 'a', 'the result came first');
+	}
+);
+
+test(
+	'start_child: an abort after the child sent its result, before close, settles as aborted',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-launch-abort-');
+		const input = join(dir, 'config.json');
+		writeFileSync(input, 'null');
+		write_files(dir, {
+			'sum.ts': SUM,
+			'a.bench.ts': `setInterval(() => {}, 1000);\n` + bench_file({ a: 3 })
+		});
+		const ctl = new AbortController();
+		const end = await start_child({
+			args: ['run', join(dir, 'a.bench.ts'), '--sha=f', `--out=${join(dir, 'r.json')}`],
+			env: { ...process.env, [CHANNEL_ENV]: '1', [CONFIG_ENV]: input },
+			stdio: 'pipe',
+			exec_argv: [],
+			signal: ctl.signal,
+			on_event: (e) => {
+				if (e.type === 'output' && e.text.includes('still kept the process alive'))
+					ctl.abort(new Error('late'));
+			}
+		});
+		assert.equal(end.outcome, 'aborted');
+		assert.ok(existsSync(join(dir, 'r.json')), 'the result came first');
+	}
+);
+
+test('run: a bench that exits with a code of its own before its report rejects with PROCESS_EXITED and that code', async () => {
+	const dir = temp_dir('heisenbench-api-exit-code-');
+	write_files(dir, { 'a.bench.ts': `process.exit(5);\n` });
+	const e = await rejects(
+		run({ root: dir, files: [join(dir, 'a.bench.ts')], sha: 'f' }),
+		'PROCESS_EXITED'
+	);
+	assert.match(e.message, /exited with 5 before it sent its result/);
+});
+
+test('diff: past limits.diff.timeoutMs it rejects with LIMIT_EXCEEDED; an abort while it runs rejects with ABORTED', async () => {
+	const dir = temp_dir('heisenbench-api-diff-stop-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }) });
+	const r = await run({ root: dir, files: [join(dir, 'a.bench.ts')], sha: 'f' });
+	// no child starts in 1 ms
+	const e = await rejects(
+		diff(r, r, { root: dir, limits: { diff: { timeoutMs: 1 } } }),
+		'LIMIT_EXCEEDED'
+	);
+	assert.match(
+		e.message,
+		/stopped at the limit of 1 ms \(limits\.diff\.timeoutMs in diff options\)/
+	);
+	const ctl = new AbortController();
+	const p = diff(r, r, { root: dir, signal: ctl.signal });
+	await new Promise((res) => setTimeout(res, 20));
+	ctl.abort(new Error('stop'));
+	const a = await rejects(p, 'ABORTED');
+	assert.equal((a.cause as Error).message, 'stop');
+});
+
+test(
+	'heisenbench run: processes a bench leaves running are killed when the run ends, detached ones too',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-cli-leftover-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, { 'starts.bench.ts': STARTS(pids, false) });
+		const r = cli(['run', 'starts.bench.ts', '--sha', 'f'], dir);
+		assert.equal(r.code, 0, r.err);
+		const started = (JSON.parse(readFileSync(pids, 'utf8')) as number[]).slice(1);
+		const left = await gone(started);
+		for (const p of left) process.kill(p, 'SIGKILL');
+		assert.deepEqual(left, []);
+	}
+);
+
+test('run: eleven calls at once add one exit listener between them, and no warning', async () => {
+	const dir = temp_dir('heisenbench-api-many-');
+	write_files(dir, {
+		'hang.bench.ts': `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n`
+	});
+	const warnings: string[] = [];
+	const warn = (w: Error): void => {
+		warnings.push(`${w.name}: ${w.message}`);
+	};
+	process.on('warning', warn);
+	const before = process.listenerCount('exit');
+	const calls = Array.from({ length: 11 }, () => {
+		const ctl = new AbortController();
+		return {
+			ctl,
+			// handled now: the ten not awaited first reject meanwhile
+			p: run({ root: dir, files: [join(dir, 'hang.bench.ts')], signal: ctl.signal }).then(
+				() => null,
+				(e: unknown) => e
+			)
+		};
+	});
+	// every child is started by now (no await comes before it)
+	const during = process.listenerCount('exit');
+	for (const c of calls) c.ctl.abort();
+	try {
+		for (const c of calls) {
+			const e = await c.p;
+			assert.ok(e instanceof HeisenbenchError && e.code === 'ABORTED', String(e));
+		}
+		await new Promise((r) => setImmediate(r));
+	} finally {
+		process.off('warning', warn);
+	}
+	assert.equal(during, before + 1, 'one exit listener for eleven calls');
+	assert.equal(process.listenerCount('exit'), before, 'none left after them');
+	assert.deepEqual(warnings, []);
+});
