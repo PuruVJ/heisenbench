@@ -54,10 +54,31 @@ const sync_builtin_exports = node_module('node:module')?.syncBuiltinESMExports a
 	| (() => void)
 	| undefined;
 
+/** The longest length the engine reads (ToLength): 2^53 - 1. */
+const MAX_LENGTH = Number.MAX_SAFE_INTEGER;
+
+/**
+ * A length or a count as the engine reads it (ToLength): a fraction rounds down, NaN and anything
+ * below 1 are 0 (never -0), and anything past 2^53 - 1 is 2^53 - 1. Every length or count a size
+ * reads off a value goes through here, so a size is whole and never below 0.
+ */
+function to_length(v: unknown): number {
+	// @why a string or a boolean converts as the engine converts it. An object's valueOf ran once
+	// in the call already and may change state, so it is not run again: it reads as 0 (test:
+	// builtin-sizes.test.ts › an object used as a length is read as 0, and its valueOf is not run again)
+	const t = typeof v;
+	const n = t === 'number' ? (v as number) : t === 'string' || t === 'boolean' ? Number(v) : 0;
+	if (!(n >= 1)) return 0;
+	// @why the engine reads a length past 2^53 - 1 as 2^53 - 1 (ToLength), so that is what it is
+	// charged for (test: builtin-sizes.test.ts › a length past 2^53 is read as 2^53 - 1, the most
+	// the engine reads)
+	return n < MAX_LENGTH ? Math.floor(n) : MAX_LENGTH;
+}
+
+/** The length of a string, or of an object as the engine reads `.length`; 0 for anything else. */
 function len(x: unknown): number {
 	if (typeof x === 'string') return x.length;
-	if (x != null && typeof x === 'object' && typeof (x as { length?: unknown }).length === 'number')
-		return (x as { length: number }).length;
+	if (x != null && typeof x === 'object') return to_length((x as { length?: unknown }).length);
 	return 0;
 }
 
@@ -74,10 +95,8 @@ const assign_len: Size = (_self, args) => {
 const constant: Size = () => 0;
 const join_len: Size = (self, _args, result) => len(self) + len(result);
 const arg1_len: Size = (_self, args) => len(args[1]);
-const arg0_count: Size = (_self, args) => {
-	const n = Number(args[0]);
-	return n === n ? n : 0;
-};
+/** `randomBytes(size)`: the whole bytes Node makes (2.9 makes 2). */
+const arg0_count: Size = (_self, args) => to_length(args[0]);
 /** `createHmac(alg, key)`: 1 when the key is not a KeyObject, so Node makes one for this call. */
 const hmac_key_made: Size = (_self, args) =>
 	KeyObject !== undefined && args[1] instanceof KeyObject ? 0 : 1;
@@ -107,10 +126,13 @@ const string_search_len: Size = (self, args, result) => {
 	return at >= 0 ? at - from + String(args[0]).length : s.length - from;
 };
 
-/** Where a regex search starts: `lastIndex` for a global or sticky regex, else 0. */
+/**
+ * Where a regex search starts: `lastIndex` for a global or sticky regex, read as a length (2.5
+ * starts at 2, NaN at 0), else 0.
+ */
 const regex_start: Start = (self) => {
 	const re = self as RegExp;
-	return re.global || re.sticky ? re.lastIndex : 0;
+	return re.global || re.sticky ? to_length(re.lastIndex) : 0;
 };
 
 /**
