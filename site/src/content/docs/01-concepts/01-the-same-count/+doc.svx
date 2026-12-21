@@ -48,7 +48,7 @@ Before the counting starts, Heisenbench waits for the timers, file reads and fet
 - The case waits for that work even if it never uses it. Work an earlier case left running, like a timer it never cleared, counts against this case's 5 s too.
 - Past 5 s the case fails as "never finished". Work that ends close to 5 s can pass on some runs and fail on others.
 - A timer marked unref is not waited for. A case that awaits one fails as "never finished", on some runs or all of them. Await that work in setup instead, or don't unref the timer.
-- An unref'd timer waits until the counting is over. If it then starts a normal timer, the next run waits for that one, and it counts against the next run's 5 s.
+- An unref'd timer that comes due during the counting waits until it is over. If it then starts a normal timer, the next run waits for that one, and it counts against the next run's 5 s.
 - A socket your case awaits answers during the counting, so the run fails.
 
 Counts never change because of this, only whether the case finishes.

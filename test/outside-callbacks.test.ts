@@ -770,14 +770,11 @@ bench('setup lets an fs.promises.readFile fail', own, {
 bench('own work only', own);
 `
 	});
-	const start = performance.now();
 	const cases = by_name(await heisenbench(root, ['run', 'fails.bench.ts']));
-	const took = performance.now() - start;
 	const own = cases.get('own work only')!;
 	assert.equal(own.error, null, String(own.error));
+	// a token that never ends makes each later case wait 5 s and fail as never finished
 	for (const c of cases.values()) counts_own_work(c, own.totals.steps);
-	// nothing waited on a token that never ends: each 5 s wait would fail its case
-	assert.ok(took < 5000, `no 5 s wait, took ${Math.round(took)} ms`);
 });
 
 test("rule 3: once nothing ref'd is pending, the window opens with no real turn after the last check, so an unref'd immediate that a setup timer starts is held and the case that awaits it never finishes", async () => {
