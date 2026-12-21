@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -113,4 +114,94 @@ test('a run whose total is past 2^41 steps or off the grid is refused at its sna
 	rt.reset();
 	rt.s[0] = 2 ** 40 + 1 / 4096;
 	assert.equal(rt.snapshot().steps, 2 ** 40 + 1 / 4096);
+});
+
+/*
+ * Each guard below is caught by its own test: the bound itself (2^41 refused, one step under
+ * counted), a sum of amounts that are each fine, and the checks no other path repeats.
+ */
+
+const ones = (): Prices => {
+	const p = base();
+	p.ops.arith = 1;
+	p.ops.compare = 1;
+	return p;
+};
+
+test('a total of exactly 2^41 steps is refused, and one step less still counts', () => {
+	const prices = ones();
+	assert.throws(() => price_units({ arith: 2 ** 41 }, prices), /heisenbench: .*past 2199023255552/);
+	assert.equal(price_units({ arith: 2 ** 41 - 1 }, prices), 2 ** 41 - 1);
+});
+
+test('a price of exactly 2^41 is refused when the price file is read', () => {
+	const file = price_file((p) => {
+		p.ops.arith = 2 ** 41;
+	});
+	assert.throws(
+		() => load_prices(file),
+		/heisenbench: .*ops\.arith is 2199023255552, not a multiple/
+	);
+	const under = price_file((p) => {
+		p.ops.arith = 2 ** 41 - 1 / 64;
+	});
+	assert.equal(load_prices(under).prices.ops.arith, 2 ** 41 - 1 / 64);
+});
+
+test('amounts that are each under 2^41 steps but add up past it are refused', () => {
+	assert.throws(
+		() => price_units({ arith: 2 ** 40, compare: 2 ** 40 }, ones()),
+		/heisenbench: a sum of units came to 2199023255552 steps, past/
+	);
+});
+
+test('an amount off the step grid is refused even when adding it rounds back onto the grid', () => {
+	// price_units takes prices as given: 1/128 * 1/64 is 1/8192, and 2^40 + 1/8192 rounds to 2^40
+	const prices = ones();
+	prices.ops.import = 1 / 128;
+	assert.throws(
+		() => price_units({ arith: 2 ** 40, import: 1 / 64 }, prices),
+		/heisenbench: the steps of import came to 0\.0001220703125 steps, not a multiple of 1\/4096/
+	);
+});
+
+test("a built-in's size term that takes its cost past 2^41 steps is refused", () => {
+	const p = { model: 'n' as const, base: 0, k: 1, terms: { parts: 1 } };
+	// k * n and parts * parts are each 2^40; their sum is 2^41
+	const t = [1, 2 ** 40, 0, 0, 2 ** 40, 0, 0, 0, 0, 0];
+	assert.throws(
+		() => builtin_terms_cost(p, t, 'Test.cut'),
+		/heisenbench: Test\.cut cost came to 2199023255552 steps, past/
+	);
+	t[4] = 2 ** 40 - 1;
+	assert.equal(builtin_terms_cost(p, t, 'Test.cut'), 2 ** 41 - 1);
+});
+
+test("a built-in's size off the 1/64 grid is refused even when its price lands it on the grid", () => {
+	// 64 * 1/4096 is 1/64, on the grid; the size 1/4096 is not a count
+	const p = { model: 'n' as const, base: 0, k: 64 };
+	assert.throws(
+		() => builtin_terms_cost(p, [1, 1 / 4096, 0, 0], 'Test.scan'),
+		/heisenbench: Test\.scan n is 0\.000244140625, not a multiple of 1\/64/
+	);
+});
+
+test('the built-in price file is checked too: a price off the grid in it is refused', () => {
+	// a fresh process whose prices.json import (the same module the price loader reads) is edited first
+	const json = new URL('../prices.json', import.meta.url).href;
+	const loader = new URL('../src/prices.ts', import.meta.url).href;
+	const code = [
+		`const { default: p } = await import(${JSON.stringify(json)}, { with: { type: 'json' } });`,
+		'p.ops.arith = 0.1;',
+		`const { load_prices } = await import(${JSON.stringify(loader)});`,
+		'try { load_prices(); console.log("loaded"); } catch (e) { console.log(e.message); }'
+	].join('\n');
+	const env = { ...process.env };
+	delete env.HEISENBENCH_PRICES;
+	const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+		encoding: 'utf8',
+		env
+	});
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(r.stdout, /^heisenbench: prices\.json: ops\.arith is 0\.1, not a multiple of 1\/64/);
 });
