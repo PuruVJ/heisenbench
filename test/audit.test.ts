@@ -220,10 +220,14 @@ test('audit: rounds that only a cost per call explains leave no vote, so no find
 	assert.equal(audit_case(two, prices.prices).suspect, null);
 });
 
-test('audit: a round that blames another price still clears the case', () => {
-	// Two kinds grow apart from the rest: joins (n^2) and a sort (n log n). Two rounds follow an
-	// engine where joins cost nothing, one an engine where the sort costs nothing. Each kind is
-	// blamed by its own rounds alone; together the rounds disagree, and no price is named.
+/**
+ * A case where two kinds grow apart from the rest: joins (n^2) and a sort (n log n), and the
+ * times of engines that charge each its price times `joins` and `sort`.
+ */
+function two_prices(): {
+	input: (rounds: number[][]) => AuditInput;
+	ns: (j: number, s: number) => number[];
+} {
 	const units = SIZES.map((k) => {
 		const n = 2000 * k;
 		return {
@@ -234,24 +238,58 @@ test('audit: a round that blames another price still clears the case', () => {
 			'bi.Array.prototype.sort.nlogn': n * Math.log2(n)
 		};
 	});
-	const no_joins = units.map((u) => fair({ ...u, 'dyn.string_char': 0 }));
-	const no_sort = units.map((u) =>
-		fair(Object.fromEntries(Object.entries(u).filter(([k]) => !k.startsWith('bi.'))))
+	return {
+		input: (rounds) => ({
+			file: 'synthetic.bench.ts',
+			name: 'two prices',
+			sizes: SIZES,
+			units,
+			rounds
+		}),
+		ns: (joins, sort) =>
+			units.map((u) => {
+				const sorted =
+					fair(u) -
+					fair(Object.fromEntries(Object.entries(u).filter(([k]) => !k.startsWith('bi.'))));
+				return (
+					fair({ ...u, 'dyn.string_char': 0 }) -
+					sorted +
+					joins * fair({ 'dyn.string_char': u['dyn.string_char'] }) +
+					sort * sorted
+				);
+			})
+	};
+}
+
+test('audit: a round that blames another price still clears the case', () => {
+	// Two rounds follow an engine where joins cost nothing, one an engine where the sort costs
+	// nothing. Each kind is blamed by its own rounds alone; together the rounds disagree, and no
+	// price is named.
+	const t = two_prices();
+	const no_joins = t.ns(0, 1);
+	const no_sort = t.ns(1, 0);
+	assert.equal(
+		audit_case(t.input([no_joins, no_joins, no_joins]), prices.prices).suspect?.kind,
+		'dyn.string_char'
 	);
-	const two = (rounds: number[][]): AuditInput => ({
-		file: 'synthetic.bench.ts',
-		name: 'two prices',
-		sizes: SIZES,
-		units,
-		rounds
-	});
-	const joins = audit_case(two([no_joins, no_joins, no_joins]), prices.prices);
-	assert.equal(joins.suspect?.kind, 'dyn.string_char');
-	const sort = audit_case(two([no_sort, no_sort, no_sort]), prices.prices);
-	assert.equal(sort.suspect?.kind, 'bi.Array.prototype.sort');
-	const mixed = audit_case(two([no_joins, no_joins, no_sort]), prices.prices);
+	assert.equal(
+		audit_case(t.input([no_sort, no_sort, no_sort]), prices.prices).suspect?.kind,
+		'bi.Array.prototype.sort'
+	);
+	const mixed = audit_case(t.input([no_joins, no_joins, no_sort]), prices.prices);
 	assert.equal(mixed.suspect, null);
 	assert.equal(mixed.explained_by, null);
+});
+
+test('audit: a round that says the prices are right, or near right, still clears the case', () => {
+	const t = two_prices();
+	const no_joins = t.ns(0, 1);
+	// time exactly as the steps say: the steps model fits this round
+	assert.equal(audit_case(t.input([no_joins, no_joins, t.ns(1, 1)]), prices.prices).suspect, null);
+	// joins cost half their price: the steps miss time, but the joins' price is less than FACTOR off
+	const half = t.ns(0.5, 1);
+	assert.equal(audit_case(t.input([half, half, half]), prices.prices).suspect, null);
+	assert.equal(audit_case(t.input([no_joins, no_joins, half]), prices.prices).suspect, null);
 });
 
 test('audit: a planted underpriced built-in is found', () => {

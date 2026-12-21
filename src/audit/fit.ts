@@ -31,13 +31,16 @@ import type { RangeValue } from '../ranges/text.ts';
  *   term k.n    ns = t * steps + b * units_k.n             built-in k is missing a size term
  *                                                          its price model leaves out
  *
- * A candidate (a kind, or a missing term) is a suspect in a case when, in every round: the steps
- * model misses time (RMS relative error of MISFIT or more); the candidate's model removes most of
- * that miss (EXPLAINED) and clearly more than the constant and engine models do (BEATS); and of
- * all candidates that do, the one that changes the case's steps the least is still far off (its
- * price off by more than FACTOR either way). Every round must agree on its own, like the time
- * layer's no-overlap rule: one noisy round cannot make a finding. A kind whose steps grow like
- * the rest of the case's cannot be told apart from them by growth and is not tested (MIN_DRIFT).
+ * A candidate (a kind, or a missing term) is a suspect in a case when, in every round that votes:
+ * the steps model misses time (RMS relative error of MISFIT or more); the candidate's model
+ * removes most of that miss (EXPLAINED) and clearly more than the constant and engine models do
+ * (BEATS); and of all candidates that do, the one that changes the case's steps the least is
+ * still far off (its price off by more than FACTOR either way). Every round must agree on its
+ * own, like the time layer's no-overlap rule: one noisy round cannot make a finding. A kind whose
+ * steps grow like the rest of the case's cannot be told apart from them by growth and is not
+ * tested (MIN_DRIFT).
+ * A round the steps miss but no candidate explains (only a constant or the engine does, or
+ * nothing) does not vote; the rounds that vote must be most of them, at least two.
  *
  * Findings group the cases by candidate, with each case's step and time exponents (between the
  * two largest sizes) and the factor the price would need.
@@ -375,15 +378,18 @@ function explanations(v: RoundVerdict): string[] {
 }
 
 /**
- * A round no model explains: the steps miss its time, and so do every candidate, a cost per call
- * and a slower engine. That is a round a burst of other work bent (one size timed slow on a shared
- * machine), not a price: it neither blames nor clears, and the other rounds decide.
+ * A round no price explains: the steps miss its time, and no candidate is an explanation (none
+ * removes most of the miss, or a cost per call or a slower engine removes as much). That is a
+ * round a burst of other work bent (one size timed slow on a shared machine), not a price: it
+ * neither blames nor clears, and the other rounds decide. A round that blames another price, or
+ * whose best price is near right (FACTOR), or that steps fit, still has a say.
  */
-function unexplained(v: RoundVerdict): boolean {
-	if (v.misfit < MISFIT) return false;
-	if (v.rss_constant <= EXPLAINED * v.rss0 || v.rss_engine <= EXPLAINED * v.rss0) return false;
-	for (const k of v.candidates.values()) if (k.rss <= EXPLAINED * v.rss0) return false;
-	return true;
+function abstains(v: RoundVerdict): boolean {
+	// @why a constant or the engine explains a bent round as well as nothing does: on a busy
+	// runner one size timed slow made the constant fit it, and that round cleared a finding the
+	// others agreed on (test: audit.test.ts › a bent round that only a cost per call explains
+	// abstains, the others still decide)
+	return v.misfit >= MISFIT && explanations(v).length === 0;
 }
 
 /** What a round blames: the least-change explanation, when even it is far off (FACTOR). */
@@ -441,9 +447,9 @@ export function audit_case(
 	const time_exponents = rounds.map((ns) => top_exponent(sizes, ns));
 	const ns = sizes.map((_, i) => median(rounds.map((r) => r[i])));
 	// Every round that has a say must blame the same kind, and they must be most of the rounds (at
-	// least two): a bent round (unexplained) abstains, a round that blames another kind or nothing
-	// still clears the case.
-	const voting = verdicts.filter((v) => !unexplained(v));
+	// least two): a round no price explains abstains, a round that blames another kind, or a price
+	// near right, still clears the case.
+	const voting = verdicts.filter((v) => !abstains(v));
 	const blames = voting.map(blamed);
 	const first = blames[0] ?? null;
 	const agreed =

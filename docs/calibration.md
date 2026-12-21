@@ -162,7 +162,12 @@ size, the CLI answer key (`test/audit-key.test.ts`) missed the planted join pric
 beside 16 busy processes (`yes > /dev/null`, on the 16-core M4 Max). With median slices of median
 calls both audit test files passed 20 runs of 20 beside 16 (load average 25 to 38) and 20 of 20
 beside 48 (load average up to 96), where median slices of the mean still missed the price in 15
-of 20. The median call leaves out GC pauses rarer than every other call, at every size alike.
+of 20. That held on the Mac only. On a 16-core Linux box beside 24 busy processes, a third of
+rounds still had one size 3x to 10x off, and the answer key missed the price in 21 of 40 runs (3
+rounds) and 22 of 30 (5 rounds) while a round a constant explained cleared the case. Since such a
+round abstains (below), it misses in 8 of 40 and 8 of 30: runs with two bent rounds, and rounds
+where a cost per call (about 18% of the 1x time there) leaves the join model just over the 10%
+line. The median call leaves out GC pauses rarer than every other call, at every size alike.
 
 **The fit.** The same fit calibration uses for weights (`fit_relative` on `nnls`, rows scaled by
 1/ns so each size weighs the same), per case and per round, with competing models of time:
@@ -189,13 +194,15 @@ of them; a 1000x factor on a kind with 0.1% changes them 100 times over), and fa
 everything else free are not explanations at all. It is a finding only when every round blames
 the same kind, the time layer's no-overlap idea: one noisy round cannot make it.
 
-One kind of round has no say: a round no model explains (the steps miss its time, and so do every
-kind, the per-call constant and the engine), which is what one size timed slow by a burst of other
-work looks like. It abstains instead of clearing the case; the rounds left must still be most of
-them, at least two, and all blame the same kind. A round that blames another kind, or that a
-constant or the engine explains, still clears it (`test/audit.test.ts`: a planted price is found
-with one round bent 1.9x at 10x; two bent rounds out of three, or three fair rounds each bent at
-a different size, find nothing).
+One kind of round has no say: a round no price explains. The steps miss its time, and no kind
+or missing term is an explanation: none removes most of the miss, or the per-call constant or the
+engine removes as much. That is what one size timed slow by a burst of other work looks like: a
+1x read 3x slow makes the constant fit the round better than any price. It abstains instead of
+clearing the case; the rounds left must still be most of them, at least two, and all blame the
+same kind. A round that blames another kind, whose best kind is less than 4x off, or that the
+steps fit still clears it (`test/audit.test.ts`: a planted price is found with one round bent
+1.9x at 10x, 5x at 1x, or bent so its time grows as steps^1.2; two bent rounds out of three, three
+fair rounds each bent at a different size, or one round blaming another kind find nothing).
 
 A second kind that explains any round nearly as well (its change within 1.5x of the best's)
 makes the case **ambiguous**: no finding, and the candidates are listed in the JSON. A finding
