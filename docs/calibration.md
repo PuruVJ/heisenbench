@@ -220,12 +220,12 @@ and timing is noisy. On 400 right-price cases (time ~ steps^1.05 to steps^1.25, 
 rule before rounds could abstain this way, this rule, and this rule without the case-wide check
 named a price in:
 
-| Rounds | Bends                         | Before   | This rule | Without the case-wide check |
-| ------ | ----------------------------- | -------- | --------- | --------------------------- |
-| 3      | none                          | 1        | 4         | 5                           |
-| 3      | 15% of readings, 1.5x to 5.5x | 5        | 9         | 13                          |
-| 5      | none                          | 0        | 1         | 3                           |
-| 5      | 15% of readings, 1.5x to 5.5x | 2        | 9         | 10                          |
+| Rounds | Bends                         | Before | This rule | Without the case-wide check |
+| ------ | ----------------------------- | ------ | --------- | --------------------------- |
+| 3      | none                          | 1      | 4         | 5                           |
+| 3      | 15% of readings, 1.5x to 5.5x | 5      | 9         | 13                          |
+| 5      | none                          | 0      | 1         | 3                           |
+| 5      | 15% of readings, 1.5x to 5.5x | 2      | 9         | 10                          |
 
 The cases left are ones where noise lifts the median just over the 10% line (0.104 to 0.18).
 
