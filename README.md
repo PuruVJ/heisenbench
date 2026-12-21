@@ -587,10 +587,12 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
 - Bounds (formal/README.md, model 2): a process whose parent and process group leader both
   exited before the tree is read is missed (issue #43), and a detached process started by a
   child that was killed from outside cannot be found. Bench code that replaces `process.emit` or
-  `process.reallyExit`, starts a process from a worker thread while the child ends, or writes on
-  file descriptor 99 on purpose (the child's channel to the caller) can get past the rest. A
-  bench's own fd 3 is Node's, as in a process of its own. Not on Windows:
-  there a child kills nothing below it when it ends by itself.
+  `process.reallyExit`, or starts a process from a worker thread while the child ends, can get
+  past the rest. Not on Windows: there a child kills nothing below it when it ends by itself.
+- File descriptor 3 is the child's channel to the caller. A bench that writes on fd 3 writes on
+  that channel, not on a file of its own: a line that is not a message fails the call
+  (`FAILED`; `heisenbench run` prints the same message and exits 1), and a well-formed message
+  written there is not seen as forged.
 - Calls may run at once: each has its own processes. Two calls that write the same `out` or use
   the same `cache` directory can race (issue #42), as two CLI runs can.
 - `runBenches` stays as the low-level API: it counts in the calling process.

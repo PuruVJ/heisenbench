@@ -441,11 +441,12 @@ where a check names them: that outcome is reached, so what holds there is not va
   `process.reallyExit`, can skip it; the model does not see that code. Neither does it see code
   that sets `process._exiting` itself before a hand-made `exit` emit: that runs the kill early,
   as the planted `kill_on_any_emit` does.
-- The channel is file descriptor 99 (`CHANNEL_FD`), and fds 3 to 98 are closed when the child
-  starts, so a bench's own fd 3 is Node's, as on main. Code under test that writes on fd 99 on
-  purpose (or a process it starts, which inherits it) still reaches the channel. A line that is
+- The channel is file descriptor 3, and a bench that writes on fd 3 (or a process it starts
+  that gets fd 3) writes on the channel: it can forge the channel or break it. A line that is
   not a message makes the call fail (`FAILED`; the CLI says so and exits 1); a forged `result`
-  line is not seen as forged. The model's `sent` is the child's own.
+  line is not seen as forged. The model's `sent` is the child's own. The channel is not on a
+  higher fd: the caller would have to hold every fd below it open while the child starts, and
+  that races the caller's other threads (Node aborts, or the call hangs).
 - The tree is at most two deep, and the child starts each kind of grandchild once. Deeper trees
   use the same kill rule.
 - A grandchild that holds the child's pipes and is never killed keeps `close` from firing, so

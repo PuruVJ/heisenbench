@@ -617,7 +617,7 @@ test('run: a line on the channel that is not a message rejects with FAILED; the 
 /** A bench file that writes a line on fd 3, as a bench of its own may; no case. */
 const FD3 = `import { writeSync } from 'node:fs';\nwriteSync(3, 'junk\\n');\n`;
 
-test('heisenbench run: a bench that writes on fd 3 fails to load as before, with and without isolate', async () => {
+test('heisenbench run: a bench that writes on fd 3 writes on the channel: told as FAILED, exit 1, with and without isolate', async () => {
 	for (const isolate of [false, true]) {
 		const dir = temp_dir('heisenbench-cli-fd3-');
 		write_files(dir, {
@@ -628,37 +628,30 @@ test('heisenbench run: a bench that writes on fd 3 fails to load as before, with
 		});
 		const r = cli(['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', '--out', 'r.json'], dir);
 		assert.equal(r.code, 1, `isolate ${isolate}: ${r.err}`);
-		assert.ok(existsSync(join(dir, 'r.json')), `isolate ${isolate}: the report is written`);
-		const report = JSON.parse(readFileSync(join(dir, 'r.json'), 'utf8')) as Report;
-		assert.deepEqual(
-			report.cases.map((c) => c.name),
-			['a']
-		);
-		assert.deepEqual(
-			(report.load_errors ?? []).map((e) => e.file),
-			['fd3.bench.ts'],
+		assert.match(
+			r.err,
+			/heisenbench run: its process wrote something that is not a message on its channel \(fd 3\): "junk"/,
 			`isolate ${isolate}`
 		);
 	}
 });
 
-test('run: a bench that writes on fd 3 is a load error in the report, never a line on the channel, with and without isolate', async () => {
+test('run: a bench that writes on fd 3 writes on the channel and rejects with FAILED, with and without isolate', async () => {
 	for (const isolate of [false, true]) {
 		const dir = temp_dir('heisenbench-api-fd3-');
 		write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }), 'fd3.bench.ts': FD3 });
-		const report = await run({
-			root: dir,
-			files: ['a.bench.ts', 'fd3.bench.ts'],
-			sha: 'f',
-			...(isolate && { isolate: 'file' as const })
-		});
-		assert.deepEqual(
-			report.cases.map((c) => c.name),
-			['a']
+		const e = await rejects(
+			run({
+				root: dir,
+				files: ['a.bench.ts', 'fd3.bench.ts'],
+				sha: 'f',
+				...(isolate && { isolate: 'file' as const })
+			}),
+			'FAILED'
 		);
-		assert.deepEqual(
-			(report.load_errors ?? []).map((e) => e.file),
-			['fd3.bench.ts'],
+		assert.match(
+			e.message,
+			/heisenbench run: its process wrote something that is not a message on its channel \(fd 3\): "junk"/,
 			`isolate ${isolate}`
 		);
 	}

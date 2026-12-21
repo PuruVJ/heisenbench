@@ -1,6 +1,4 @@
 import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 import { kill_process_tree, track } from '../proc.ts';
 import { own_file } from '../own.ts';
@@ -10,8 +8,8 @@ import type { HeisenbenchErrorCode } from './errors.ts';
 import type { RunEvent } from './events.ts';
 
 /*
- * One child of `run` or `diff`: the CLI, in a process group of its own, with a channel on
- * CHANNEL_FD and fds 3 up to it closed (channel.ts). How it ends is formal/ProcessShutdown.tla, step for step:
+ * One child of `run` or `diff`: the CLI, in a process group of its own, with a channel on fd 3
+ * (channel.ts). How it ends is formal/ProcessShutdown.tla, step for step:
  *
  *   - the child sends `result` once its files are written (`Result`), or the error it stopped on;
  *   - the child ends by itself: its `exit` event runs every `exit` listener, the bench's too
@@ -93,64 +91,25 @@ export type ChildEnd =
 			readonly spawn_error?: string;
 	  }
 	| {
-			/** Something on its channel was not a message (code under test wrote on CHANNEL_FD). */
+			/** Something on its channel was not a message (code under test wrote on fd 3). */
 			readonly outcome: 'bad_channel';
 			readonly exit: ChildExit;
 			/** The first such line, cut short. */
 			readonly line: string;
 	  };
 
-/**
- * The child, started with fds 3 up to the channel closed (Node takes them for itself, as in a
- * process of its own) and the channel on CHANNEL_FD.
- *
- * @why Every fd from 3 below CHANNEL_FD is held open here (on /dev/null, closed on exec) while
- * the child starts: Node 26.4 on macOS aborts this process when a stdio slot of 3 or more set to
- * `ignore` names an fd this process does not have open (test: api.test.ts › a bench that writes
- * on fd 3 fails to load as before, with and without isolate).
- */
-function spawn_child(o: ChildOptions): ChildProcess {
-	const held: number[] = [];
-	try {
-		if (POSIX)
-			for (;;) {
-				// the lowest fd free: once it is CHANNEL_FD - 1 or more, every fd below it is open
-				const fd = openSync('/dev/null', 'r');
-				held.push(fd);
-				if (fd >= CHANNEL_FD - 1) break;
-			}
-		return spawn(process.execPath, [...o.exec_argv, own_file('cli'), ...o.args], {
-			env: o.env,
-			stdio: [
-				o.stdio === 'inherit' ? 'inherit' : 'ignore',
-				o.stdio,
-				o.stdio,
-				...Array<'ignore'>(CHANNEL_FD - 3).fill('ignore'),
-				'pipe'
-			],
-			detached: POSIX
-		});
-	} finally {
-		for (const fd of held) closeSync(fd);
-	}
-}
-
 /** Start the CLI as a child (see the top of this file). Resolves once its whole tree is gone. */
 export function start_child(o: ChildOptions): Promise<ChildEnd> {
 	if (o.signal?.aborted) return Promise.resolve({ outcome: 'aborted', reason: o.signal.reason });
-	let started: ChildProcess;
-	try {
-		started = spawn_child(o);
-	} catch (e) {
-		// no fds left to hold (ulimit -n), or spawn refused: it never started
-		return Promise.resolve({
-			outcome: 'exited',
-			exit: { code: null, signal: null },
-			spawn_error: (e as Error).message
-		});
-	}
 	return new Promise((resolve) => {
-		const child = track(started, true);
+		const child = track(
+			spawn(process.execPath, [...o.exec_argv, own_file('cli'), ...o.args], {
+				env: o.env,
+				stdio: [o.stdio === 'inherit' ? 'inherit' : 'ignore', o.stdio, o.stdio, 'pipe'],
+				detached: POSIX
+			}),
+			true
+		);
 		let aborted = false;
 		let reason: unknown;
 		let limited = false;
@@ -202,7 +161,7 @@ export function start_child(o: ChildOptions): Promise<ChildEnd> {
 				bad ??= line.length > 80 ? `${line.slice(0, 80)}...` : line;
 			}
 		);
-		const channel = (child.stdio as unknown as Readable[])[CHANNEL_FD]!;
+		const channel = child.stdio[CHANNEL_FD] as Readable;
 		channel.setEncoding('utf8');
 		channel.on('data', read);
 		const pipe = (s: Readable | null, stream: 'stdout' | 'stderr'): void => {
