@@ -170,7 +170,7 @@ export function outside_settled(): Promise<boolean> | null {
 /** The run fails: outside work was still pending when the wait of `outside_settled` ran out. */
 export function outside_unsettled_error(): Error {
 	return new Error(
-		`heisenbench: the case never finished: real work that setup, teardown or a module's top level started (a timer, an fs callback, a fetch) was still pending ${SETTLE_LIMIT_MS / 1000} s after setup returned, so the measuring window never opened; await that work in setup, or stop it`
+		`heisenbench: the case never finished: real work (a timer, an fs callback, a fetch) was still pending ${SETTLE_LIMIT_MS / 1000} s after setup returned, so the measuring window never opened. It may be this case's (from its setup, a teardown or a module's top level), or work an earlier case left running; await that work in setup, or stop it in teardown`
 	);
 }
 
@@ -322,6 +322,13 @@ export function install_outside_guards(): void {
 					const token: Pending = { done: false };
 					track(token);
 					args[last] = guarded(args[last] as Fn, token);
+					try {
+						return Reflect.apply(orig as Fn, this, args);
+					} catch (e) {
+						// @why a call that throws at once never calls back, so its token would wait forever (test: outside-callbacks.test.ts › an fs call that throws at once, …)
+						token.done = true;
+						throw e;
+					}
 				}
 				return Reflect.apply(orig as Fn, this, args);
 			}, orig as Fn)

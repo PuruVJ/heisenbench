@@ -386,7 +386,8 @@ count only sets the replay cap, and a server that setup started may answer it).
 What this means for you:
 
 - A case waits for setup's one-shot work even when it does not use it, and that work counts
-  against the run's 5 s.
+  against the run's 5 s. The pending work is one list for the process, so work an earlier case
+  left running (a ref'd timer it never cleared) counts against this case's 5 s too.
 - Work that ends close to 5 s after setup returns gives ok on some runs and "never finished" on
   others.
 - A case that awaits a timer marked unref (often inside a library) is not waited for, so it fails
