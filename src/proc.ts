@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { with_conditions } from './loader/conditions-env.ts';
@@ -249,20 +249,23 @@ interface Row {
 	pgid: number;
 }
 
-/** The process table (pid, parent, group), or null when `ps` cannot give it. */
+/**
+ * The process table (pid, parent, group), or null when `ps` cannot give it. The `ps` that reads it
+ * is left out: it is a child of this process while it runs, and gone once it has printed.
+ */
 function process_table(): Row[] | null {
-	let out: string;
-	try {
-		out = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], {
-			encoding: 'utf8',
-			stdio: ['ignore', 'pipe', 'ignore']
-		});
-	} catch {
-		return null;
-	}
+	const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,pgid='], {
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'ignore']
+	});
+	// @why on its own process, kill_process_tree would find each ps it ran as a new child, read
+	// the table 50 times and signal pids that had exited (test: proc-tree.test.ts › kill_process_tree
+	// on its own process ... never its own ps)
+	if (r.error !== undefined || r.status !== 0) return null;
 	const rows: Row[] = [];
-	for (const line of out.split('\n')) {
+	for (const line of r.stdout.split('\n')) {
 		const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number);
+		if (pid === r.pid) continue;
 		if (Number.isInteger(pid) && Number.isInteger(ppid) && Number.isInteger(pgid))
 			rows.push({ pid: pid!, ppid: ppid!, pgid: pgid! });
 	}
