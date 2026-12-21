@@ -1,27 +1,35 @@
 #!/usr/bin/env node
 import './v8-flags.ts';
 import './warnings.ts';
-import {
-	existsSync,
-	globSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync
-} from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { exit_on_signals, exit_when_idle, supervise, watch_supervisor } from './proc.ts';
-import { find_config } from './config.ts';
+import {
+	exit_on_signals,
+	exit_when_idle,
+	kill_process_tree,
+	supervise,
+	watch_supervisor
+} from './proc.ts';
+import {
+	CHANNEL_ENV,
+	CONFIG_ENV,
+	SUPERVISED_ENV,
+	open_channel,
+	send,
+	send_done
+} from './api/channel.ts';
+import { HeisenbenchError, code_of, is_usage } from './api/errors.ts';
+import { run_command } from './api/run.ts';
+import { diff_command } from './api/diff.ts';
+import type { Layer } from './measure/index.ts';
+import { find_config, glob_benches } from './config.ts';
 import { set_build } from './transform/env.ts';
 import type { Command, FoundConfig, Limit } from './config.ts';
-import type { LoadError } from './report.ts';
 import { UsageError } from './usage.ts';
 import { write_json } from './json-out.ts';
-import { REPORT_SCHEMA, one_line, report_of } from './report.ts';
+import { one_line } from './report.ts';
+import { read_report } from './report-file.ts';
 import { run_benches } from './runner.ts';
 import { diff_reports } from './diff/index.ts';
 import { render_markdown } from './diff/markdown.ts';
@@ -393,17 +401,22 @@ const DEFAULT_OUT: Readonly<Partial<Record<Command, string>>> = {
 };
 
 /**
- * Set in a command the CLI runs as a child of its own (config `limits` and `isolate`): the child
- * runs the command itself. `file`: one bench file of an isolated `run`.
- */
-const SUPERVISED_ENV = 'HEISENBENCH_SUPERVISED';
-
-/**
- * This process's HEISENBENCH_SUPERVISED, out of `process.env` before any code under test loads:
- * code that walks the environment counts the same with and without limits and isolate.
+ * This process's HEISENBENCH_SUPERVISED, and whether it is a child of `run` or `diff` (with its
+ * config), out of `process.env` before any code under test loads: code that walks the environment
+ * counts the same in a child and from the command line.
  */
 const SUPERVISED = process.env[SUPERVISED_ENV];
+const CHANNEL = process.env[CHANNEL_ENV] !== undefined;
+const CHANNEL_CONFIG = process.env[CONFIG_ENV];
 delete process.env[SUPERVISED_ENV];
+delete process.env[CHANNEL_ENV];
+delete process.env[CONFIG_ENV];
+
+/** A child's config, as `run` or `diff` merged it (api/run.ts): no file is searched for. */
+function channel_config(): FoundConfig | null {
+	if (CHANNEL_CONFIG === undefined) throw new Error('heisenbench: a child with no config input');
+	return JSON.parse(readFileSync(CHANNEL_CONFIG, 'utf8')) as FoundConfig | null;
+}
 
 const SPECS: Record<Command, Spec> = {
 	run: {
@@ -816,27 +829,13 @@ function check_args(cmd: Command, parsed: Parsed, config: FoundConfig | null): P
 }
 
 /**
- * The config's `benches`: every file its globs match (from the config's directory, never inside
- * node_modules), each once, sorted by its path from there, so every machine counts them in one
- * order. Named from the directory the command runs in. A glob that matches nothing is an error.
+ * The config's `benches`: every file its globs match (config.ts glob_benches), named from the
+ * directory the command runs in.
  */
 function bench_files(config: FoundConfig): string[] {
-	const found = new Set<string>();
-	for (const pattern of config.benches ?? []) {
-		const hits = globSync(pattern, {
-			cwd: config.dir,
-			exclude: (p: string) => p.split(/[\\/]/).includes('node_modules')
-		})
-			.map((p) => resolve(config.dir, p))
-			.filter((p) => statSync(p).isFile());
-		if (hits.length === 0)
-			throw new UsageError(`benches: no file matches ${pattern} (${config.file})`);
-		for (const h of hits) found.add(h);
-	}
-	const key = (p: string): string => relative(config.dir, p).split(sep).join('/');
-	return [...found]
-		.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
-		.map((p) => relative(process.cwd(), p) || p);
+	return glob_benches(config.benches ?? [], config.dir, config.file).map(
+		(p) => relative(process.cwd(), p) || p
+	);
 }
 
 /**
@@ -876,21 +875,6 @@ function print_cache(c: CacheSummary, cmd: string): void {
 		console.error(`heisenbench ${cmd}: CACHE BUG: a reused case differs from its recount: ${m}`);
 }
 
-/** An heisenbench report from a file, or a clear error. */
-function read_report(path: string): Report {
-	let r: unknown;
-	try {
-		r = JSON.parse(readFileSync(path, 'utf8'));
-	} catch {
-		throw new UsageError(`${path} is not JSON`);
-	}
-	const rep = report_of(r);
-	if (rep === null)
-		throw new UsageError(`${path} is not an heisenbench report (no "schema": "${REPORT_SCHEMA}")`);
-	if (!Array.isArray(rep.cases)) throw new UsageError(`${path} has no cases`);
-	return rep;
-}
-
 async function main(argv: string[]): Promise<number> {
 	const [cmd, ...rest] = argv;
 	if (cmd === undefined || cmd === 'help' || cmd === '--help' || cmd === '-h') {
@@ -903,23 +887,27 @@ async function main(argv: string[]): Promise<number> {
 		);
 	}
 	const command = cmd as Command;
-	// a command under limits or isolate: it goes, with its whole tree, when its supervisor does
-	if (SUPERVISED !== undefined) watch_supervisor();
+	// a command under limits, or a child of run or diff: it goes, with its whole tree, when its
+	// supervisor does
+	if (SUPERVISED !== undefined || CHANNEL) watch_supervisor();
 	const parsed = parse_flags(command, rest);
 	if (parsed.flags.has('help')) {
 		console.log(HELP);
 		return 0;
 	}
 	// one config per run: the nearest at or above the run's root, for every setting and every file
-	const config = find_config(resolve(parsed.flags.get('root') ?? process.cwd()));
+	const config = CHANNEL
+		? channel_config()
+		: find_config(resolve(parsed.flags.get('root') ?? process.cwd()));
 	set_build(config);
 	const { positional, flags } = check_args(command, parsed, config);
 	if (config !== null) apply_config(command, flags, config);
 	check_dirs(cmd, flags);
-	if (config !== null && SUPERVISED === undefined) {
+	// `run` and `diff` from the command line: the programmatic API, its child printing here
+	if (!CHANNEL && command === 'run') return cli_run(positional, flags);
+	if (!CHANNEL && command === 'diff') return cli_diff(positional, flags);
+	if (config !== null && SUPERVISED === undefined && !CHANNEL) {
 		const limit = config.limits?.[command];
-		if (command === 'run' && config.isolate === 'file')
-			return isolate_run(positional, flags, config, limit);
 		if (limit !== undefined) return supervised_command(command, argv, config, limit);
 	}
 	// the config's import, conditions and alias reach the commands that load code (those that
@@ -1195,6 +1183,67 @@ function append_report(out: string, now: Report): void {
 	if (SUPERVISED !== 'file') console.log(`appended to ${out}: ${merged.cases.length} cases in all`);
 }
 
+/** `heisenbench run`: {@link run_command}, its child writing to this process's stdout and stderr. */
+async function cli_run(files: string[], flags: Map<string, string>): Promise<number> {
+	const list = (k: string): string[] | undefined => flags.get(k)?.split(',');
+	const num = (k: string): number | undefined => (flags.has(k) ? Number(flags.get(k)) : undefined);
+	const measure = flags.get('measure');
+	const r = await run_command(
+		{
+			root: flags.get('root'),
+			files,
+			filter: flags.get('filter'),
+			out: flags.get('out') ?? 'heisenbench-report.json',
+			deps: flags.has('deps') ? deps_of(flags.get('deps'), true) : undefined,
+			sha: flags.get('sha'),
+			state: flags.get('state') as 'fresh' | 'shared' | undefined,
+			measure:
+				measure === undefined || measure === 'all' ? measure : (measure.split(',') as Layer[]),
+			timeMs: num('time-ms'),
+			sourceFrom: flags.get('source-from'),
+			cacheVerify: num('cache-verify'),
+			svelte: flags.get('svelte') as 'client' | 'server' | undefined,
+			append: flags.has('append'),
+			debug: flags.has('debug'),
+			import: list('import'),
+			conditions: list('conditions'),
+			cache: flags.get('cache')
+		},
+		{ cli: true }
+	);
+	return r.code;
+}
+
+/**
+ * `heisenbench diff`: {@link diff_command} on the two files (read here first, so a file that is not
+ * a report is told as before), its section printed or written here.
+ */
+async function cli_diff(files: string[], flags: Map<string, string>): Promise<number> {
+	read_report(files[0]);
+	read_report(files[1]);
+	const num = (k: string): number | undefined => (flags.has(k) ? Number(flags.get(k)) : undefined);
+	const r = await diff_command(
+		{ paths: [files[0], files[1]] },
+		{
+			repo: flags.get('repo'),
+			base: flags.get('base'),
+			head: flags.get('head'),
+			time: flags.get('time'),
+			weights: flags.get('weights')?.split(','),
+			requestsPerDay: num('requests-per-day'),
+			superlinearOdds: num('superlinear-odds')
+		},
+		{ cli: true }
+	);
+	if (r.output === null) return r.code;
+	const out = flags.get('out');
+	if (out) writeFileSync(out, r.output.markdown + '\n');
+	else console.log(r.output.markdown);
+	const json = flags.get('json');
+	if (json) writeFileSync(json, r.json_text!);
+	return 0;
+}
+
 /** How a limit trip is told: the key that set it, and what was killed. */
 function limit_words(cmd: Command, limit: Limit, config: FoundConfig): string {
 	return `stopped at the limit of ${limit.timeoutMs} ms (limits.${cmd}.timeoutMs in ${config.file}), with every process it started`;
@@ -1220,94 +1269,6 @@ async function supervised_command(
 		return 1;
 	}
 	return r.code ?? 1;
-}
-
-/**
- * `isolate: 'file'`: `run` counts each bench file in a process of its own, one after another, each
- * with `--append` onto one report, so the report is the one `run <file> --append` per file writes,
- * byte for byte. The files' report is built in a scratch directory beside `--out` and moved into
- * place at the end (with `--append`, it starts from the report already there): a file that stops
- * early never leaves the report of an earlier run behind as if it were this one's.
- *
- * Under `limits.run`, each file has that long. A file stopped at its limit, or whose process ended
- * some other way before it wrote, is in the report as a load error that says so, never as a file
- * with no cases, and the run fails.
- */
-async function isolate_run(
-	files: readonly string[],
-	flags: Map<string, string>,
-	config: FoundConfig,
-	limit: Limit | undefined
-): Promise<number> {
-	const out = flags.get('out') ?? 'heisenbench-report.json';
-	const root = resolve(flags.get('root') ?? process.cwd());
-	const scratch = mkdtempSync(join(dirname(resolve(out)), '.heisenbench-isolate-'));
-	const merged = join(scratch, basename(out));
-	// Ctrl-C exits from its handler (proc.ts), past the finally below
-	const clean = (): void => rmSync(scratch, { recursive: true, force: true });
-	process.once('exit', clean);
-	try {
-		if (flags.has('append') && existing_report_text(out) !== null) {
-			read_report(out);
-			writeFileSync(merged, readFileSync(out));
-		}
-		const pass: string[] = [];
-		for (const [k, v] of flags) {
-			if (k === 'out' || k === 'append') continue;
-			pass.push(v === '' ? `--${k}` : `--${k}=${v}`);
-		}
-		// files whose process ended before writing: load errors, never files with no cases
-		const stopped: LoadError[] = [];
-		for (const file of files) {
-			const r = await supervise(
-				[own_file('cli'), 'run', file, ...pass, `--out=${merged}`, '--append'],
-				{ env: { ...process.env, [SUPERVISED_ENV]: 'file' }, timeout_ms: limit?.timeoutMs }
-			);
-			const name = relative(root, resolve(file)).split(sep).join('/');
-			if (r.timed_out) {
-				console.error(`heisenbench run: ${file}: ${limit_words('run', limit!, config)}`);
-				stopped.push({
-					file: name,
-					error: `stopped at the limit of ${limit!.timeoutMs} ms (limits.run.timeoutMs)`
-				});
-			} else if (r.code === 2) return 2;
-			else if (r.code !== 0 && r.code !== 1) {
-				// `run` exits 0 or 1 once its report is written: anything else ended before that
-				const how = r.signal !== null ? `was killed (${r.signal})` : `exited with ${r.code}`;
-				console.error(`heisenbench run: ${file}: its process ${how} before its cases were written`);
-				stopped.push({ file: name, error: `its process ${how} before its cases were written` });
-			}
-		}
-		if (!existsSync(merged)) {
-			console.error('heisenbench run: no file wrote a report');
-			return 1;
-		}
-		const report = read_report(merged);
-		if (stopped.length > 0) {
-			const names = new Set(stopped.map((e) => e.file));
-			report.load_errors = [
-				...(report.load_errors ?? []).filter((e) => !names.has(e.file)),
-				...stopped
-			];
-			write_json(merged, report);
-		}
-		renameSync(merged, out);
-		console.log(
-			`wrote ${out}: ${report.cases.length} cases from ${files.length} file(s), each in a process of its own`
-		);
-		if (report.cases.length === 0 && (report.load_errors ?? []).length === 0)
-			console.error(
-				'heisenbench run: no bench cases (no file calls bench(), or --filter matched none)'
-			);
-		const bad =
-			report.cases.length === 0 ||
-			(report.load_errors ?? []).length > 0 ||
-			report.cases.some((c) => c.error !== null || c.measure?.errors !== undefined);
-		return bad ? 1 : 0;
-	} finally {
-		process.off('exit', clean);
-		clean();
-	}
 }
 
 /**
@@ -1403,11 +1364,30 @@ process.on('unhandledRejection', stray_error);
 process.on('uncaughtException', stray_error);
 exit_on_signals();
 
+if (CHANNEL) {
+	open_channel();
+	// the last `exit` listener this process has before any code under test adds its own: what is
+	// below it goes, then `done` (formal/ProcessShutdown.tla Finish)
+	process.on('exit', (exit_code) => {
+		kill_process_tree(process.pid, { spare_root: true });
+		send_done(exit_code);
+	});
+}
+
 let code: number;
 try {
 	code = await main(argv);
 } catch (e) {
-	if (e instanceof UsageError) {
+	if (CHANNEL) send({ t: 'error', code: code_of(e), message: `${prefix}: ${message_of(e)}` });
+	if (e instanceof HeisenbenchError) {
+		// run or diff from the command line, refused before its child started
+		console.error(
+			is_usage(e.code)
+				? `${e.message}\nRun \`heisenbench --help\` for every command and option.`
+				: e.message
+		);
+		code = is_usage(e.code) ? 2 : 1;
+	} else if (e instanceof UsageError) {
 		console.error(
 			`${prefix}: ${message_of(e)}\nRun \`heisenbench --help\` for every command and option.`
 		);

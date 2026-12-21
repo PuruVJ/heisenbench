@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, globSync, readFileSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseSync } from 'oxc-parser';
 import { define_text } from './transform/define.ts';
-import { UsageError } from './usage.ts';
+import { ConfigError } from './usage.ts';
 import type {
 	Command,
 	EnvValue,
@@ -86,7 +86,7 @@ const CHECKS: {
 		const names = strings(v, where, 'conditions');
 		for (const n of names)
 			if (/[\s,]/.test(n))
-				throw new UsageError(
+				throw new ConfigError(
 					`heisenbench: ${where}: conditions: ${JSON.stringify(n)} is not one name`
 				);
 		return names;
@@ -96,7 +96,7 @@ const CHECKS: {
 	cache: (v, where) => path_string(v, where, 'cache'),
 	outDir: (v, where) => path_string(v, where, 'outDir'),
 	isolate: (v, where) => {
-		if (v !== 'file') throw new UsageError(`heisenbench: ${where}: isolate takes 'file'`);
+		if (v !== 'file') throw new ConfigError(`heisenbench: ${where}: isolate takes 'file'`);
 		return v;
 	},
 	limits: (v, where) => check_limits(v, where)
@@ -110,7 +110,7 @@ export function check_env(
 	where: string,
 	key = 'importMetaEnv'
 ): Record<string, EnvValue> {
-	if (!is_object(value)) throw new UsageError(`heisenbench: ${where}: ${key} must be an object`);
+	if (!is_object(value)) throw new ConfigError(`heisenbench: ${where}: ${key} must be an object`);
 	const out: Record<string, EnvValue> = {};
 	for (const [k, v] of Object.entries(value)) {
 		const ok =
@@ -119,7 +119,7 @@ export function check_env(
 			typeof v === 'boolean' ||
 			(typeof v === 'number' && Number.isFinite(v));
 		if (!ok)
-			throw new UsageError(
+			throw new ConfigError(
 				`heisenbench: ${where}: ${key}.${k} must be a string, number, boolean or null`
 			);
 		out[k] = v as EnvValue;
@@ -134,15 +134,15 @@ function check_define(value: unknown, where: string): Record<string, EnvValue> {
 	const out = check_env(value, where, 'define');
 	for (const [k, v] of Object.entries(out)) {
 		if (define_text(v) === null)
-			throw new UsageError(
+			throw new ConfigError(
 				`heisenbench: ${where}: define.${k}: a string value is JavaScript code, and ${JSON.stringify(v)} is not one expression (the string "production" is '"production"' or JSON.stringify('production'))`
 			);
 		if (!DEFINE_KEY.test(k))
-			throw new UsageError(
+			throw new ConfigError(
 				`heisenbench: ${where}: define.${k}: a key is a name or dotted names, like __DEV__ or process.env.NODE_ENV`
 			);
 		if (k === 'import' || k.startsWith('import.'))
-			throw new UsageError(
+			throw new ConfigError(
 				`heisenbench: ${where}: define.${k}: set import.meta.env with importMetaEnv`
 			);
 	}
@@ -150,38 +150,38 @@ function check_define(value: unknown, where: string): Record<string, EnvValue> {
 }
 
 function check_alias(value: unknown, where: string): Record<string, string> {
-	if (!is_object(value)) throw new UsageError(`heisenbench: ${where}: alias must be an object`);
+	if (!is_object(value)) throw new ConfigError(`heisenbench: ${where}: alias must be an object`);
 	const out: Record<string, string> = {};
 	for (const [k, v] of Object.entries(value)) {
 		if (k === '' || k.startsWith('.') || k.startsWith('/') || isAbsolute(k))
-			throw new UsageError(
+			throw new ConfigError(
 				`heisenbench: ${where}: alias: ${JSON.stringify(k)} is not a bare specifier (relative and absolute imports are never aliased)`
 			);
 		if (typeof v !== 'string' || v === '')
-			throw new UsageError(`heisenbench: ${where}: alias.${k} must be a path or a package name`);
+			throw new ConfigError(`heisenbench: ${where}: alias.${k} must be a path or a package name`);
 		out[k] = v;
 	}
 	return out;
 }
 
 function check_limits(value: unknown, where: string): Partial<Record<Command, Limit>> {
-	if (!is_object(value)) throw new UsageError(`heisenbench: ${where}: limits must be an object`);
+	if (!is_object(value)) throw new ConfigError(`heisenbench: ${where}: limits must be an object`);
 	const out: Partial<Record<Command, Limit>> = {};
 	for (const [cmd, limit] of Object.entries(value)) {
 		if (!Object.hasOwn(COMMANDS, cmd))
-			throw new UsageError(`heisenbench: ${where}: limits: unknown command ${cmd}`);
+			throw new ConfigError(`heisenbench: ${where}: limits: unknown command ${cmd}`);
 		if (!is_object(limit))
-			throw new UsageError(
+			throw new ConfigError(
 				`heisenbench: ${where}: limits.${cmd} must be an object, like { timeoutMs: 600000 }`
 			);
 		for (const k of Object.keys(limit))
 			if (k !== 'timeoutMs')
-				throw new UsageError(
+				throw new ConfigError(
 					`heisenbench: ${where}: limits.${cmd}: unknown key ${k} (known: timeoutMs)`
 				);
 		const ms = limit.timeoutMs;
 		if (!(typeof ms === 'number' && Number.isFinite(ms) && ms > 0))
-			throw new UsageError(
+			throw new ConfigError(
 				`heisenbench: ${where}: limits.${cmd}.timeoutMs must be a number above 0`
 			);
 		out[cmd as Command] = { timeoutMs: ms };
@@ -191,13 +191,13 @@ function check_limits(value: unknown, where: string): Partial<Record<Command, Li
 
 function strings(value: unknown, where: string, key: string): string[] {
 	if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && x !== ''))
-		throw new UsageError(`heisenbench: ${where}: ${key} must be an array of strings`);
+		throw new ConfigError(`heisenbench: ${where}: ${key} must be an array of strings`);
 	return value as string[];
 }
 
 function path_string(value: unknown, where: string, key: string): string {
 	if (typeof value !== 'string' || value === '')
-		throw new UsageError(`heisenbench: ${where}: ${key} must be a path`);
+		throw new ConfigError(`heisenbench: ${where}: ${key} must be a path`);
 	return value;
 }
 
@@ -216,22 +216,56 @@ export function read_config(dir: string): HeisenbenchConfig | null {
 	if (!present(file)) return null;
 	const parsed = parseSync(file, readFileSync(file, 'utf8'), { sourceType: 'module', lang: 'ts' });
 	if (parsed.errors.length > 0)
-		throw new UsageError(`heisenbench: ${file} does not parse: ${parsed.errors[0]!.message}`);
+		throw new ConfigError(`heisenbench: ${file} does not parse: ${parsed.errors[0]!.message}`);
 	const exported = (parsed.program.body as unknown as Node[]).find(
 		(n) => n.type === 'ExportDefaultDeclaration'
 	);
 	if (exported === undefined)
-		throw new UsageError(`heisenbench: ${file} must have a default export`);
+		throw new ConfigError(`heisenbench: ${file} must have a default export`);
 	const value = data(unwrap(exported.declaration as Node), file);
 	if (!is_object(value))
-		throw new UsageError(`heisenbench: ${file}: the default export must be an object`);
+		throw new ConfigError(`heisenbench: ${file}: the default export must be an object`);
+	return check_keys(value, file);
+}
+
+/**
+ * `value` checked key by key as a config: an unknown key, or a value its key does not take, is an
+ * error naming `where` (the config file, or `run options` for the keys given to `run`).
+ */
+export function check_keys(value: Record<string, unknown>, where: string): HeisenbenchConfig {
 	const out: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(value)) {
 		if (!Object.hasOwn(CHECKS, k))
-			throw new UsageError(`heisenbench: ${file}: unknown key ${k} (known: ${KEYS.join(', ')})`);
-		out[k] = CHECKS[k as keyof HeisenbenchConfig](v, file);
+			throw new ConfigError(`heisenbench: ${where}: unknown key ${k} (known: ${KEYS.join(', ')})`);
+		out[k] = CHECKS[k as keyof HeisenbenchConfig](v, where);
 	}
 	return out as HeisenbenchConfig;
+}
+
+/** Whether `key` is a key of {@link HeisenbenchConfig}. */
+export function is_config_key(key: string): key is keyof HeisenbenchConfig {
+	return Object.hasOwn(CHECKS, key);
+}
+
+/**
+ * The files `patterns` match (globs from `dir`, never inside node_modules), each once, sorted by
+ * its path from `dir`, so every machine counts them in one order. Absolute paths. A glob that
+ * matches nothing is an error naming `where`.
+ */
+export function glob_benches(patterns: readonly string[], dir: string, where: string): string[] {
+	const found = new Set<string>();
+	for (const pattern of patterns) {
+		const hits = globSync(pattern, {
+			cwd: dir,
+			exclude: (p: string) => p.split(/[\\/]/).includes('node_modules')
+		})
+			.map((p) => resolve(dir, p))
+			.filter((p) => statSync(p).isFile());
+		if (hits.length === 0) throw new ConfigError(`benches: no file matches ${pattern} (${where})`);
+		for (const h of hits) found.add(h);
+	}
+	const key = (p: string): string => relative(dir, p).split(sep).join('/');
+	return [...found].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }
 
 /** A config the CLI found, with its paths made absolute. */
@@ -298,7 +332,7 @@ function refuse_package_field(file: string): void {
 	}
 	const hb = (pkg as { heisenbench?: unknown } | null)?.heisenbench;
 	if (hb !== null && typeof hb === 'object' && 'importMetaEnv' in hb)
-		throw new UsageError(
+		throw new ConfigError(
 			`heisenbench: ${file}: heisenbench.importMetaEnv is no longer read; move it to ${CONFIG_FILE} beside it: export default defineConfig({ importMetaEnv: ... })`
 		);
 }
@@ -361,7 +395,7 @@ function unwrap(n: Node): Node {
 function data(n: Node, file: string): unknown {
 	n = unwrap(n);
 	const not_data = (): never => {
-		throw new UsageError(
+		throw new ConfigError(
 			`heisenbench: ${file}: the config is read as data, so it must be written as a literal (found ${n.type})`
 		);
 	};

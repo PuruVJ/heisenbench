@@ -295,8 +295,13 @@ const TREE_ROUNDS = 50;
  * Bounds: a process whose parent exited before the first read hangs from pid 1, not from the tree,
  * and is reached only through a group that is (the root's own, or one a stopped process leads).
  * Without `ps`, only the root's group is killed. On Windows, `taskkill /T` does the work.
+ *
+ * `o.spare_root`: everything below `root` is killed, and `root` and its own group are not (a
+ * child of `run` ending itself, api/launch.ts): a process left in that group whose parent is gone
+ * is the caller's to kill, when it sees the root exit. Not on Windows, where nothing is killed.
  */
-export function kill_process_tree(root: number): void {
+export function kill_process_tree(root: number, o: { spare_root?: boolean } = {}): void {
+	if (!POSIX && o.spare_root) return;
 	if (!POSIX) {
 		try {
 			execFileSync('taskkill', ['/pid', String(root), '/T', '/F'], { stdio: 'ignore' });
@@ -306,7 +311,7 @@ export function kill_process_tree(root: number): void {
 		return;
 	}
 	const self = root === process.pid;
-	if (!self) signal(root, 'SIGSTOP');
+	if (!self && !o.spare_root) signal(root, 'SIGSTOP');
 	// a supervised command leads its own group (supervise starts it detached)
 	const found = new Map<number, number>([[root, root]]);
 	for (let round = 0; round < TREE_ROUNDS; round++) {
@@ -336,6 +341,7 @@ export function kill_process_tree(root: number): void {
 	const groups = new Set([...found.values()].filter((g) => found.has(g)));
 	for (const pgid of groups) if (pgid !== root) signal(-pgid, 'SIGKILL');
 	for (const pid of found.keys()) if (pid !== root) signal(pid, 'SIGKILL');
+	if (o.spare_root) return;
 	if (groups.has(root)) signal(-root, 'SIGKILL');
 	signal(root, 'SIGKILL');
 }

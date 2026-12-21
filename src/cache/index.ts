@@ -1,3 +1,4 @@
+import { emit } from '../api/channel.ts';
 import { randomInt } from 'node:crypto';
 import type { BenchCase } from '../bench.ts';
 import type { CaseReport, FunctionReport } from '../report.ts';
@@ -405,6 +406,8 @@ export async function run_incremental<T extends CachedCase>(
 		const hits = cache.file_hit(f);
 		if (hits) whole.set(f, hits);
 	}
+	// a file not loaded at all: told once, its cases as they are reused below
+	for (const f of whole.keys()) emit({ type: 'file', file: f, status: 'reused' });
 	const list = (await job.load(job.files.filter((f) => !whole.has(f)))).filter((c) =>
 		job.wanted(c.name)
 	);
@@ -452,6 +455,14 @@ export async function run_incremental<T extends CachedCase>(
 	const reuse = (h: Hit<T>): T => {
 		summary.reused++;
 		log(`reused   ${h.name}  ${job.label(h.report)}`);
+		const totals = (h.report as { totals?: { steps?: unknown } }).totals;
+		emit({
+			type: 'case',
+			name: h.name,
+			file: h.file,
+			status: 'reused',
+			steps: typeof totals?.steps === 'number' ? totals.steps : null
+		});
 		return h.report;
 	};
 

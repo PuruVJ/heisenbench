@@ -534,6 +534,65 @@ can survive. On Windows, the tree is killed with `taskkill /T`. A process whose 
 exited before the limit tripped no longer hangs from the tree, and is reached only through its
 process group.
 
+## From code
+
+`run` and `diff` do what `heisenbench run` and `heisenbench diff` do, from a script. A consumer
+never needs to spawn the CLI.
+
+```ts
+import { run, diff, HeisenbenchError } from 'heisenbench';
+
+const report = await run({
+	root: 'packages/app',
+	benches: ['bench/**/*.bench.ts'],
+	filter: 'sort',
+	isolate: 'file',
+	limits: { run: { timeoutMs: 600_000 } },
+	signal: AbortSignal.timeout(900_000),
+	onEvent: (e) => {
+		if (e.type === 'case') console.log(e.name, e.status, e.steps);
+	}
+});
+const d = await diff(baseReport, report); // d.findings, d.markdown, every section of diff --json
+```
+
+- Each call runs in a child process Heisenbench owns. The process that calls it is never
+  instrumented: it loads no code under test and patches nothing.
+- The options are the keys of `heisenbench.config.ts` and the flags of the command, in camelCase
+  (`timeMs` for `--time-ms`). The config is read from `root`, as the CLI reads it, and an option
+  replaces the config's key of the same name (it is never merged into it). Relative paths in the
+  config keys are from `root`; `files` and `out` are from the current directory.
+- `run` resolves with the report, the same object the JSON file holds. Without `out` (or the
+  config's `outDir`) it writes no file. Failed and unstable cases are in the report; the promise
+  rejects only when there is no report to give.
+- `diff` resolves with what `heisenbench diff --json` writes, plus `markdown`, the section it
+  prints. Both are equal to the CLI's, byte for byte.
+- `onEvent` gets `start`, then `file` and `case` events as they happen, and `output`: the text
+  the child wrote, Heisenbench's lines and whatever the bench code printed. Order is exact within
+  `output` and within the other events, not between them. An `onEvent` that throws stops the run
+  like an abort.
+- One error type, `HeisenbenchError`, with a `code`: `INVALID_OPTIONS`, `INVALID_CONFIG`,
+  `INVALID_REPORT`, `ABORTED`, `LIMIT_EXCEEDED`, `PROCESS_EXITED` or `FAILED`. Its message is
+  the line the CLI prints for the same failure.
+- When the promise settles, every process the call started has ended. If `signal` aborts before
+  the promise settles, the call's whole process tree is killed and the promise rejects with a
+  `HeisenbenchError` whose code is `ABORTED`. Past `limits.run.timeoutMs` (`limits.diff` for
+  `diff`) the tree is killed the same way, and the promise rejects with `LIMIT_EXCEEDED`. A child
+  that ends before it sends its result (killed from outside, out of memory) rejects with
+  `PROCESS_EXITED`, never with a report. If the calling process exits, or is killed, the call's
+  processes go with it.
+- Two bounds (formal/README.md, model 2): a process whose parent and process group leader both
+  exited before the tree is read is missed (issue #43), and a detached process started by a
+  child that was killed from outside cannot be found. Not on Windows: there a child kills nothing
+  below it when it ends by itself.
+- Calls may run at once: each has its own processes. Two calls that write the same `out` or use
+  the same `cache` directory can race (issue #42), as two CLI runs can.
+- `runBenches` stays as the low-level API: it counts in the calling process.
+
+The CLI's `run` and `diff` are these functions: `heisenbench run` always counts in a child of its
+own, which writes to the terminal as before. That child takes every process it started with it
+when it ends, detached ones too.
+
 ## CLI
 
 `heisenbench --help` prints every command with its flags. Each command reads bench files or reports and

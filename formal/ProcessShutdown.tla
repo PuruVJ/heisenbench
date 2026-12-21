@@ -1,5 +1,5 @@
 ---- MODULE ProcessShutdown ----
-\* How `run` and `diff` end the processes they start: src/api/child.ts (start_child, in the
+\* How `run` and `diff` end the processes they start: src/api/launch.ts (start_child, in the
 \* caller), the child side in src/cli.ts (`channel_exit`, the last thing the child does), and
 \* src/proc.ts (kill_process_tree, watch_supervisor).
 \*

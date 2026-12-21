@@ -1,0 +1,504 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { HeisenbenchError, diff, run } from '../src/index.ts';
+import type { HeisenbenchErrorCode, Report, RunEvent } from '../src/index.ts';
+import { CONFIG_FILE } from '../src/config.ts';
+import { temp_dir, write_files } from './helpers.ts';
+
+/*
+ * The programmatic API, `run` and `diff` from the package root: each promise of README "From
+ * code", one test each. How the processes end is formal/ProcessShutdown.tla; the tests below are
+ * its steps on real processes.
+ */
+
+const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+const INDEX = pathToFileURL(fileURLToPath(new URL('../src/index.ts', import.meta.url))).href;
+const BENCH_API = JSON.stringify(
+	pathToFileURL(fileURLToPath(new URL('../src/bench.ts', import.meta.url))).href
+);
+const POSIX = process.platform !== 'win32';
+
+function config(body: string): string {
+	return `import { defineConfig } from 'heisenbench/config';\nexport default defineConfig(${body});\n`;
+}
+
+const SUM =
+	'export function sum(xs: number[]): number { let s = 0; for (const x of xs) s += x; return s; }\n';
+
+/** A bench file with one case per name, each summing `n` numbers. */
+function bench_file(names: Record<string, number | string>, from = './sum.ts'): string {
+	return (
+		`import { bench } from ${BENCH_API};\nimport { sum } from ${JSON.stringify(from)};\n` +
+		Object.entries(names)
+			.map(
+				([name, n]) =>
+					`bench(${JSON.stringify(name)}, ({ xs }) => sum(xs), { setup: () => ({ xs: Array.from({ length: ${n} }, (_, i) => i) }) });\n`
+			)
+			.join('')
+	);
+}
+
+function cli(args: string[], cwd: string) {
+	const r = spawnSync(process.execPath, [CLI, ...args], {
+		cwd,
+		encoding: 'utf8',
+		timeout: 120_000
+	});
+	return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+/** The error `p` rejects with; fails when it resolves or rejects with something else. */
+async function rejects(p: Promise<unknown>, code: HeisenbenchErrorCode): Promise<HeisenbenchError> {
+	try {
+		await p;
+	} catch (e) {
+		assert.ok(e instanceof HeisenbenchError, `a HeisenbenchError, got ${String(e)}`);
+		assert.equal(e.code, code, e.message);
+		return e;
+	}
+	assert.fail(`expected ${code}, it resolved`);
+}
+
+/** Whether a process is still there (a zombie counts as gone: it runs nothing). */
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch {
+		return false;
+	}
+	const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
+		encoding: 'utf8'
+	}).stdout.trim();
+	return stat !== '' && !stat.startsWith('Z');
+}
+
+/** The pids still alive a moment after (a SIGKILLed process is reaped a moment later). */
+async function gone(pids: number[]): Promise<number[]> {
+	for (let i = 0; i < 30; i++) {
+		const left = pids.filter(alive);
+		if (left.length === 0) return [];
+		await new Promise((r) => setTimeout(r, 100));
+	}
+	return pids.filter(alive);
+}
+
+/** Wait until `file` exists, or fail. */
+async function appears(file: string): Promise<void> {
+	for (let i = 0; i < 600 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
+	assert.ok(existsSync(file), `${file} never appeared`);
+	// written whole: the bench writes it with one writeFileSync
+	await new Promise((r) => setTimeout(r, 300));
+}
+
+/**
+ * A bench file that starts two processes (one in a process group of its own), writes their pids
+ * and its own, then blocks its thread forever (`block`), or ends.
+ */
+const STARTS = (pids: string, block: boolean): string =>
+	`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+	`const keep = ['-e', 'setInterval(() => {}, 1000)'];\n` +
+	`const a = spawn(process.execPath, keep, { stdio: 'ignore' });\n` +
+	`const b = spawn(process.execPath, keep, { stdio: 'ignore', detached: true });\n` +
+	`a.unref(); b.unref();\n` +
+	`writeFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, a.pid, b.pid]));\n` +
+	`bench('starts two', () => 1);\n` +
+	(block ? `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n` : '');
+
+test('run: the report is the one the CLI writes, byte for byte, and the object is that file', async () => {
+	const dir = temp_dir('heisenbench-api-same-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ small: 3, big: 40 }) });
+	const r = cli(['run', 'a.bench.ts', '--sha', 'fixed', '--out', 'cli.json'], dir);
+	assert.equal(r.code, 0, r.err);
+	const report = await run({
+		root: dir,
+		files: [join(dir, 'a.bench.ts')],
+		sha: 'fixed',
+		out: join(dir, 'api.json')
+	});
+	const api_text = readFileSync(join(dir, 'api.json'), 'utf8');
+	assert.equal(api_text, readFileSync(join(dir, 'cli.json'), 'utf8'));
+	assert.deepEqual(report, JSON.parse(api_text));
+	assert.deepEqual(
+		report.cases.map((c) => [c.name, c.totals.steps > 0]),
+		[
+			['small', true],
+			['big', true]
+		]
+	);
+});
+
+test('run: the caller is never instrumented; the cases count in another process', async () => {
+	const dir = temp_dir('heisenbench-api-isolation-');
+	const where = join(dir, 'pid.json');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts':
+			`import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(where)}, String(process.pid));\n` +
+			bench_file({ a: 5 })
+	});
+	const before = {
+		push: Array.prototype.push,
+		random: Math.random,
+		now: Date.now,
+		set_timeout: globalThis.setTimeout,
+		globals: Object.getOwnPropertyNames(globalThis).sort(),
+		symbols: Object.getOwnPropertySymbols(globalThis).map(String).sort(),
+		env: { ...process.env },
+		exec_argv: [...process.execArgv],
+		exit_listeners: process.listenerCount('exit')
+	};
+	const report = await run({ root: dir, files: [join(dir, 'a.bench.ts')], sha: 'f' });
+	assert.equal(report.cases.length, 1);
+	assert.notEqual(Number(readFileSync(where, 'utf8')), process.pid, 'counted in a child');
+	assert.equal(Array.prototype.push, before.push);
+	assert.equal(Math.random, before.random);
+	assert.equal(Date.now, before.now);
+	assert.equal(globalThis.setTimeout, before.set_timeout);
+	assert.deepEqual(Object.getOwnPropertyNames(globalThis).sort(), before.globals);
+	assert.deepEqual(Object.getOwnPropertySymbols(globalThis).map(String).sort(), before.symbols);
+	assert.deepEqual({ ...process.env }, before.env);
+	assert.deepEqual(process.execArgv, before.exec_argv);
+	assert.equal(process.listenerCount('exit'), before.exit_listeners, 'no listener left behind');
+});
+
+test('run: the config is read from root, an inline key replaces its key, and inline paths are from root', async () => {
+	const dir = temp_dir('heisenbench-api-config-');
+	const at = (n: string): string =>
+		`import { bench } from ${BENCH_API};\nimport { sum } from '../sum.ts';\n` +
+		`bench(${JSON.stringify(n)}, ({ xs }) => sum(xs), { setup: () => ({ xs: Array.from({ length: __N__ }, (_, i) => i) }) });\n`;
+	write_files(dir, {
+		'sum.ts': SUM,
+		'x/x.bench.ts': at('x'),
+		'y/y.bench.ts': at('y'),
+		[CONFIG_FILE]: config(`{ benches: ['x/*.bench.ts'], define: { __N__: 4 } }`)
+	});
+	// from another directory: the config is the root's, not the current directory's
+	const from_config = await run({ root: dir, sha: 'f' });
+	assert.deepEqual(
+		from_config.cases.map((c) => c.name),
+		['x']
+	);
+	const inline = await run({
+		root: dir,
+		sha: 'f',
+		benches: ['y/*.bench.ts'],
+		define: { __N__: 40 }
+	});
+	assert.deepEqual(
+		inline.cases.map((c) => c.name),
+		['y']
+	);
+	// define replaced, not merged: 40 numbers summed cost more than 4
+	const four = await run({ root: dir, sha: 'f', benches: ['y/*.bench.ts'] });
+	assert.ok(inline.cases[0]!.totals.steps > four.cases[0]!.totals.steps);
+	// outDir from the options, relative to root
+	await run({ root: dir, sha: 'f', outDir: 'reports' });
+	assert.ok(existsSync(join(dir, 'reports', 'heisenbench-report.json')));
+});
+
+test('run: progress comes as start, file and case events, and output as it was written', async () => {
+	const dir = temp_dir('heisenbench-api-events-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': `console.log('hello from a');\n` + bench_file({ one: 3, two: 4 }),
+		'b.bench.ts': `import { bench } from ${BENCH_API};\nbench('bad', () => { throw new Error('boom'); });\n`,
+		'c.bench.ts': `import './missing.ts';\n`
+	});
+	const events: RunEvent[] = [];
+	const report = await run({
+		root: dir,
+		files: ['a.bench.ts', 'b.bench.ts', 'c.bench.ts'].map((f) => join(dir, f)),
+		sha: 'f',
+		onEvent: (e) => events.push(e)
+	});
+	const kinds = events.filter((e) => e.type !== 'output');
+	assert.equal(kinds[0]!.type, 'start');
+	assert.deepEqual(
+		kinds
+			.slice(1)
+			.map((e) =>
+				e.type === 'file'
+					? `file ${e.file} ${e.status}`
+					: e.type === 'case'
+						? `case ${e.name} ${e.status}`
+						: ''
+			),
+		[
+			'file a.bench.ts loaded',
+			'file b.bench.ts loaded',
+			'file c.bench.ts failed',
+			'case one ok',
+			'case two ok',
+			'case bad failed'
+		]
+	);
+	const one = kinds.find((e) => e.type === 'case' && e.name === 'one');
+	assert.equal(one?.type === 'case' && one.steps, report.cases[0]!.totals.steps);
+	const out = events
+		.filter((e) => e.type === 'output' && e.stream === 'stdout')
+		.map((e) => (e.type === 'output' ? e.text : ''))
+		.join('');
+	assert.match(out, /hello from a/);
+	assert.match(out, /ok {7}one/);
+});
+
+test(
+	'run: abort kills the whole process tree, in every process group, before it rejects with ABORTED',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-abort-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, { 'hang.bench.ts': STARTS(pids, true) });
+		const ctl = new AbortController();
+		const p = run({ root: dir, files: [join(dir, 'hang.bench.ts')], signal: ctl.signal });
+		await appears(pids);
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		assert.equal(started.length, 3);
+		ctl.abort(new Error('enough'));
+		const e = await rejects(p, 'ABORTED');
+		assert.equal((e.cause as Error).message, 'enough');
+		assert.deepEqual(await gone(started), [], 'no process of the call is left');
+	}
+);
+
+test('run: a signal aborted before the call starts nothing and rejects with ABORTED', async () => {
+	const dir = temp_dir('heisenbench-api-preabort-');
+	const where = join(dir, 'ran');
+	write_files(dir, {
+		'a.bench.ts': `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(where)}, '1');\n`
+	});
+	const events: RunEvent[] = [];
+	await rejects(
+		run({
+			root: dir,
+			files: [join(dir, 'a.bench.ts')],
+			signal: AbortSignal.abort(),
+			onEvent: (e) => events.push(e)
+		}),
+		'ABORTED'
+	);
+	assert.equal(existsSync(where), false);
+	assert.deepEqual(events, []);
+});
+
+test(
+	'run: past limits.run.timeoutMs the tree is killed and the call rejects with LIMIT_EXCEEDED',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-limit-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, { 'hang.bench.ts': STARTS(pids, true) });
+		const e = await rejects(
+			run({
+				root: dir,
+				files: [join(dir, 'hang.bench.ts')],
+				limits: { run: { timeoutMs: 3000 } }
+			}),
+			'LIMIT_EXCEEDED'
+		);
+		assert.match(
+			e.message,
+			/stopped at the limit of 3000 ms \(limits\.run\.timeoutMs in run options\)/
+		);
+		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+	}
+);
+
+test(
+	'run: a child that ends normally takes every process it started with it, detached ones too',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-close-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, { 'starts.bench.ts': STARTS(pids, false) });
+		const report = await run({ root: dir, files: [join(dir, 'starts.bench.ts')], sha: 'f' });
+		assert.deepEqual(
+			report.cases.map((c) => c.name),
+			['starts two']
+		);
+		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+	}
+);
+
+test(
+	'run: a child killed from outside rejects with PROCESS_EXITED, never a report, and its group goes',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-crash-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'dies.bench.ts':
+				`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\n` +
+				`const a = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });\n` +
+				`writeFileSync(${JSON.stringify(pids)}, JSON.stringify([a.pid]));\n` +
+				`process.kill(process.pid, 'SIGKILL');\n`
+		});
+		const e = await rejects(
+			run({ root: dir, files: [join(dir, 'dies.bench.ts')], out: join(dir, 'r.json') }),
+			'PROCESS_EXITED'
+		);
+		assert.match(e.message, /was killed \(SIGKILL\) before it sent its result/);
+		assert.equal(existsSync(join(dir, 'r.json')), false);
+		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+	}
+);
+
+/** Start a caller script that runs `hang.bench.ts` in `dir` through `run`; it writes `ready` once started. */
+function caller(dir: string, after: string) {
+	const script = join(dir, 'caller.mjs');
+	writeFileSync(
+		script,
+		`import { run } from ${JSON.stringify(INDEX)};\n` +
+			`import { existsSync } from 'node:fs';\n` +
+			`run({ root: ${JSON.stringify(dir)}, files: [${JSON.stringify(join(dir, 'hang.bench.ts'))}] }).catch(() => {});\n` +
+			`const t = setInterval(() => { if (existsSync(${JSON.stringify(join(dir, 'pids.json'))})) { clearInterval(t); ${after} } }, 100);\n`
+	);
+	const child = spawn(process.execPath, [script], { stdio: 'ignore' });
+	const done = new Promise<void>((r) => child.once('exit', () => r()));
+	return { child, done };
+}
+
+test("run: when the caller exits, the call's processes go with it", { skip: !POSIX }, async () => {
+	const dir = temp_dir('heisenbench-api-caller-exit-');
+	const pids = join(dir, 'pids.json');
+	write_files(dir, { 'hang.bench.ts': STARTS(pids, true) });
+	const { done } = caller(dir, 'setTimeout(() => process.exit(0), 300);');
+	await done;
+	assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+});
+
+test(
+	"run: when the caller is killed with no handler run, the call's processes go with it",
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-caller-kill-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, { 'hang.bench.ts': STARTS(pids, true) });
+		const { child, done } = caller(dir, '');
+		await appears(pids);
+		child.kill('SIGKILL');
+		await done;
+		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+	}
+);
+
+test('run: an onEvent that throws stops the run, and the call rejects with ABORTED and that error', async () => {
+	const dir = temp_dir('heisenbench-api-throws-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }) });
+	const thrown = new Error('my handler broke');
+	const e = await rejects(
+		run({
+			root: dir,
+			files: [join(dir, 'a.bench.ts')],
+			onEvent: (ev) => {
+				if (ev.type === 'start') throw thrown;
+			}
+		}),
+		'ABORTED'
+	);
+	assert.equal(e.cause, thrown);
+});
+
+test('run: every refusal is a HeisenbenchError with its code', async () => {
+	const dir = temp_dir('heisenbench-api-errors-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }) });
+	const a = join(dir, 'a.bench.ts');
+	await rejects(run({ root: dir, files: [a], nope: 1 } as never), 'INVALID_OPTIONS');
+	await rejects(run({ root: dir, files: [join(dir, 'missing.bench.ts')] }), 'INVALID_OPTIONS');
+	await rejects(run({ root: dir }), 'INVALID_OPTIONS');
+	await rejects(run({ root: dir, files: [a], state: 'old' as never }), 'INVALID_OPTIONS');
+	await rejects(
+		run({ root: dir, files: [a], limits: { run: { timeoutMs: -1 } } }),
+		'INVALID_OPTIONS'
+	);
+	// an option the child refuses comes back with the CLI's words
+	const e = await rejects(run({ root: dir, files: [a], cacheVerify: 2 }), 'INVALID_OPTIONS');
+	assert.match(e.message, /^heisenbench run: --cache-verify needs --cache <dir>/);
+	// append onto a file that is not a report
+	writeFileSync(join(dir, 'not.json'), '{}');
+	await rejects(
+		run({ root: dir, files: [a], out: join(dir, 'not.json'), append: true }),
+		'INVALID_REPORT'
+	);
+	// a Heisenbench error that is not about the options
+	await rejects(run({ root: dir, files: [a], cache: '.cache', sourceFrom: 'HEAD' }), 'FAILED');
+	const bad = temp_dir('heisenbench-api-badconfig-');
+	write_files(bad, {
+		[CONFIG_FILE]: config(`{ nope: 1 }`),
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 })
+	});
+	await rejects(run({ root: bad, files: [join(bad, 'a.bench.ts')] }), 'INVALID_CONFIG');
+});
+
+test(
+	"run with isolate: each file in a process of its own; a file past its limit is a load error and a 'stopped' event",
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-isolate-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'sum.ts': SUM,
+			'a.bench.ts': bench_file({ a: 3 }),
+			'b.bench.ts': STARTS(pids, true),
+			'c.bench.ts': bench_file({ c: 4 })
+		});
+		const events: RunEvent[] = [];
+		const report = await run({
+			root: dir,
+			benches: ['*.bench.ts'],
+			isolate: 'file',
+			limits: { run: { timeoutMs: 3000 } },
+			sha: 'f',
+			onEvent: (e) => events.push(e)
+		});
+		assert.deepEqual(
+			report.cases.map((c) => c.name),
+			['a', 'c']
+		);
+		assert.deepEqual(report.load_errors, [
+			{ file: 'b.bench.ts', error: 'stopped at the limit of 3000 ms (limits.run.timeoutMs)' }
+		]);
+		assert.ok(
+			events.some((e) => e.type === 'file' && e.file === 'b.bench.ts' && e.status === 'stopped')
+		);
+		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+		assert.deepEqual(
+			readdirSync(dir).filter((f) => f.startsWith('.heisenbench-isolate-')),
+			[]
+		);
+	}
+);
+
+test('diff: the findings, every section and the markdown are what the CLI writes', async () => {
+	const dir = temp_dir('heisenbench-api-diff-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ small: 3, grows: 10 }) });
+	assert.equal(cli(['run', 'a.bench.ts', '--sha', 'base', '--out', 'base.json'], dir).code, 0);
+	write_files(dir, { 'a.bench.ts': bench_file({ small: 3, grows: 400 }) });
+	assert.equal(cli(['run', 'a.bench.ts', '--sha', 'pr', '--out', 'pr.json'], dir).code, 0);
+	const r = cli(['diff', 'base.json', 'pr.json', '--out', 's.md', '--json', 'd.json'], dir);
+	assert.equal(r.code, 0, r.err);
+	const read = (f: string): Report => JSON.parse(readFileSync(join(dir, f), 'utf8')) as Report;
+	const d = await diff(read('base.json'), read('pr.json'));
+	assert.ok(d.findings.length > 0, 'the growth is a finding');
+	assert.equal(d.markdown + '\n', readFileSync(join(dir, 's.md'), 'utf8'));
+	const { markdown: _, ...rest } = d;
+	assert.equal(JSON.stringify(rest, null, '\t') + '\n', readFileSync(join(dir, 'd.json'), 'utf8'));
+	// and it printed nothing of its own: the CLI's section only on stdout when no --out is given
+	assert.equal(cli(['diff', 'base.json', 'pr.json'], dir).out, d.markdown + '\n');
+});
+
+test('diff: a report that is not one is INVALID_REPORT, and the caller object is left as it was', async () => {
+	const dir = temp_dir('heisenbench-api-diff-bad-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }) });
+	const good = await run({ root: dir, files: [join(dir, 'a.bench.ts')], sha: 'f' });
+	const copy = JSON.stringify(good);
+	await rejects(diff(good, {} as Report), 'INVALID_REPORT');
+	await rejects(diff(good, good, { nope: 1 } as never), 'INVALID_OPTIONS');
+	await rejects(diff(good, good, { signal: AbortSignal.abort() }), 'ABORTED');
+	assert.equal(JSON.stringify(good), copy);
+});

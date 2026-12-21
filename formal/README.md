@@ -360,7 +360,7 @@ bugs #59 and #56 round 1 are the only things that fail them.
 
 ## Model 2: how `run` and `diff` end their processes
 
-The code: `src/api/child.ts` (`start_child`, in the caller), the child's side in `src/cli.ts`
+The code: `src/api/launch.ts` (`start_child`, in the caller), the child's side in `src/cli.ts`
 (`channel_exit`, the child's last `exit` listener), and `src/proc.ts` (`kill_process_tree`,
 `watch_supervisor`).
 
