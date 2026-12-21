@@ -32,6 +32,12 @@
 \*   "pr56_ordered"  a candidate fix of PR #56's round 2: at an idle point, release exactly one
 \*                   held item of this run, the next by start order; if it has not come due yet,
 \*                   wait for it (with Limit, up to the 5 s limit, then the case never finished).
+\*   "pr56_drain_unref"  the owner's design for PR #56 round 3: pr56_drain with Limit, but a timer
+\*                   marked unref (`timer.unref()`) is not waited on: like every held kind, it is
+\*                   held until the window closes. The drain checks at once when setup's code ends
+\*                   ("drain_check", no real turn): nothing ref'd pending, the window opens; else it
+\*                   waits in real turns, reading each timer's ref state (hasRef()) live at every
+\*                   check. Nothing is released at an idle point inside the window.
 EXTENDS Naturals, FiniteSets, Planted
 
 CONSTANTS
@@ -49,7 +55,14 @@ CONSTANTS
     \*  from |-> "top" (the fresh copy's top level), "setup" or "teardown",
     \*  res  |-> the promise its callback settles: 0 none, 1 or 2 (the case awaits 1, or 1 and 2),
     \*  work |-> its callback runs counted code,
-    \*  ord  |-> its place in the order the outside code starts things (distinct per item)]
+    \*  ord  |-> its place in the order the outside code starts things (distinct per item),
+    \*  ref  |-> FALSE when the timer is marked unref (`timer.unref()`) when the outside code that
+    \*           started it returns (only pr56_drain_unref reads it),
+    \*  act  |-> what its callback does to other work: "none", "start" (starts the item whose ord is
+    \*           `arg`, a `kid`), "ref" or "unref" (calls `.ref()` or `.unref()` on this run's item
+    \*           whose ord is `arg`),
+    \*  arg  |-> that ord (0 for "none"),
+    \*  kid  |-> TRUE when a callback starts it (act "start"), not the outside code itself]
     Work,
     \* The measuring calls (runBenches) in the one process.
     Calls,
@@ -102,15 +115,15 @@ Zero == [t \in Tags |-> 0]
 Charge(c, t) == [c EXCEPT ![t] = @ + 1]
 
 \* Between taking the guard and releasing it.
-Measuring == {"fresh", "setup", "setup_wait", "drain", "open", "settle", "done"}
+Measuring == {"fresh", "setup", "setup_wait", "drain_check", "drain", "open", "settle", "done"}
 \* The runs the self-check compares: the two measured runs (or the only run).
 Measured == IF Runs >= 3 THEN {Runs - 1, Runs} ELSE {Runs}
 
-Pr56 == Design \in {"pr56", "pr56_release", "pr56_drain", "pr56_r2", "pr56_ordered"}
+Pr56 == Design \in {"pr56", "pr56_release", "pr56_drain", "pr56_r2", "pr56_ordered", "pr56_drain_unref"}
 \* Held callbacks wait in `deferred` and settle releases them at an idle point.
 Releases == Design \in {"pr56_r2", "pr56_ordered"}
 \* PR #56's held layer: a real timer, fs or fetch callback started outside waits for the close.
-Holds == Design \in {"pr56", "pr56_drain"}
+Holds == Design \in {"pr56", "pr56_drain", "pr56_drain_unref"}
 \* PR #56's seen layer: the async hook (det.open(mode, steps) and det.foreign_steps).
 Seen == Pr56 /\ ~Bug("no_seen_layer")
 \* PR #56: a real setTimeout kept by reference and called inside the window goes to the fake loop.
@@ -124,22 +137,41 @@ AnyOpen == \E c \in Calls : open[c]
 \* has resumed, only microtasks run from setup's return to rt.reset() and det.open. So no real
 \* callback (Fire), no real timer (TimesOut) and no settle turn runs while a call is at "open".
 \* pr56_drain's wait really awaits, so it is its own place, "drain", where real turns come.
-RealTurn == ~\E c \in Calls : pc[c] = "open"
-\* Where setup's code ends: pr56_drain waits for this call's outside work first.
-AfterSetup == IF Design = "pr56_drain" THEN "drain" ELSE "open"
+\* pr56_drain_unref first checks without awaiting ("drain_check"): no real turn there either.
+RealTurn == ~\E c \in Calls : pc[c] \in {"open", "drain_check"}
+\* Where setup's code ends: pr56_drain waits for this call's outside work first; pr56_drain_unref
+\* checks first (planted drain_waits_turn: it awaits a real turn before its first check).
+AfterSetup ==
+    CASE Design = "pr56_drain" -> "drain"
+      [] Design = "pr56_drain_unref" -> IF Bug("drain_waits_turn") THEN "drain" ELSE "drain_check"
+      [] OTHER -> "open"
 
-Item(e, w) == [kind |-> w.kind, from |-> w.from, res |-> w.res, work |-> w.work, ord |-> w.ord,
-               call |-> e, run |-> run[e]]
-Leaves(e, from) == {Item(e, w) : w \in {x \in Work : x.from = from}}
-SetupAwaitItem(e) == [kind |-> "timer", from |-> "setup_await", res |-> 0, work |-> TRUE, ord |-> 0,
-                      call |-> e, run |-> run[e]]
-KeptItem(e) == [kind |-> "kept", from |-> "case", res |-> 0, work |-> TRUE, ord |-> 0, call |-> e,
-                run |-> run[e]]
+\* A piece of work of call `e`'s run `r`. `ref0`: its ref state when it was started (a later
+\* `.ref()` or `.unref()` changes `ref`, never `ref0`).
+Of(e, r, w) == [kind |-> w.kind, from |-> w.from, res |-> w.res, work |-> w.work, ord |-> w.ord,
+                ref |-> w.ref, ref0 |-> w.ref, act |-> w.act, arg |-> w.arg, kid |-> w.kid,
+                call |-> e, run |-> r]
+Item(e, w) == Of(e, run[e], w)
+Leaves(e, from) == {Item(e, w) : w \in {x \in Work : x.from = from /\ ~x.kid}}
+Plain(kind, from) == [kind |-> kind, from |-> from, res |-> 0, work |-> TRUE, ord |-> 0,
+                      ref |-> TRUE, act |-> "none", arg |-> 0, kid |-> FALSE]
+SetupAwaitItem(e) == Item(e, Plain("timer", "setup_await"))
+KeptItem(e) == Item(e, Plain("kept", "case"))
+\* Its callback settles a promise the case may await, or starts work that does.
+Leads(i) == i.res # 0 \/ (i.act = "start" /\ \E w \in Work : w.ord = i.arg /\ w.res # 0)
+\* What its callback does to other pending work `p` (pend without it).
+Act(i, p) ==
+    CASE i.act = "start" -> p \cup {Of(i.call, i.run, w) : w \in {x \in Work : x.ord = i.arg}}
+      [] i.act \in {"ref", "unref"} ->
+           {IF j.call = i.call /\ j.run = i.run /\ j.ord = i.arg
+            THEN [j EXCEPT !.ref = (i.act = "ref")] ELSE j : j \in p}
+      [] OTHER -> p
 Promises == {1, 2}
 
 \* A pending real callback can run at this real turn (PR #56 holds a timer-kind one while any
 \* window is open: its guarded wrapper defers it, and it runs after the close).
-Fireable(i) == i.kind = "timer" => ~(Holds /\ AnyOpen)
+\* (Planted unref_not_held: a timer marked unref is not held, so it runs inside the window.)
+Fireable(i) == i.kind = "timer" => ~(Holds /\ AnyOpen /\ ~(Bug("unref_not_held") /\ ~i.ref))
 
 \* The work each case owns, in the design's own order: with everything outside done before its
 \* window opens, or, where settle releases held work at an idle point (Releases), with each
@@ -245,16 +277,37 @@ TimesOut(e) ==
 
 \* What pr56_drain waits for: with Limit, the one-shot kinds PR #56 tracks (a real timeout,
 \* immediate, fs callback, fs.promises or fetch result: `outside_pending`); without it, every
-\* piece of work (a bound: a socket that never ends would hang it).
+\* piece of work (a bound: a socket that never ends would hang it). pr56_drain_unref also skips a
+\* timer marked unref at the moment of the check (Node's hasRef(), read live), and waits for work
+\* that outside callbacks start (kids). Planted bugs: drain_skips_ref (waits for no timer at all),
+\* drain_waits_unref (waits for unref'd ones too), ref_flag_sticks (a timer once unref'd stays
+\* skipped after `.ref()`: a flag set by unref(), not hasRef()), kids_untracked (work a callback
+\* starts is not waited for).
+Waited(i) == i.ref /\ ~(Bug("ref_flag_sticks") /\ ~i.ref0)
 Drains(e, i) ==
     /\ i.call = e
     /\ i.from \in {"top", "setup", "teardown"}
     /\ (Limit => i.kind = "timer")
     /\ ~(Bug("drain_setup_only") /\ i.from # "setup")
+    /\ (Design = "pr56_drain_unref" =>
+          /\ ~Bug("drain_skips_ref")
+          /\ ~(Bug("kids_untracked") /\ i.kid)
+          /\ (Waited(i) \/ Bug("drain_waits_unref")))
+
+\* pr56_drain_unref: setup's code has ended (it returned, or its own real wait resumed and it
+\* returned); `if (outside_pending_ref())` runs in the same microtasks, with no await before it.
+\* Nothing to wait for: det.open follows with no real turn. Else the wait starts.
+DrainCheck(e) ==
+    /\ pc[e] = "drain_check"
+    /\ pc' = [pc EXCEPT ![e] = IF \E i \in pend : Drains(e, i) THEN "drain" ELSE "open"]
+    /\ UNCHANGED <<run, busy, poisoned, open, globals, saved, count, snap, failed, result, pend, fake,
+                   casest, resolved, got, held, foreign, falsestuck, stray>>
 
 \* pr56_drain: wait (real turns come) until every piece of work this call's outside code started
 \* has run. The wait's promise settles in the last such callback's microtasks, so from here to
-\* det.open no real turn comes ("open").
+\* det.open no real turn comes ("open"). pr56_drain_unref re-checks at a real turn of its own (a
+\* poll), so other callbacks (an unref'd timer) can run between the last waited one and the check:
+\* the model lets them (Drain is not forced the moment nothing is left).
 Drain(e) ==
     /\ pc[e] = "drain"
     /\ ~\E i \in pend : Drains(e, i)
@@ -341,9 +394,9 @@ Fire(i) ==
     /\ RealTurn
     /\ i \in pend
     /\ Fireable(i)
-    /\ pend' = pend \ {i}
     /\ IF Releases /\ i.kind = "timer" /\ AnyOpen
        THEN /\ held' = held \cup {i}
+            /\ pend' = pend \ {i}
             /\ UNCHANGED <<count, pc, stray, resolved, got, casest, fake, foreign>>
        ELSE
        LET e == i.call
@@ -358,6 +411,8 @@ Fire(i) ==
                  ELSE count
            r == Resume(e, IF wakes THEN {i.res} ELSE {}, c1, fake[e], got[e], casest[e])
        IN /\ count' = r.count
+          \* what its callback starts, refs or unrefs (bound: only here, not in Release)
+          /\ pend' = Act(i, pend \ {i})
           \* setup resumes and returns; `within` and `outside` settle in microtasks
           /\ pc' = IF resumes_setup THEN [pc EXCEPT ![e] = AfterSetup] ELSE pc
           /\ stray' = (stray \/ (is_stray /\ \E c \in Calls \ {e} : pc[c] \in Measuring))
@@ -394,7 +449,7 @@ Close(e, stuck, late) ==
     /\ failed' = [failed EXCEPT ![e] = @ \/ stuck \/ (Seen /\ run[e] > 1 /\ foreign[e])]
     /\ falsestuck' = (falsestuck \/
                       (stuck /\ ~\E l \in late : l.res # 0
-                             /\ \E i \in pend \cup held : i.res # 0 /\ i.call = e /\ i.run = run[e]))
+                             /\ \E i \in pend \cup held : Leads(i) /\ i.call = e /\ i.run = run[e]))
     /\ casest' = [casest EXCEPT ![e] = "idle"]
     /\ fake' = [fake EXCEPT ![e] = {}]
     /\ got' = [got EXCEPT ![e] = {}]
@@ -515,7 +570,7 @@ RealCallback == \E i \in pend : Fire(i)
 
 Next ==
     \/ \E e \in Calls :
-        \/ Enter(e) \/ EnterSet(e) \/ Fresh(e) \/ Setup(e) \/ TimesOut(e) \/ Drain(e)
+        \/ Enter(e) \/ EnterSet(e) \/ Fresh(e) \/ Setup(e) \/ TimesOut(e) \/ DrainCheck(e) \/ Drain(e)
         \/ DrainLate(e) \/ Open(e) \/ SettleTimer(e) \/ SettleReleaseAll(e)
         \/ SettleReleaseFirst(e) \/ SettleLate(e) \/ SettleDone(e) \/ SettleStuck(e)
         \/ Finish(e) \/ ThrowAtEnd(e)
@@ -547,4 +602,9 @@ TypeOK ==
 \* that SameOnEveryRun and OwnWorkOnly are not passing only because nothing is ever `ok`. Where a
 \* design's check also fails SameOnEveryRun, the two traces are two different `ok` counts.
 NoOwnOk == \A e \in Calls : ~(Ok(e) /\ snap[e][Runs] = Own(e))
+
+\* Not a docs promise: the owner's check for a case that awaits nothing outside, "ok every run".
+\* Where it is expected to fail, its trace is a run that ends failed; with NoOwnOk failing in the
+\* same check, the real clock picks between ok and failed.
+NeverFails == \A e \in Calls : result[e] # "failed"
 ====

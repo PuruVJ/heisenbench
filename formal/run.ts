@@ -58,12 +58,31 @@ interface Check {
 
 // ---------------------------------------------------------------- the measuring window
 
+interface More {
+	/** false: the timer is marked unref (`timer.unref()`) when the code that started it returns */
+	readonly ref?: boolean;
+	/** what its callback does to the item whose ord is `arg`: start it, `.ref()` it, `.unref()` it */
+	readonly act?: 'none' | 'start' | 'ref' | 'unref';
+	readonly arg?: number;
+	/** started by another item's callback (act "start"), not by the outside code itself */
+	readonly kid?: boolean;
+}
+
+const tla = (b: boolean): string => (b ? 'TRUE' : 'FALSE');
+
 /**
  * One piece of outside work. `res`: the promise its callback settles (0 none, 1 or 2). `ord`: its
  * place in the order the outside code starts things.
  */
-const item = (kind: string, from: string, res: number, work: boolean, ord: number): string =>
-	`[kind |-> "${kind}", from |-> "${from}", res |-> ${res}, work |-> ${work ? 'TRUE' : 'FALSE'}, ord |-> ${ord}]`;
+const item = (
+	kind: string,
+	from: string,
+	res: number,
+	work: boolean,
+	ord: number,
+	{ ref = true, act = 'none', arg = 0, kid = false }: More = {}
+): string =>
+	`[kind |-> "${kind}", from |-> "${from}", res |-> ${res}, work |-> ${tla(work)}, ord |-> ${ord}, ref |-> ${tla(ref)}, act |-> "${act}", arg |-> ${arg}, kid |-> ${tla(kid)}]`;
 
 const WORK = {
 	none: '{}',
@@ -88,7 +107,25 @@ const WORK = {
 	 * setup first starts work the case never awaits (a library's 30 s timer, a slow read), then a
 	 * read the case awaits
 	 */
-	behind: `{${item('timer', 'setup', 0, true, 1)}, ${item('timer', 'setup', 1, true, 2)}}`
+	behind: `{${item('timer', 'setup', 0, true, 1)}, ${item('timer', 'setup', 1, true, 2)}}`,
+	/** setup leaves an unref'd timer (a library's keep-alive) with counted work; the case never awaits it */
+	unref_free: `{${item('timer', 'setup', 0, true, 1, { ref: false })}}`,
+	/** setup starts an unref'd timer the case awaits (`sleep(10)` from a library that unrefs its timer) */
+	unref_awaited: `{${item('timer', 'setup', 1, true, 1, { ref: false })}}`,
+	/** the same, started by the top level */
+	unref_awaited_top: `{${item('timer', 'top', 1, true, 1, { ref: false })}}`,
+	/** setup starts ref'd work it does not use, then an unref'd timer the case awaits */
+	unref_awaited_beside: `{${item('timer', 'setup', 0, true, 1)}, ${item('timer', 'setup', 1, true, 2, { ref: false })}}`,
+	/** an unref'd timer whose callback starts a ref'd timer with counted work; nothing is awaited */
+	unref_starts_ref: `{${item('timer', 'setup', 0, true, 1, { ref: false, act: 'start', arg: 2 })}, ${item('timer', 'setup', 0, true, 2, { kid: true })}}`,
+	/** an unref'd timer whose callback starts the ref'd timer that settles what the case awaits */
+	unref_starts_awaited: `{${item('timer', 'setup', 0, true, 1, { ref: false, act: 'start', arg: 2 })}, ${item('timer', 'setup', 1, true, 2, { kid: true })}}`,
+	/** a ref'd timer whose callback starts the ref'd timer that settles what the case awaits */
+	ref_starts_awaited: `{${item('timer', 'setup', 0, true, 1, { act: 'start', arg: 2 })}, ${item('timer', 'setup', 1, true, 2, { kid: true })}}`,
+	/** a ref'd timer whose callback calls `.unref()` on the ref'd timer the case awaits */
+	later_unref: `{${item('timer', 'setup', 0, true, 1, { act: 'unref', arg: 2 })}, ${item('timer', 'setup', 1, true, 2)}}`,
+	/** a ref'd timer whose callback calls `.ref()` on the unref'd timer the case awaits */
+	later_ref: `{${item('timer', 'setup', 0, true, 1, { act: 'ref', arg: 2 })}, ${item('timer', 'setup', 1, true, 2, { ref: false })}}`
 };
 
 /**
@@ -154,6 +191,10 @@ const BEFORE =
 	'the awaited work lands before the window (the case goes on at once, before its fake timer) or is held and released at an idle point (after it), by the real clock';
 const BEHIND =
 	'the first item in order is work the case never awaits; past the 5 s limit on it the case is failed as never finishing while the work it awaits has come';
+const HELD_UNREF =
+	"rule 2: an unref'd timer the case awaits is held until the close, so the case is failed as never finishing while the timer is coming";
+const CLOCK =
+	'the real clock picks whether it runs before the window opens (ok, own count) or is held (never finished)';
 
 const CHECKS: Check[] = [
 	// main at 677f1de
@@ -485,6 +526,164 @@ const CHECKS: Check[] = [
 		fails: []
 	})),
 
+	// the owner's design for round 3: drain with the 5 s limit, unref'd timers held, not waited on
+	...(
+		[
+			['setup leaves a real timer', 'timers', WORK.setup_timer, false, 39],
+			['outside work of each kind and place', 'timers', WORK.kinds, false, 872],
+			['a kept setTimeout called in the case', 'kept', WORK.none, false, 21],
+			['the case awaits work its setup started', 'awaits', WORK.awaited, false, 36],
+			[
+				'the case awaits work its setup started, setup then waits on a real event',
+				'awaits',
+				WORK.awaited,
+				true,
+				45
+			],
+			['the case awaits work its top level started', 'awaits', WORK.awaited_top, false, 42],
+			['the case awaits a socket read its setup started', 'awaits', WORK.awaited_stream, false, 33],
+			[
+				'the case awaits two held items, the code after the first arms a fake timer',
+				'two',
+				WORK.two,
+				false,
+				57
+			],
+			[
+				'the case awaits two held items, setup then waits on a real event',
+				'two',
+				WORK.two,
+				true,
+				78
+			],
+			[
+				'setup starts work the case never awaits, then work it awaits',
+				'awaits',
+				WORK.behind,
+				false,
+				54
+			],
+			[
+				'a timer whose callback starts the timer the case awaits',
+				'awaits',
+				WORK.ref_starts_awaited,
+				false,
+				45
+			],
+			[
+				"a timer whose callback calls .ref() on the unref'd timer the case awaits",
+				'awaits',
+				WORK.later_ref,
+				false,
+				54
+			]
+		] as const
+	).map(([what, shape, work, awaits, states]): Check => ({
+		name: `window: ${what}, drain unref`,
+		model: 'MeasuringWindow',
+		constants: window('pr56_drain_unref', shape, work, '{}', awaits, true),
+		holds: ALL,
+		states,
+		// nothing ref'd is pending at the check, so the window opens at once and the read always
+		// lands inside it: the hook flags it and the run fails, as on PR #56
+		...(work === WORK.awaited_stream ? { own_ok: false } : {}),
+		fails: []
+	})),
+	// (a) the case never awaits the unref'd timer: ok with its own count, every run
+	...(
+		[
+			["setup leaves an unref'd timer the case does not await", WORK.unref_free, false, 83],
+			[
+				"setup leaves an unref'd timer the case does not await, setup then waits on a real event",
+				WORK.unref_free,
+				true,
+				165
+			]
+		] as const
+	).map(([what, work, awaits, states]): Check => ({
+		name: `window: ${what}, drain unref`,
+		model: 'MeasuringWindow',
+		constants: window('pr56_drain_unref', 'timers', work, '{}', awaits, true),
+		holds: [...ALL, 'NeverFails'],
+		states,
+		fails: []
+	})),
+	{
+		name: "window: an unref'd timer starts a ref'd timer, nothing awaited, drain unref",
+		model: 'MeasuringWindow',
+		constants: window('pr56_drain_unref', 'timers', WORK.unref_starts_ref, '{}', false, true),
+		holds: ALL,
+		states: 297,
+		fails: [
+			{
+				invariant: 'NeverFails',
+				why: "the unref'd timer is held to run 1's close, then runs and starts a ref'd timer that run 2's drain waits for; past the limit run 2 never finished"
+			}
+		]
+	},
+	// (b) the case awaits the unref'd timer
+	{
+		name: "window: the case awaits an unref'd timer its setup started, drain unref",
+		model: 'MeasuringWindow',
+		constants: window('pr56_drain_unref', 'awaits', WORK.unref_awaited, '{}', false, true),
+		holds: but('NoFalseStuck'),
+		states: 11,
+		// no real turn between setup's return and det.open: the timer is always held
+		own_ok: false,
+		fails: [{ invariant: 'NoFalseStuck', why: `${HELD_UNREF}, in every order` }]
+	},
+	...(
+		[
+			[
+				"the case awaits an unref'd timer its setup started, setup then waits on a real event",
+				WORK.unref_awaited,
+				true,
+				48
+			],
+			["the case awaits an unref'd timer its top level started", WORK.unref_awaited_top, false, 45],
+			[
+				"setup starts ref'd work it does not use, then an unref'd timer the case awaits",
+				WORK.unref_awaited_beside,
+				false,
+				75
+			],
+			[
+				"an unref'd timer starts the ref'd timer the case awaits, setup then waits on a real event",
+				WORK.unref_starts_awaited,
+				true,
+				78
+			],
+			[
+				'a timer whose callback calls .unref() on the timer the case awaits',
+				WORK.later_unref,
+				false,
+				75
+			]
+		] as const
+	).map(([what, work, awaits, states]): Check => ({
+		name: `window: ${what}, drain unref`,
+		model: 'MeasuringWindow',
+		constants: window('pr56_drain_unref', 'awaits', work, '{}', awaits, true),
+		holds: but('NoFalseStuck'),
+		states,
+		// ok is reachable too (NoOwnOk fails): which one, by the real clock
+		fails: [{ invariant: 'NoFalseStuck', why: `${HELD_UNREF}; ${CLOCK}` }]
+	})),
+	{
+		name: "window: an unref'd timer starts the ref'd timer the case awaits, drain unref",
+		model: 'MeasuringWindow',
+		constants: window('pr56_drain_unref', 'awaits', WORK.unref_starts_awaited, '{}', false, true),
+		holds: but('NoFalseStuck'),
+		states: 13,
+		own_ok: false,
+		fails: [
+			{
+				invariant: 'NoFalseStuck',
+				why: `${HELD_UNREF} (its callback would start it), in every order`
+			}
+		]
+	},
+
 	// a sketch for issue #59
 	{
 		name: 'guard: a timed-out setup makes the process refuse later calls (sketch for #59)',
@@ -573,6 +772,127 @@ const CHECKS: Check[] = [
 			{
 				invariant: 'NoFalseStuck',
 				why: 'a top-level read still pending at the open is held, so the case that awaits it is failed as never finishing'
+			}
+		]
+	},
+	{
+		name: "planted unref_not_held: an unref'd timer is not held, so it runs inside the window",
+		model: 'MeasuringWindow',
+		constants: window(
+			'pr56_drain_unref',
+			'timers',
+			WORK.unref_free,
+			'{"unref_not_held"}',
+			false,
+			true
+		),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'OwnWorkOnly',
+				why: "the unref'd timer's work is counted when it runs in a settle turn"
+			},
+			{ invariant: 'SameOnEveryRun', why: 'it runs in the window or after it, by the real clock' }
+		]
+	},
+	{
+		name: "planted drain_waits_unref: the drain waits for unref'd timers too",
+		model: 'MeasuringWindow',
+		constants: window(
+			'pr56_drain_unref',
+			'timers',
+			WORK.unref_free,
+			'{"drain_waits_unref"}',
+			false,
+			true
+		),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'NeverFails',
+				why: "a case that never awaits the unref'd timer is failed as never finishing once the limit passes on it"
+			}
+		]
+	},
+	{
+		name: "planted drain_skips_ref: the drain waits for no timer, ref'd or not",
+		model: 'MeasuringWindow',
+		constants: window(
+			'pr56_drain_unref',
+			'awaits',
+			WORK.awaited,
+			'{"drain_skips_ref"}',
+			false,
+			true
+		),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'NoFalseStuck',
+				why: "the ref'd read the case awaits is held, so the case never finishes (round 1's finding)"
+			}
+		]
+	},
+	{
+		name: "planted ref_flag_sticks: a timer once unref'd stays skipped after .ref()",
+		model: 'MeasuringWindow',
+		constants: window(
+			'pr56_drain_unref',
+			'awaits',
+			WORK.later_ref,
+			'{"ref_flag_sticks"}',
+			false,
+			true
+		),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'NoFalseStuck',
+				why: "the awaited timer was ref'd again before the check, but the drain skips it, so it is held and the case never finishes"
+			}
+		]
+	},
+	{
+		name: 'planted kids_untracked: the drain does not wait for work a callback starts',
+		model: 'MeasuringWindow',
+		constants: window(
+			'pr56_drain_unref',
+			'awaits',
+			WORK.ref_starts_awaited,
+			'{"kids_untracked"}',
+			false,
+			true
+		),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'NoFalseStuck',
+				why: 'the timer a setup callback starts, which the case awaits, is held, so the case never finishes'
+			}
+		]
+	},
+	{
+		name: 'planted drain_waits_turn: the drain awaits a real turn before its first check',
+		model: 'MeasuringWindow',
+		constants: window(
+			'pr56_drain_unref',
+			'awaits',
+			WORK.unref_awaited,
+			'{"drain_waits_turn"}',
+			false,
+			true
+		),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'NoOwnOk',
+				why: "the unref'd timer the case awaits can run in that turn: ok on some runs, never finished on others, where the design always gives never finished"
 			}
 		]
 	},

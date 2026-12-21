@@ -6,7 +6,7 @@ enough that a checker can try every order. These are TLA+ models, checked by
 Java).
 
 ```bash
-pnpm formal                      # every check (about 25 s)
+pnpm formal                      # every check (about 50 s)
 node formal/run.ts --only guard  # the checks whose name contains "guard"
 node formal/run.ts --trace       # every expected failure's trace, state by state
 ```
@@ -52,14 +52,15 @@ while any call is there (`RealTurn`). `pr56_drain`'s wait really awaits, so it i
 
 ### Designs
 
-| `Design`       | What it is                                                                                                        |
-| -------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `main`         | main at 677f1de. A real callback left by code outside the window can run in a settle turn and be counted.         |
-| `pr56`         | PR #56 at 1fdf02e. Real timers, fs and fetch wait for the close ("held"); sockets and zlib fail the run ("seen"). |
-| `pr56_release` | A candidate fix of #56's round 1: held callbacks run inside the window, their own steps not counted.              |
-| `pr56_drain`   | Another candidate: before opening, wait until the work this call's outside code started has run.                  |
-| `pr56_r2`      | PR #56 at 9e1208d: at an idle point, release every held callback that came due, uncounted; no limit on the wait.  |
-| `pr56_ordered` | A candidate fix of #56's round 2: at an idle point, release one held item of this run, the next in start order.   |
+| `Design`           | What it is                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `main`             | main at 677f1de. A real callback left by code outside the window can run in a settle turn and be counted.                                   |
+| `pr56`             | PR #56 at 1fdf02e. Real timers, fs and fetch wait for the close ("held"); sockets and zlib fail the run ("seen").                           |
+| `pr56_release`     | A candidate fix of #56's round 1: held callbacks run inside the window, their own steps not counted.                                        |
+| `pr56_drain`       | Another candidate: before opening, wait until the work this call's outside code started has run.                                            |
+| `pr56_r2`          | PR #56 at 9e1208d: at an idle point, release every held callback that came due, uncounted; no limit on the wait.                            |
+| `pr56_ordered`     | A candidate fix of #56's round 2: at an idle point, release one held item of this run, the next in start order.                             |
+| `pr56_drain_unref` | The owner's design for #56 round 3: `pr56_drain` with the 5 s limit, but a timer marked unref is not waited on; it is held until the close. |
 
 `Limit = TRUE` adds the owner's 5 s limit on waiting for setup's unfinished work, abstractly: at each
 wait, the work comes first or the limit passes first, and both orders are explored. `pr56_ordered`
@@ -86,6 +87,30 @@ already done when the window opens, or, for the designs that release held work a
 (`pr56_r2`, `pr56_ordered`), each awaited promise settling at an idle point, after the fake timers
 armed before it. `NoOwnOk` failing shows `Own` is reached as an `ok` count. So where
 `SameOnEveryRun` fails too, there are two different `ok` counts.
+
+`pr56_drain_unref` (always with `Limit`) is the owner's design, modelled as the code must run it:
+
+1. When setup's code ends (it returned, or its own real wait resumed and it returned), check at
+   once, with no await before the check (`"drain_check"`, no real turn): is any one-shot outside
+   work of this call still pending and ref'd? One-shot work is a real timeout or immediate, an fs
+   callback, an fs.promises or fetch result, a timers/promises sleep, from the top level, setup,
+   the previous teardown, or a callback of any of them. A timeout or immediate counts only while
+   Node's `hasRef()` says true, read at that moment. fs, fetch and promise tokens have no ref
+   state: always waited on. Intervals and sockets: never (the async hook watches sockets).
+2. Nothing pending: `det.open` follows in the same microtasks. Else wait in real turns, checking
+   again each turn with `hasRef()` read live, until nothing is pending (then open, with no real
+   turn between the check and `det.open`), or the run's 5 s budget passes (the case fails as never
+   finished and its window never opens).
+3. In the window, every held kind (ref'd or unref'd) that comes due waits for the close. Nothing
+   is released at an idle point. Settle's stuck rule does not wait on held work.
+
+Item attributes: `ref` (FALSE when the timer is unref'd when the code that started it returns),
+and `act`/`arg`: a callback can start another item (a `kid`), or call `.ref()` or `.unref()` on
+one. The drain reads `ref` live.
+
+`NeverFails` (every run ends without a failure) is not a docs promise: it is the owner's check
+"a case that does not await the unref'd timer is ok every run". `NoOwnOk` and `NeverFails` failing
+in one check means the real clock picks between `ok` and failed.
 
 `NoFalseStuck` with `Limit`: when the limit passes on work the case awaits, "never finished" is the
 owner's ruling, not a false stuck. When it passes on work the case does not await while work it
@@ -116,6 +141,31 @@ The round 2 designs (`ordered` and `drain 5 s` with `Limit`):
 | the same, setup then waits on a real event      |            | fails Same         | holds     |
 | unawaited work first, then work the case awaits |            | fails NoFalseStuck | holds     |
 | the case awaits work its top level started      |            |                    | holds     |
+
+The owner's design, `pr56_drain_unref` (all with `Limit`). Every config of the drain table above
+also holds on it, at these state counts: 39, 872, 21, 36, 45, 42, 33 (never ok: nothing ref'd is
+pending, so the window opens at once and the socket read always lands inside it and is flagged,
+as on PR #56), 57, 78, 54. New configs:
+
+| Check                                                                              | States | Result                                              |
+| ---------------------------------------------------------------------------------- | -----: | --------------------------------------------------- |
+| (a) setup leaves an unref'd timer the case does not await                          |     83 | holds, and `NeverFails` holds: ok every run         |
+| (a) the same, setup then waits on a real event                                     |    165 | holds, `NeverFails` holds                           |
+| (b) the case awaits an unref'd timer its setup started                             |     11 | fails NoFalseStuck in every order, never ok         |
+| (b) the same, setup then waits on a real event                                     |     48 | fails NoFalseStuck; ok also reachable: by the clock |
+| (b) the case awaits an unref'd timer its top level started                         |     45 | fails NoFalseStuck; ok also reachable: by the clock |
+| (b) setup starts ref'd work it does not use, then an unref'd timer the case awaits |     75 | fails NoFalseStuck; ok also reachable: by the clock |
+| (c) a ref'd timer whose callback starts the timer the case awaits                  |     45 | holds                                               |
+| (c) a ref'd timer whose callback calls `.ref()` on the unref'd timer it awaits     |     54 | holds                                               |
+| (c) a ref'd timer whose callback calls `.unref()` on the timer the case awaits     |     75 | fails NoFalseStuck; ok also reachable: by the clock |
+| (c) an unref'd timer starts the ref'd timer the case awaits                        |     13 | fails NoFalseStuck in every order, never ok         |
+| (c) the same, setup then waits on a real event                                     |     78 | fails NoFalseStuck; ok also reachable: by the clock |
+| (c) an unref'd timer starts a ref'd timer, nothing awaited                         |    297 | holds; `NeverFails` fails (run 2's budget, below)   |
+
+`SameOnEveryRun`, `OwnWorkOnly`, `OneAtATime`, `GuardReleased`, `GlobalsComeBack` and
+`NoStrayCode` hold on every `pr56_drain_unref` config: never two `ok` counts, never outside work
+in an `ok` count. Only `NoFalseStuck` fails, and only where the case awaits a timer that is
+unref'd at the drain check (rule 2, the owner's choice).
 
 "never ok": no order ends with the case `ok` (`own_ok: false` in `run.ts`), so what holds there
 holds only because no case is ever `ok`.
@@ -159,6 +209,27 @@ Also shown:
   (with and without setup's own real wait), a read the top level started, and unawaited work
   first. Its only use of the real clock: work that ends near 5 s after setup gives `ok` or "never
   finished" by run. Never two `ok` counts.
+- `pr56_drain_unref`, (b), a case that awaits an unref'd timer its setup started: when setup
+  returns at once, no real turn comes before the check, the timer is never waited on, so it is
+  held and the case is failed as never finishing in every run (trace: `Setup > DrainCheck > Open >
+  SettleTimer > SettleStuck`). The same every run. But when any real turn comes between the
+  timer's start and the check (setup's own real wait, a top-level timer and the fresh import's
+  turns, or the drain waiting on other ref'd work), the timer may run in that turn: then the case
+  ends `ok` with its own count. Which one is the real clock's pick (ok trace: `Setup >
+  RealCallback > RealCallback > DrainCheck > Open > SettleDone`).
+- (c), `.unref()` later: a ref'd timer whose callback unrefs the timer the case awaits. The drain
+  waits for both; if the callback comes first, the awaited timer is unref'd at the next check, so
+  it is held and the case never finishes. If the awaited timer comes first, `ok`. By the clock.
+  Trace: `DrainCheck > RealCallback > Drain > Open > SettleTimer > SettleStuck`.
+- (c), `.ref()` later: an unref'd awaited timer that a ref'd callback refs again is waited on from
+  that check on, so the case never fails falsely (holds, 54 states). This needs `hasRef()` read at
+  each check: planted `ref_flag_sticks` (a flag set when `unref()` is called) fails it.
+- (c), an unref'd timer whose callback starts ref'd work: if the timer runs during the drain, its
+  child is waited on like any outside work (planted `kids_untracked` fails without it). If it is
+  held, it runs after run 1's close, and the ref'd work it starts is pending at run 2's drain:
+  run 2 waits for it, and past the budget run 2 never finished. Trace: `... SettleDone > Fresh >
+  RealCallback > Setup > DrainCheck > DrainLate > Finish`. The code's pending list is process-wide,
+  so this is what the code does.
 - A sketch for #59 (`AfterTimeout = "refuse_later_calls"`: after a timeout, the process refuses
   every later measuring call) passes every check. It is a sketch, not a decision.
 
@@ -167,15 +238,21 @@ holds the second call's real setup wait while the first window is open, so the t
 overlap there; this holds because the modelled setup wait is a timer, which PR #56 holds; a setup
 that waits on a socket would not be held), each failing with a trace:
 
-| Bug                      | What it breaks                                                                                                                     | Fails                           |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `root_only_guard`        | only another root is refused (the guard before PR #54)                                                                             | `OneAtATime`, `GlobalsComeBack` |
-| `check_then_await_set`   | an await between the busy check and the set                                                                                        | `OneAtATime`                    |
-| `release_not_in_finally` | the guard is released only when the call returns                                                                                   | `GuardReleased`                 |
-| `kept_to_real`           | a kept `setTimeout` stays real inside the window (main's behaviour)                                                                | `SameOnEveryRun`                |
-| `no_seen_layer`          | no async hook: socket or zlib work from setup is counted                                                                           | `OwnWorkOnly`                   |
-| `stream_needs_work`      | the hook flags a socket callback only when its own callback works (the old rule): a socket read that wakes the case is not flagged | `SameOnEveryRun`                |
-| `drain_setup_only`       | the drain (with `Limit`) waits for setup's work, not the top level's                                                               | `NoFalseStuck`                  |
+| Bug                      | What it breaks                                                                                                                         | Fails                           |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `root_only_guard`        | only another root is refused (the guard before PR #54)                                                                                 | `OneAtATime`, `GlobalsComeBack` |
+| `check_then_await_set`   | an await between the busy check and the set                                                                                            | `OneAtATime`                    |
+| `release_not_in_finally` | the guard is released only when the call returns                                                                                       | `GuardReleased`                 |
+| `kept_to_real`           | a kept `setTimeout` stays real inside the window (main's behaviour)                                                                    | `SameOnEveryRun`                |
+| `no_seen_layer`          | no async hook: socket or zlib work from setup is counted                                                                               | `OwnWorkOnly`                   |
+| `stream_needs_work`      | the hook flags a socket callback only when its own callback works (the old rule): a socket read that wakes the case is not flagged     | `SameOnEveryRun`                |
+| `drain_setup_only`       | the drain (with `Limit`) waits for setup's work, not the top level's                                                                   | `NoFalseStuck`                  |
+| `unref_not_held`         | `pr56_drain_unref`: an unref'd timer is not held in the window, so it runs in a settle turn and is counted                             | `OwnWorkOnly`, `SameOnEveryRun` |
+| `drain_waits_unref`      | `pr56_drain_unref`: the drain waits for unref'd timers too, so a case that never awaits one fails past the limit                       | `NeverFails`                    |
+| `drain_skips_ref`        | `pr56_drain_unref`: the drain waits for no timer, ref'd or not (round 1's finding again)                                               | `NoFalseStuck`                  |
+| `ref_flag_sticks`        | `pr56_drain_unref`: a timer once unref'd stays skipped after `.ref()` (a flag, not `hasRef()`)                                         | `NoFalseStuck`                  |
+| `kids_untracked`         | `pr56_drain_unref`: the drain does not wait for work an outside callback starts                                                        | `NoFalseStuck`                  |
+| `drain_waits_turn`       | `pr56_drain_unref`: the drain awaits a real turn before its first check, so (b) gives ok on some runs instead of never finished on all | `NoOwnOk`                       |
 
 `pr56_r2` failing `SameOnEveryRun` on two held items is #56's round 2 finding, the planted bug
 for release order. `pr56_ordered` failing `NoFalseStuck` on unawaited work first is the planted bug
@@ -185,6 +262,22 @@ for the limit's reading of `NoFalseStuck`.
 `NoFalseStuck` is its round 1 finding, and both designs failing `NoStrayCode` is issue #59: each
 is a planted bug too. `NoStrayCode` and `NoFalseStuck` have no planted bug of their own: the known
 bugs #59 and #56 round 1 are the only things that fail them.
+
+### What the docs must admit (the owner's design)
+
+1. A case waits for setup's one-shot work even when it does not use it (a slow read, a 3 s
+   timer): its run starts later, and that work counts against the run's 5 s budget.
+2. Work that ends near 5 s after setup gives `ok` on some runs and "never finished" on others.
+3. A case that awaits a timer marked unref (`timer.unref()`, often inside a library) is not
+   waited for: the case fails as never finished. When a real turn comes between the timer's start
+   and the window (setup awaits something real, the timer comes from the top level, or setup also
+   left ref'd work), the timer may run first, and the case is `ok` on some runs and "never
+   finished" on others. The fix for the user: `await` the work in setup, or do not unref it.
+4. An unref'd timer held in the window runs after the close. Ref'd work its callback starts is
+   waited for by the next run, and counts against that run's budget: run 1 `ok`, run 2 "never
+   finished" is possible.
+5. A socket or other unwatched work the case awaits lands in the window and fails the run (as on
+   PR #56). The drain does not wait for it.
 
 ### Bounds, and what they cannot see
 
@@ -217,7 +310,18 @@ bugs #59 and #56 round 1 are the only things that fail them.
 - `pr56_drain` without `Limit` waits for every piece of outside work to run. Work that never ends
   (an interval, a server) would hang it; the model has none. With `Limit` it waits for held kinds
   only. Intervals are not in the model at all: an interval tick must never be waited on.
-- `pr56_r2`, `pr56_ordered` and `pr56_drain` with `Limit` have no guard check (two calls); the
+- `pr56_drain_unref`: a timer's ref state changes only in an outside callback (`act`), at a real
+  turn. Not modelled: `.ref()` or `.unref()` called by the case inside the window (the timer is
+  held either way, so it cannot change a count); `.unref()` called in setup's own continuation
+  after a real wait (the same as a callback doing it); a held timer's ref state after the close
+  (the next run's check reads it live, as for any pending timer). `act` runs only when a callback
+  runs as a real callback (`Fire`), not in `Release` (`pr56_r2`, `pr56_ordered`); no check gives
+  those designs an `act`.
+- One level of kids: a kid starts nothing. A chain of three is the same rule applied twice.
+- The drain's waits are polls: the model lets other callbacks run between the last waited one
+  and the check that ends the wait. An implementation that ends the wait inside the last
+  callback's microtasks has fewer orders.
+- `pr56_r2`, `pr56_ordered`, `pr56_drain` and `pr56_drain_unref` have no guard check (two calls); the
   guard checks run on `main` and `pr56`. A released stray setup callback is not modelled.
 - Not modelled: prices and V8; GC timing (finalizers drain between runs); real IO contents; the
   watchdog thread (it ends a behaviour, it does not reorder one); the hooks thread and its copy
