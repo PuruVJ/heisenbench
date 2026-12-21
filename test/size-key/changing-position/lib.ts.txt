@@ -1,0 +1,35 @@
+import { randomBytes } from 'node:crypto';
+
+// Set when the module loads, before the case runs: the case only reads them.
+const SIZE = 2;
+const LENGTH = 0;
+// Where an empty u regex starts in an emoji (1 is inside the pair: the engine steps back to 0).
+const START = 0;
+// What a position's valueOf gives after its first run (only the engine's first run counts).
+const LATER = 1000;
+
+const EMPTY = /(?:)/gu;
+let runs = 0;
+const AT = {
+	valueOf() {
+		return runs++ === 0 ? 0 : LATER;
+	}
+} as unknown as number;
+
+// Each odd size is read the way the engine reads a length: whole, and never below 0.
+export function pack(times: number): number {
+	let n = 0;
+	for (let i = 0; i < times; i++) {
+		n += randomBytes(SIZE).length;
+		n += Array.prototype.join.call({ length: LENGTH }, ',').length;
+		EMPTY.lastIndex = START;
+		n += EMPTY.exec('😀')!.index;
+		EMPTY.lastIndex = START;
+		n += EMPTY.test('😀') ? 1 : 0;
+		runs = 0;
+		n += 'abcabc'.indexOf('a', AT);
+		runs = 0;
+		n += [1, 2, 3].indexOf(1, AT);
+	}
+	return n;
+}

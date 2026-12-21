@@ -12,7 +12,9 @@ import type { Check, VerifyLayer, VerifyRow } from './types.ts';
  * it was planted (and nowhere else); a planted no-op must stay quiet.
  *
  *   steps     extra loop, extra allocation, quadratic helper; rename, comments, reorder, formatting;
- *             a stored array copied on every read; a bigger stored array a Map hands back
+ *             a stored array copied on every read; a bigger stored array a Map hands back; a
+ *             fractional randomBytes size, a negative array-like length, a u regex stepping back
+ *             and a search position whose valueOf changes (the same count)
  *   elision   an allocation the engine removes: counted, shown, never called a regression; one it
  *             keeps, measured through a root given as a symbolic link: real bytes, not 0 B elided;
  *             one in a sibling workspace package outside the root: unknown, noted, not 0 B elided
