@@ -58,21 +58,37 @@ interface Check {
 
 // ---------------------------------------------------------------- the measuring window
 
-const item = (kind: string, from: string, res: boolean, work: boolean): string =>
-	`[kind |-> "${kind}", from |-> "${from}", res |-> ${res ? 'TRUE' : 'FALSE'}, work |-> ${work ? 'TRUE' : 'FALSE'}]`;
+/**
+ * One piece of outside work. `res`: the promise its callback settles (0 none, 1 or 2). `ord`: its
+ * place in the order the outside code starts things.
+ */
+const item = (kind: string, from: string, res: number, work: boolean, ord: number): string =>
+	`[kind |-> "${kind}", from |-> "${from}", res |-> ${res}, work |-> ${work ? 'TRUE' : 'FALSE'}, ord |-> ${ord}]`;
 
 const WORK = {
 	none: '{}',
 	/** setup leaves a real timer whose callback runs counted code (issue #41's repro) */
-	setup_timer: `{${item('timer', 'setup', false, true)}}`,
+	setup_timer: `{${item('timer', 'setup', 0, true, 1)}}`,
 	/** each place outside code runs, and both kinds: a top-level timer, a setup socket, a teardown timer */
-	kinds: `{${item('timer', 'top', false, true)}, ${item('stream', 'setup', false, true)}, ${item('timer', 'teardown', false, true)}}`,
+	kinds: `{${item('timer', 'top', 0, true, 1)}, ${item('stream', 'setup', 0, true, 2)}, ${item('timer', 'teardown', 0, true, 3)}}`,
 	/** setup leaves socket or zlib work only */
-	stream: `{${item('stream', 'setup', false, true)}}`,
+	stream: `{${item('stream', 'setup', 0, true, 1)}}`,
 	/** setup starts a read the case awaits, with counted work chained on it (PR #56 test 71674c8) */
-	awaited: `{${item('timer', 'setup', true, true)}}`,
+	awaited: `{${item('timer', 'setup', 1, true, 1)}}`,
 	/** setup starts a socket read the case awaits, its callback running no counted code itself */
-	awaited_stream: `{${item('stream', 'setup', true, false)}}`
+	awaited_stream: `{${item('stream', 'setup', 1, false, 1)}}`,
+	/** the top level starts a read the case awaits (a fresh copy's import reads a file: real turns) */
+	awaited_top: `{${item('timer', 'top', 1, true, 1)}}`,
+	/**
+	 * PR #56 round 2: setup returns p1 (a real setTimeout of 1 ms) and p2 (a real setTimeout of d
+	 * ms); their own callbacks run no counted code
+	 */
+	two: `{${item('timer', 'setup', 1, false, 1)}, ${item('timer', 'setup', 2, false, 2)}}`,
+	/**
+	 * setup first starts work the case never awaits (a library's 30 s timer, a slow read), then a
+	 * read the case awaits
+	 */
+	behind: `{${item('timer', 'setup', 0, true, 1)}, ${item('timer', 'setup', 1, true, 2)}}`
 };
 
 /**
@@ -84,7 +100,8 @@ const window = (
 	shape: string,
 	work: string,
 	bugs = '{}',
-	setup_awaits = false
+	setup_awaits = false,
+	limit = false
 ): Record<string, string> => ({
 	Design: `"${design}"`,
 	Shape: `"${shape}"`,
@@ -95,6 +112,7 @@ const window = (
 	SetupAwaits: setup_awaits ? 'TRUE' : 'FALSE',
 	Throws: 'FALSE',
 	AfterTimeout: '"release"',
+	Limit: limit ? 'TRUE' : 'FALSE',
 	Bugs: bugs
 });
 
@@ -109,6 +127,7 @@ const guard = (design: string, bugs = '{}', after = 'release'): Record<string, s
 	SetupAwaits: 'TRUE',
 	Throws: 'TRUE',
 	AfterTimeout: `"${after}"`,
+	Limit: 'FALSE',
 	Bugs: bugs
 });
 
@@ -128,6 +147,13 @@ const I41 =
 const I59 = 'issue #59: a setup that `within` gave up on keeps running after the guard is released';
 const R1 =
 	'PR #56 round 1: a held callback cannot resume the case that awaits it, so the case is failed as never finishing';
+
+const R2 =
+	'PR #56 round 2: the real clock picks which held items came due by the first idle point; released together the case counts small work, one at a time big work (162 or 6156)';
+const BEFORE =
+	'the awaited work lands before the window (the case goes on at once, before its fake timer) or is held and released at an idle point (after it), by the real clock';
+const BEHIND =
+	'the first item in order is work the case never awaits; past the 5 s limit on it the case is failed as never finishing while the work it awaits has come';
 
 const CHECKS: Check[] = [
 	// main at 677f1de
@@ -329,6 +355,136 @@ const CHECKS: Check[] = [
 		fails: []
 	},
 
+	// PR #56 at 9e1208d (round 2): held work is released at an idle point, all that came due
+	{
+		name: 'window: the case awaits two held items, the code after the first arms a fake timer, PR #56 round 2',
+		model: 'MeasuringWindow',
+		constants: window('pr56_r2', 'two', WORK.two),
+		holds: but('SameOnEveryRun'),
+		states: 129,
+		fails: [{ invariant: 'SameOnEveryRun', why: R2 }]
+	},
+	{
+		name: 'window: the case awaits work its setup started, PR #56 round 2',
+		model: 'MeasuringWindow',
+		constants: window('pr56_r2', 'awaits', WORK.awaited),
+		holds: ALL,
+		states: 27,
+		fails: []
+	},
+	{
+		name: 'window: the case awaits work its setup started, setup then waits on a real event, PR #56 round 2',
+		model: 'MeasuringWindow',
+		constants: window('pr56_r2', 'awaits', WORK.awaited, '{}', true),
+		holds: but('SameOnEveryRun'),
+		states: 101,
+		fails: [{ invariant: 'SameOnEveryRun', why: BEFORE }]
+	},
+	{
+		name: 'window: outside work of each kind and place, PR #56 round 2',
+		model: 'MeasuringWindow',
+		constants: window('pr56_r2', 'timers', WORK.kinds),
+		holds: ALL,
+		states: 27744,
+		fails: []
+	},
+
+	// candidate fix of round 2: release one held item at a time, in start order, 5 s limit
+	...(
+		[
+			['setup leaves a real timer', 'timers', WORK.setup_timer, 112],
+			['outside work of each kind and place', 'timers', WORK.kinds, 27744],
+			['a kept setTimeout called in the case', 'kept', WORK.none, 18],
+			['the case awaits work its setup started', 'awaits', WORK.awaited, 39],
+			['the case awaits a socket read its setup started', 'awaits', WORK.awaited_stream, 30],
+			[
+				'the case awaits two held items, the code after the first arms a fake timer',
+				'two',
+				WORK.two,
+				63
+			]
+		] as const
+	).map(([what, shape, work, states]): Check => ({
+		name: `window: ${what}, ordered release`,
+		model: 'MeasuringWindow',
+		constants: window('pr56_ordered', shape, work, '{}', false, true),
+		holds: ALL,
+		states,
+		...(work === WORK.awaited_stream ? { own_ok: false } : {}),
+		fails: []
+	})),
+	{
+		name: 'window: the case awaits work its setup started, setup then waits on a real event, ordered release',
+		model: 'MeasuringWindow',
+		constants: window('pr56_ordered', 'awaits', WORK.awaited, '{}', true, true),
+		holds: but('SameOnEveryRun'),
+		states: 129,
+		fails: [{ invariant: 'SameOnEveryRun', why: BEFORE }]
+	},
+	{
+		name: 'window: the case awaits two held items, setup then waits on a real event, ordered release',
+		model: 'MeasuringWindow',
+		constants: window('pr56_ordered', 'two', WORK.two, '{}', true, true),
+		holds: but('SameOnEveryRun'),
+		states: 262,
+		fails: [{ invariant: 'SameOnEveryRun', why: BEFORE }]
+	},
+	{
+		name: 'window: setup starts work the case never awaits, then work it awaits, ordered release',
+		model: 'MeasuringWindow',
+		constants: window('pr56_ordered', 'awaits', WORK.behind, '{}', false, true),
+		holds: but('NoFalseStuck'),
+		states: 81,
+		fails: [{ invariant: 'NoFalseStuck', why: BEHIND }]
+	},
+
+	// the sound fix: drain before the window, held kinds only, 5 s limit, then never finished
+	...(
+		[
+			['setup leaves a real timer', 'timers', WORK.setup_timer, false, 36],
+			['outside work of each kind and place', 'timers', WORK.kinds, false, 810],
+			['a kept setTimeout called in the case', 'kept', WORK.none, false, 21],
+			['the case awaits work its setup started', 'awaits', WORK.awaited, false, 33],
+			[
+				'the case awaits work its setup started, setup then waits on a real event',
+				'awaits',
+				WORK.awaited,
+				true,
+				39
+			],
+			['the case awaits work its top level started', 'awaits', WORK.awaited_top, false, 36],
+			['the case awaits a socket read its setup started', 'awaits', WORK.awaited_stream, false, 82],
+			[
+				'the case awaits two held items, the code after the first arms a fake timer',
+				'two',
+				WORK.two,
+				false,
+				54
+			],
+			[
+				'the case awaits two held items, setup then waits on a real event',
+				'two',
+				WORK.two,
+				true,
+				66
+			],
+			[
+				'setup starts work the case never awaits, then work it awaits',
+				'awaits',
+				WORK.behind,
+				false,
+				51
+			]
+		] as const
+	).map(([what, shape, work, awaits, states]): Check => ({
+		name: `window: ${what}, drain with the 5 s limit`,
+		model: 'MeasuringWindow',
+		constants: window('pr56_drain', shape, work, '{}', awaits, true),
+		holds: ALL,
+		states,
+		fails: []
+	})),
+
 	// a sketch for issue #59
 	{
 		name: 'guard: a timed-out setup makes the process refuse later calls (sketch for #59)',
@@ -384,6 +540,39 @@ const CHECKS: Check[] = [
 			{
 				invariant: 'SameOnEveryRun',
 				why: 'its work lands inside or after the window by the real clock'
+			}
+		]
+	},
+	{
+		name: 'planted stream_needs_work: the hook flags a socket callback only when its own callback works',
+		model: 'MeasuringWindow',
+		constants: window('pr56', 'awaits', WORK.awaited_stream, '{"stream_needs_work"}'),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'SameOnEveryRun',
+				why: "the read wakes the case before or after its fake timer by the real clock, and the case's steps in that turn go unflagged"
+			}
+		]
+	},
+	{
+		name: "planted drain_setup_only: the drain waits for setup's work but not the top level's",
+		model: 'MeasuringWindow',
+		constants: window(
+			'pr56_drain',
+			'awaits',
+			WORK.awaited_top,
+			'{"drain_setup_only"}',
+			false,
+			true
+		),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'NoFalseStuck',
+				why: 'a top-level read still pending at the open is held, so the case that awaits it is failed as never finishing'
 			}
 		]
 	},
