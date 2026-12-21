@@ -54,6 +54,33 @@ const sync_builtin_exports = node_module('node:module')?.syncBuiltinESMExports a
 	| (() => void)
 	| undefined;
 
+/**
+ * A primitive as the engine turns it into a number (a string or a boolean converts, `'3'` is 3);
+ * NaN for an object, null or undefined, which every reader below takes as 0.
+ */
+function number_of(v: unknown): number {
+	// @why an object's valueOf ran once in the call already and may change state or give another
+	// number, so it is not run again: it reads as 0 (test: builtin-sizes.test.ts › an object used as
+	// a length is read as 0, and its valueOf is not run again; › a search position whose valueOf
+	// changes is read once by the engine, and the search is never charged below zero)
+	const t = typeof v;
+	return t === 'number' ? (v as number) : t === 'string' || t === 'boolean' ? Number(v) : NaN;
+}
+
+/**
+ * A primitive as the engine turns it into text; null for an object (its toString ran once in the
+ * call already, and is not run again) or a symbol.
+ */
+function text(v: unknown): string | null {
+	// @why an object's toString may give other text the second time, and a longer text put a search
+	// below zero (test: builtin-sizes.test.ts › a string search on an object whose text changes runs
+	// its toString once and is never charged below zero)
+	if (typeof v === 'string') return v;
+	return v !== null && (typeof v === 'object' || typeof v === 'function' || typeof v === 'symbol')
+		? null
+		: String(v);
+}
+
 /** The longest length the engine reads (ToLength): 2^53 - 1. */
 const MAX_LENGTH = Number.MAX_SAFE_INTEGER;
 
@@ -63,11 +90,7 @@ const MAX_LENGTH = Number.MAX_SAFE_INTEGER;
  * reads off a value goes through here, so a size is whole and never below 0.
  */
 function to_length(v: unknown): number {
-	// @why a string or a boolean converts as the engine converts it. An object's valueOf ran once
-	// in the call already and may change state, so it is not run again: it reads as 0 (test:
-	// builtin-sizes.test.ts › an object used as a length is read as 0, and its valueOf is not run again)
-	const t = typeof v;
-	const n = t === 'number' ? (v as number) : t === 'string' || t === 'boolean' ? Number(v) : 0;
+	const n = number_of(v);
 	if (!(n >= 1)) return 0;
 	// @why the engine reads a length past 2^53 - 1 as 2^53 - 1 (ToLength), so that is what it is
 	// charged for (test: builtin-sizes.test.ts › a length past 2^53 is read as 2^53 - 1, the most
@@ -108,58 +131,101 @@ const url_len: Size = (_self, args) =>
 const string_index_of = String.prototype.indexOf;
 const array_index_of = Array.prototype.indexOf;
 
+/**
+ * An index argument as the engine reads it (ToIntegerOrInfinity): a fraction cuts toward 0, NaN is
+ * 0, and an object is 0 (`number_of`: its valueOf is not run again).
+ */
 function position(v: unknown): number {
-	const n = Number(v);
+	const n = number_of(v);
 	return n === n ? Math.trunc(n) : 0;
 }
 
 /**
  * A forward string search walks from its start to the match (and over the needle), or to the end
  * when there is none, so a scanner hopping `indexOf(x, at)` along a string counts linear, not
- * quadratic. The start is `position`, clamped to the string as the engine clamps it.
+ * quadratic. The start is `position`, clamped to the string as the engine clamps it. An object
+ * receiver or needle reads as empty text (`text`). `includes` does not say where it matched: it
+ * is searched again, from the same start.
  */
 const string_search_len: Size = (self, args, result) => {
-	const s = String(self);
+	const s = text(self) ?? '';
+	const needle = text(args[0]) ?? '';
 	const from = Math.min(Math.max(0, position(args[1])), s.length);
 	const at =
-		typeof result === 'number' ? result : (reflect_apply(string_index_of, s, args) as number);
-	return at >= 0 ? at - from + String(args[0]).length : s.length - from;
+		typeof result === 'number'
+			? result
+			: result === true
+				? (reflect_apply(string_index_of, s, [needle, from]) as number)
+				: -1;
+	return at >= 0 ? at - from + needle.length : s.length - from;
 };
+
+// The flags the engine reads off a regex (its own, not a getter a subclass defines).
+const regexp_global = Object.getOwnPropertyDescriptor(RegExp.prototype, 'global')!.get!;
+const regexp_sticky = Object.getOwnPropertyDescriptor(RegExp.prototype, 'sticky')!.get!;
+
+/** Whether a search on `self` starts at its `lastIndex`: a real regex, global or sticky. */
+function from_last_index(self: unknown): boolean {
+	try {
+		return (
+			reflect_apply(regexp_global, self, []) === true ||
+			reflect_apply(regexp_sticky, self, []) === true
+		);
+	} catch {
+		return false; // not a regex: `test` called on an object with its own exec
+	}
+}
 
 /**
  * Where a regex search starts: `lastIndex` for a global or sticky regex, read as a length (2.5
  * starts at 2, NaN at 0), else 0.
  */
-const regex_start: Start = (self) => {
-	const re = self as RegExp;
-	return re.global || re.sticky ? to_length(re.lastIndex) : 0;
-};
+const regex_start: Start = (self) =>
+	from_last_index(self) ? to_length((self as RegExp).lastIndex) : 0;
 
 /**
  * A regex search walks from where it starts to the end of the match, or to the end of the input
  * when there is none, so a `while (re.exec(s))` tokenizer counts linear. A non-global `test`
- * does not say where it matched: the whole input.
+ * does not say where it matched: the whole input. A global `test` ends at the `lastIndex` it
+ * leaves (read as a length, and never past the input: its own exec may set anything).
  */
 const regex_search_len: Size = (self, args, result, from = 0) => {
-	const n = String(args[0]).length;
-	const start = Math.min(Math.max(0, from), n);
-	if (result === null || result === false) return n - start;
-	if (result === true) {
-		const re = self as RegExp;
-		return re.global || re.sticky ? re.lastIndex - start : n;
+	if (result !== null && typeof result === 'object') {
+		// @why a u regex whose lastIndex is inside a surrogate pair starts at the pair, before
+		// `from` (test: builtin-sizes.test.ts › a u regex that steps back inside a surrogate pair is
+		// charged from where the engine starts, never below zero)
+		const m = result as RegExpExecArray;
+		return m.index + m[0].length - Math.min(from, m.index);
 	}
-	const m = result as RegExpExecArray;
-	return m.index + m[0].length - start;
+	const n = text(args[0])?.length ?? 0;
+	const start = Math.min(from, n);
+	if (result !== true) return n - start;
+	if (!from_last_index(self)) return n;
+	// @why a regex's own exec may leave any lastIndex: -100000, 2.5, 'x' or past the input (test:
+	// builtin-sizes.test.ts › a regex test whose own exec leaves an odd lastIndex is charged a whole
+	// size of 0 or more)
+	const end = Math.min(to_length((self as RegExp).lastIndex), n);
+	return end > start ? end - start : 0;
 };
 
-/** The same for an array search (a negative `fromIndex` counts back from the end). */
+/**
+ * The same for an array search (a negative `fromIndex` counts back from the end). The length is
+ * read after the call, so an element getter that grew the array can put `from` past the match.
+ */
 const array_search_len: Size = (self, args, result) => {
 	const n = len(self);
 	const p = position(args[1]);
 	const from = p < 0 ? Math.max(0, n + p) : Math.min(p, n);
 	const at =
-		typeof result === 'number' ? result : (reflect_apply(array_index_of, self, args) as number);
-	return at >= 0 ? at - from + 1 : n - from;
+		typeof result === 'number'
+			? result
+			: result === true
+				? (reflect_apply(array_index_of, self, [args[0], from]) as number)
+				: -1;
+	// @why the search matched at or after where it really started, so it walked at least the match
+	// (test: builtin-sizes.test.ts › an array search whose element getter grows the array is never
+	// charged below zero)
+	return at >= 0 ? at - Math.min(from, at) + 1 : n - from;
 };
 
 /**
