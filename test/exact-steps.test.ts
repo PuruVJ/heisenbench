@@ -8,6 +8,11 @@ import { load_prices } from '../src/prices.ts';
 import type { Prices } from '../src/prices.ts';
 import { builtin_terms_cost, price_units } from '../src/units.ts';
 import { Runtime } from '../src/runtime/index.ts';
+import { Determinism } from '../src/runtime/determinism.ts';
+import { run_case } from '../src/runner.ts';
+import { Measurer } from '../src/growth/measure.ts';
+import type { BenchCase } from '../src/bench.ts';
+import { builtins, rt } from './helpers.ts';
 
 /*
  * A count is exact in any order only while every price is a multiple of 1/64 and every sum stays
@@ -204,4 +209,39 @@ test('the built-in price file is checked too: a price off the grid in it is refu
 	});
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout, /^heisenbench: prices\.json: ops\.arith is 0\.1, not a multiple of 1\/64/);
+});
+
+/*
+ * A total that is not exact fails the case the way a throw does, and the case's teardown still
+ * runs (runner.ts run_case, growth/measure.ts Measurer.once).
+ */
+
+const off_grid_case = (torn: { n: number }): BenchCase =>
+	({
+		name: 'off the grid',
+		file: 'planted.bench.ts',
+		fn: () => {
+			rt.s[0] = 0.1;
+		},
+		teardown: () => {
+			torn.n++;
+		}
+	}) as unknown as BenchCase;
+
+test('a run whose total is off the grid fails its case in run_case, and teardown still runs', async () => {
+	const torn = { n: 0 };
+	await assert.rejects(
+		run_case(off_grid_case(torn), new Determinism(), builtins),
+		/heisenbench: the run came to 0\.1 steps, not a multiple/
+	);
+	assert.equal(torn.n, 1);
+});
+
+test('a run whose total is off the grid fails its case in a growth run, and teardown still runs', async () => {
+	const torn = { n: 0 };
+	await assert.rejects(
+		new Measurer().once(off_grid_case(torn), {}, 'record'),
+		/heisenbench: the run came to 0\.1 steps, not a multiple/
+	);
+	assert.equal(torn.n, 1);
 });
