@@ -286,11 +286,17 @@ export async function run_case(
 		}
 		if (rt.s[0] > cap)
 			failure = runaway(case_, cap, rule, rt.spin >= 0 ? rt.describe(rt.spin) : null);
-		const snap = rt.snapshot();
-		watch?.after_window(snap);
+		// a total that is not exact fails the case like a throw, and teardown still runs
+		let snap: Snapshot | null = null;
+		try {
+			snap = rt.snapshot();
+		} catch (e) {
+			failure ??= e;
+		}
+		if (snap) watch?.after_window(snap);
 		if (c.teardown) await outside('teardown', () => c.teardown?.(ctx));
 		det.drain_finalizers();
-		if (failure) throw failure;
+		if (failure || !snap) throw failure;
 		return { snap, timers: settled.timers, runaway: settled.runaway };
 	};
 	const recorded = (await once('record', CEILING.steps, 'the ceiling of every run')).snap.steps;

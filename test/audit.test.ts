@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { analyze_audit, audit_case, drifts, kind_of, kind_steps } from '../src/audit/fit.ts';
 import type { AuditInput } from '../src/audit/fit.ts';
 import { render_audit } from '../src/audit/markdown.ts';
-import { load_prices } from '../src/prices.ts';
+import { load_prices, n_log_n } from '../src/prices.ts';
 import type { Units } from '../src/units.ts';
 
 /*
@@ -193,7 +193,7 @@ test('audit: noise alone finds nothing (300 synthetic cases, 3% to 10% noise)', 
 					const n = sort * k;
 					u['bi.Array.prototype.sort.calls'] = 1;
 					u['bi.Array.prototype.sort.n'] = n;
-					u['bi.Array.prototype.sort.nlogn'] = n * Math.log2(n);
+					u['bi.Array.prototype.sort.nlogn'] = n_log_n(n); // the runtime's own rounding, to 1/64
 				}
 				if (quad) u['bi.Object.keys.calls'] = quad * k;
 				if (quad) u['bi.Object.keys.n2'] = quad * k * (quad * k);
@@ -231,7 +231,7 @@ test('audit: an engine that slows a little per step as the input grows is not a 
 				...ops(k, OPS),
 				'bi.Array.prototype.sort.calls': 1,
 				'bi.Array.prototype.sort.n': n,
-				'bi.Array.prototype.sort.nlogn': n * Math.log2(n)
+				'bi.Array.prototype.sort.nlogn': n_log_n(n)
 			};
 		},
 		ns: (u) => 0.1 * fair(u) ** 1.15

@@ -49,9 +49,12 @@ numbers alone, 30x too low on a join of long strings, scored 0.998.
 `String.prototype.slice` is constant because V8 makes a slice without copying.
 
 Prices are stored as binary fractions: whole numbers from 64 up, quarters from 8, 1/64 below, and
-n log n is rounded to 1/64. Sums of binary fractions are exact in a `Float64Array`, so a recount
-from units gives the same number as the runtime's own count, to the bit. That is why counts can
-end in `.13` and still compare exactly.
+n log n is rounded to 1/64. So a price times a unit is a multiple of 1/4096, and a double holds
+every such number below 2^41 steps exactly: sums never round, in any order, and a recount from
+units gives the same number as the runtime's own count, to the bit. That is why counts can end in
+`.13` and still compare exactly. A price file with a price off the 1/64 grid (or below 0) is
+refused when it is read, naming the key, and a count or recount past 2^41 steps fails instead of
+rounding.
 
 A built-in can be held to the curves its work has (`models` in `calibrate/inputs.ts`).
 `Object.keys`, `values`, `entries` and `assign` do one pass over the keys, but over 16 to 4,096
