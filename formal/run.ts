@@ -54,6 +54,11 @@ interface Check {
 	 * ever `ok` there.
 	 */
 	readonly own_ok?: boolean;
+	/**
+	 * Models other than the measuring window: in place of NoOwnOk, properties that must each fail
+	 * (an outcome is reached), so what holds there does not hold only because it is never reached.
+	 */
+	readonly reach?: readonly string[];
 }
 
 // ---------------------------------------------------------------- the measuring window
@@ -906,11 +911,199 @@ const CHECKS: Check[] = [
 	}
 ];
 
+// ---------------------------------------------------------------- process shutdown (run, diff)
+
+/** A configuration of ProcessShutdown: the grandchildren, the outside events, planted bugs. */
+const shutdown = (
+	shape: readonly string[],
+	events: readonly string[],
+	{ pipe = false, bugs = [] as readonly string[] } = {}
+): Record<string, string> => ({
+	Shape: `{${shape.map((s) => `"${s}"`).join(', ')}}`,
+	Events: `{${events.map((s) => `"${s}"`).join(', ')}}`,
+	PipeHeld: pipe ? 'TRUE' : 'FALSE',
+	Bugs: `{${bugs.map((s) => `"${s}"`).join(', ')}}`
+});
+
+const SHUTDOWN = ['Gone', 'AbortRejectsP', 'LimitRejectsP', 'NoResultUnsentP', 'CallerGone'];
+const I43 =
+	'issue #43: an orphan whose parent and group leader exited before the table is read is in no tree and no group a kill reaches';
+const CRASH_BOUND =
+	'bound: a child that dies with no handler run (out of memory, SIGKILL from outside) cannot kill what is below it; a detached grandchild is then in no tree and no group the caller can reach';
+
+CHECKS.push(
+	{
+		name: 'shutdown: abort, limit and normal close, same-group and detached grandchildren',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g', 'd'], ['abort', 'limit']),
+		holds: SHUTDOWN,
+		states: 260,
+		reach: ['NeverResult', 'NeverAborted', 'NeverLimit'],
+		fails: []
+	},
+	{
+		name: 'shutdown: the same, the grandchildren holding the pipes',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g', 'd'], ['abort', 'limit'], { pipe: true }),
+		holds: SHUTDOWN,
+		states: 260,
+		reach: ['NeverResult', 'NeverAborted', 'NeverLimit'],
+		fails: []
+	},
+	{
+		name: 'shutdown: the caller exits or is killed',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g', 'd'], ['exit', 'sigkill']),
+		holds: SHUTDOWN,
+		states: 200,
+		reach: ['NeverResult', 'NeverCallerGone'],
+		fails: []
+	},
+	{
+		name: 'shutdown: the child crashes, a grandchild in its group',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g'], ['crash', 'abort', 'exit']),
+		holds: SHUTDOWN,
+		states: 208,
+		reach: ['NeverResult', 'NeverExited', 'NeverAborted'],
+		fails: []
+	},
+	{
+		name: 'shutdown planted settle_on_exit: the promise settles on exit, not on close',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g'], ['crash'], { bugs: ['settle_on_exit'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: 'it settles while a process of the group still runs' }]
+	},
+	{
+		name: 'shutdown planted kill_child_only: abort kills the child, not its tree',
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], ['abort'], { bugs: ['kill_child_only'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: 'the detached grandchild outlives the abort' }]
+	},
+	{
+		name: "shutdown planted kill_group_only: abort kills the child's group, not its tree",
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], ['abort'], { bugs: ['kill_group_only'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: 'a grandchild in a group of its own outlives the abort' }]
+	},
+	{
+		name: 'shutdown planted no_self_kill: the child exits without killing what is below it',
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], [], { bugs: ['no_self_kill'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: 'the detached grandchild is orphaned and outlives the call' }]
+	},
+	{
+		name: "shutdown planted kill_in_first_listener: the child's kill runs before the bench's exit listeners",
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], [], { bugs: ['kill_in_first_listener'] }),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'Gone',
+				why: 'a detached process an exit listener starts after the kill outlives the call'
+			}
+		]
+	},
+	{
+		name: 'shutdown: code under test emits exit by hand, before the real exit or inside its listeners',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g', 'd'], ['emit']),
+		holds: SHUTDOWN,
+		states: 68,
+		reach: ['NeverResult'],
+		fails: []
+	},
+	{
+		name: 'shutdown planted kill_on_any_emit: a hand-made exit emit runs the kill and closes the channel',
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], ['emit'], { bugs: ['kill_on_any_emit'] }),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'Gone',
+				why: 'a detached process started after the hand-made emit outlives the call: the real exit kills nothing'
+			}
+		]
+	},
+	{
+		name: 'shutdown planted kill_on_nested_emit: a hand-made exit emit inside a real exit listener runs the kill',
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], ['emit'], { bugs: ['kill_on_nested_emit'] }),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'Gone',
+				why: 'a detached process a later exit listener starts outlives the call'
+			}
+		]
+	},
+	{
+		name: "shutdown planted no_exit_group_kill: the caller does not kill the child's group on exit",
+		model: 'ProcessShutdown',
+		constants: shutdown(['g'], ['crash'], { bugs: ['no_exit_group_kill'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: 'a crashed child leaves its group behind' }]
+	},
+	{
+		name: 'shutdown planted first_cause_wins: a result sent before the abort wins',
+		model: 'ProcessShutdown',
+		constants: shutdown([], ['abort'], { bugs: ['first_cause_wins'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'AbortRejectsP', why: 'an abort before the promise settles resolves it' }]
+	},
+	{
+		name: 'shutdown planted crash_resolves: an exit with no result is read as one',
+		model: 'ProcessShutdown',
+		constants: shutdown([], ['crash'], { bugs: ['crash_resolves'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'NoResultUnsentP', why: 'an exit with no result settles as a result' }]
+	},
+	{
+		name: 'shutdown planted watch_kills_self_only: the watch thread kills the child alone',
+		model: 'ProcessShutdown',
+		constants: shutdown(['g', 'd'], ['sigkill'], { bugs: ['watch_kills_self_only'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'CallerGone', why: 'the grandchildren outlive a killed caller' }]
+	},
+	{
+		name: 'shutdown bound #43: an orphan whose group leader exited',
+		model: 'ProcessShutdown',
+		constants: shutdown(['o'], ['abort']),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: I43 }]
+	},
+	{
+		name: 'shutdown bound: the child crashes, a detached grandchild',
+		model: 'ProcessShutdown',
+		constants: shutdown(['d'], ['crash']),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: CRASH_BOUND }]
+	}
+);
+
 // ---------------------------------------------------------------- running
 
 /** A root module MC that fixes `Work` (records cannot be written in a .cfg), and the .cfg. */
 function configure(c: Check, invariants: readonly string[]): { root: string; config: string } {
-	const root = `---- MODULE MC ----\nEXTENDS ${c.model}\nMC_Work == ${c.constants.Work}\n====\n`;
+	const work = c.constants.Work === undefined ? '' : `MC_Work == ${c.constants.Work}\n`;
+	const root = `---- MODULE MC ----\nEXTENDS ${c.model}\n${work}====\n`;
 	const lines = ['INIT Init', 'NEXT Next', 'CHECK_DEADLOCK FALSE', 'CONSTANTS'];
 	for (const [k, v] of Object.entries(c.constants)) {
 		if (k === 'Work') lines.push('    Work <- MC_Work');
@@ -950,7 +1143,18 @@ function trace_text(result: CheckResult, vars: string[], full: boolean): string 
 				vars.map((v, j) => `         ${v} = ${s.state[j]}`).join('\n');
 	else if (steps.length > 0) {
 		const last = steps[steps.length - 1].state;
-		const show = ['result', 'snap', 'busy', 'globals', 'stray', 'falsestuck', 'pc'];
+		const show = [
+			'result',
+			'snap',
+			'busy',
+			'globals',
+			'stray',
+			'falsestuck',
+			'pc',
+			'live',
+			'settled',
+			'caller'
+		];
 		out +=
 			'\n      last: ' +
 			show
@@ -990,7 +1194,16 @@ for (const c of CHECKS) {
 		if (result.status !== 'ok' && result.trace)
 			console.log('      ' + trace_text(result, vars, full));
 	}
-	if (c.holds.length > 0) {
+	for (const r of c.holds.length > 0 ? (c.reach ?? []) : []) {
+		const { result, ms } = run_one(c, [r], modules);
+		total_ms += ms;
+		const ok = result.status === 'invariant' && result.name === r;
+		if (!ok) bad++;
+		console.log(
+			`${ok ? 'ok  ' : 'BAD '} ${c.name}\n      ${ok ? `reachable: ${r} fails` : `${r}: expected to fail, got ${result.status} ${result.message ?? ''}`} (${Math.round(ms)} ms)`
+		);
+	}
+	if (c.holds.length > 0 && c.reach === undefined) {
 		const want = c.own_ok ?? true;
 		const { result, ms } = run_one(c, ['NoOwnOk'], modules);
 		total_ms += ms;

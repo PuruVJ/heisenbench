@@ -32,6 +32,7 @@ import type { CaseWatch } from './cache/index.ts';
 import { svelte_output } from './loader/svelte.ts';
 import { canonical_path } from './canonical.ts';
 import { claim_root, measuring } from './loader/one-root.ts';
+import { emit } from './api/channel.ts';
 
 export interface RunOptions {
 	files: string[];
@@ -334,6 +335,10 @@ export async function run_case(
 /**
  * Count the cases of `opts.files` in this process. One call at a time: while another measures in
  * this process, it is refused at once (loader/one-root.ts).
+ *
+ * The low-level API: it loads the code under test into the calling process. To count a project
+ * from code, use {@link run} (`import { run } from 'heisenbench'`): it reads the config and runs
+ * in a child process Heisenbench owns.
  */
 export function run_benches(opts: RunOptions): Promise<Report> {
 	return measuring(opts.root ?? process.cwd(), () => run_benches_held(opts));
@@ -388,11 +393,15 @@ export async function run_benches_held(opts: RunOptions): Promise<Report> {
 			const before = cases().length;
 			try {
 				await import_bench_file(pathToFileURL(abs).href + gen);
-				if (cases().length === before) log(`NO CASES ${file}: it never calls bench()`);
+				if (cases().length === before) {
+					log(`NO CASES ${file}: it never calls bench()`);
+					emit({ type: 'file', file, status: 'no-cases' });
+				} else emit({ type: 'file', file, status: 'loaded' });
 			} catch (e) {
 				const error = one_line(e);
 				const frames = error_frames(e, root);
 				load_errors.push(frames.length > 0 ? { file, error, stack: frames } : { file, error });
+				emit({ type: 'file', file, status: 'failed', error });
 				log(`FAILED   ${file}: ${error}${where_lines(frames, opts.debug === true)}`);
 			}
 		}
@@ -421,11 +430,19 @@ export async function run_benches_held(opts: RunOptions): Promise<Report> {
 			log(
 				`${stable ? 'ok      ' : 'UNSTABLE'} ${c.name}  ${Math.round(a.snap.steps)} steps${shares ? ` (${shares})` : ''}`
 			);
+			emit({
+				type: 'case',
+				name: c.name,
+				file: c.file,
+				status: stable ? 'ok' : 'unstable',
+				steps: r.totals.steps
+			});
 			return r;
 		} catch (e) {
 			const msg = one_line(e);
 			const frames = error_frames(e, root);
 			log(`FAILED   ${c.name}: ${msg}${where_lines(frames, opts.debug === true)}`);
+			emit({ type: 'case', name: c.name, file: c.file, status: 'failed', steps: null, error: msg });
 			return {
 				name: c.name,
 				file: c.file,

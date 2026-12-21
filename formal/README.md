@@ -16,6 +16,8 @@ node formal/run.ts --trace       # every expected failure's trace, state by stat
 - `MeasuringWindowPromise.tla`: what a user is owed, written from the README and
   `docs/how-counting-works.md`, never from the code. Each operator quotes its sentence.
 - `MeasuringWindow.tla`: the code's steps, and the promises applied to them.
+- `ProcessShutdownPromise.tla` and `ProcessShutdown.tla`: the same pair for how `run` and `diff`
+  end their processes (model 2).
 - `Planted.tla`: `Bug("name")`, how a check plants a bug.
 - `run.ts`: every check and what it must give.
 
@@ -355,3 +357,101 @@ bugs #59 and #56 round 1 are the only things that fail them.
   code (file an issue, fix it test-first in its own PR), or a wrong model (fix the model).
 - `BAD ... expected to fail, got ok`: a planted bug no longer breaks its property, so the property
   is vacuous for it. Fix the property or the bug.
+
+## Model 2: how `run` and `diff` end their processes
+
+The code: `src/api/launch.ts` (`start_child`, in the caller), the child's side in `src/cli.ts`
+(`channel_exit`, what the child does after its last `exit` listener) and `src/cli-main.ts`
+(`send_result`), and `src/proc.ts` (`kill_process_tree`, `watch_supervisor`).
+
+The design, as the model runs it:
+
+1. The child is started detached, so it leads a process group of its own.
+2. The child sends `result` on its channel once its files are written whole (`Result`), or the
+   error it stopped on. A child that ends with neither has no answer, whatever its exit code.
+3. When the child ends by itself (its `exit` event: a normal end, `process.exit`, a signal its
+   handler turned into an exit), every `exit` listener runs first, the code under test's too
+   (`Exit`), and any of them may start a process. Only then does the child kill every process
+   below it (`kill_process_tree` sparing itself) and exit (`Final`). These are two steps because
+   the bench's listeners run between them. The kill runs after `process.emit('exit')` returns, and
+   in `process.reallyExit` for an `exit` listener that calls `process.exit` again. Code under
+   test may call `process.emit('exit')` by hand (`HandEmit`, outside event `emit`): that runs the
+   listeners but not the kill. Only the real exit does: the outermost `exit` emit, with
+   `process._exiting` set (Node sets it before it emits `exit`, on the natural end and in
+   `process.exit`; checked on Node 26.4, the oldest supported).
+4. An abort or the limit kills the child's whole tree from the caller, until the caller sees the
+   child's `exit` (a child that died a moment before still has its group killed).
+5. When the caller sees the child's `exit`, it kills the child's group. A process left in the
+   group whose parent is gone (the child crashed) is reached only that way. The limit's timer is
+   cleared here.
+6. The promise settles on `close`, never on `exit`. Node emits `close` after `exit`.
+7. The caller's own `exit` listener kills the tree of every child whose `exit` it has not seen.
+   If the caller is killed with no handler run, the child's watch thread sees its parent gone
+   and kills the child's whole tree.
+
+How it settles: an abort first (if the signal aborts, or `onEvent` throws, before the promise
+settles, it rejects `ABORTED`, even when `result` came first), then the limit, then `result` (or
+the child's error), else `PROCESS_EXITED`.
+
+### Properties
+
+| Property          | Promise (quoted in `ProcessShutdownPromise.tla`)                                       |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `Gone`            | README: "When the promise settles, every process the call started has ended."          |
+| `AbortRejectsP`   | README: "If `signal` aborts before the promise settles, ... rejects ... `ABORTED`."    |
+| `LimitRejectsP`   | README: "Past `limits.run.timeoutMs` ... rejects with `LIMIT_EXCEEDED`."               |
+| `NoResultUnsentP` | README: "A child that ends before it sends its result ... never with a report."        |
+| `CallerGone`      | README: "If the calling process exits, or is killed, the call's processes go with it." |
+
+`NeverResult`, `NeverAborted`, `NeverLimit`, `NeverExited` and `NeverCallerGone` must each fail
+where a check names them: that outcome is reached, so what holds there is not vacuous.
+
+### Planted bugs
+
+| Bug                      | The broken design                                                   | Fails             |
+| ------------------------ | ------------------------------------------------------------------- | ----------------- |
+| `settle_on_exit`         | settle on `exit`, not `close` after the group kill                  | `Gone`            |
+| `kill_child_only`        | abort kills the child alone (`child.kill()`)                        | `Gone`            |
+| `kill_group_only`        | abort kills the child's group alone (`kill(-pid)`)                  | `Gone`            |
+| `no_self_kill`           | the child exits without killing what is below it                    | `Gone`            |
+| `no_exit_group_kill`     | the caller does not kill the child's group on its `exit`            | `Gone`            |
+| `kill_in_first_listener` | the kill runs in the child's first `exit` listener                  | `Gone`            |
+| `kill_on_any_emit`       | a hand-made `exit` emit runs the kill and closes the channel        | `Gone`            |
+| `kill_on_nested_emit`    | a hand-made `exit` emit inside a real `exit` listener runs the kill | `Gone`            |
+| `first_cause_wins`       | a `result` sent before the abort resolves the promise               | `AbortRejectsP`   |
+| `crash_resolves`         | an exit with no `result` is read as a result                        | `NoResultUnsentP` |
+| `watch_kills_self_only`  | the watch thread kills the child alone                              | `CallerGone`      |
+
+### Bounds, and what they cannot see
+
+- Issue #43: a process whose parent and group leader both exited before a kill reads the process
+  table is in no tree and no group the kill reaches. It outlives the call (check
+  `shutdown bound #43`).
+- A child that dies with no handler run (out of memory, SIGKILL from outside) cannot kill what
+  is below it. A detached grandchild then hangs from init, in a group of its own, and outlives the
+  call (check `shutdown bound: the child crashes, a detached grandchild`). A grandchild in the
+  child's group is still killed (step 4).
+- `kill_process_tree` is one step. The code stops each process it finds and reads the table
+  again, up to `TREE_ROUNDS` times. A tree that still grows after that, or a process started by
+  the root itself after the last read, is not modelled. In `Final` the root is the child, which
+  is not stopped: a worker thread of the bench's that starts a process while the child ends can
+  start it after the last read.
+- `Final` runs after `process.emit('exit')` returns, or in `process.reallyExit`. Code under test
+  that replaces `process.emit` with a function of its own (not calling the one it found), or
+  `process.reallyExit`, can skip it; the model does not see that code. Neither does it see code
+  that sets `process._exiting` itself before a hand-made `exit` emit: that runs the kill early,
+  as the planted `kill_on_any_emit` does.
+- The channel is file descriptor 3, and a bench that writes on fd 3 (or a process it starts
+  that gets fd 3) writes on the channel: it can forge the channel or break it. A line that is
+  not a message makes the call fail (`FAILED`; the CLI says so and exits 1); a forged `result`
+  line is not seen as forged. The model's `sent` is the child's own. The channel is not on a
+  higher fd: the caller would have to hold every fd below it open while the child starts, and
+  that races the caller's other threads (Node aborts, or the call hangs).
+- The tree is at most two deep, and the child starts each kind of grandchild once. Deeper trees
+  use the same kill rule.
+- A grandchild that holds the child's pipes and is never killed keeps `close` from firing, so
+  the promise never settles. That is a hang, not a broken promise, and invariants cannot see
+  it. In the bounds above, with `PipeHeld`, the call hangs instead of settling early.
+- The watch thread is one step after the caller goes. In the code it polls every 200 ms.
+- One call. Concurrent calls each own their child and do not share processes. Their shared
+  files (`out`, `cache`) can race (issue #42); the model does not see files.
