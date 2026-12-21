@@ -165,7 +165,12 @@ size, the CLI answer key (`test/audit-key.test.ts`) missed the planted join pric
 beside 16 busy processes (`yes > /dev/null`, on the 16-core M4 Max). With median slices of median
 calls both audit test files passed 20 runs of 20 beside 16 (load average 25 to 38) and 20 of 20
 beside 48 (load average up to 96), where median slices of the mean still missed the price in 15
-of 20. The median call leaves out GC pauses rarer than every other call, at every size alike.
+of 20. That held on the Mac only. On a 16-core Linux box beside 24 busy processes, a third of
+rounds still had one size 3x to 10x off, and the answer key missed the price in about half the
+runs while a round a constant explained cleared the case. Since such a round abstains (below),
+it misses far less (numbers below): what is left is runs with two bent rounds, and rounds where
+a cost per call (about 18% of the 1x time there) leaves the join model just over the 10% line.
+The median call leaves out GC pauses rarer than every other call, at every size alike.
 
 **The fit.** The same fit calibration uses for weights (`fit_relative` on `nnls`, rows scaled by
 1/ns so each size weighs the same), per case and per round, with competing models of time:
@@ -192,13 +197,40 @@ of them; a 1000x factor on a kind with 0.1% changes them 100 times over), and fa
 everything else free are not explanations at all. It is a finding only when every round blames
 the same kind, the time layer's no-overlap idea: one noisy round cannot make it.
 
-One kind of round has no say: a round no model explains (the steps miss its time, and so do every
-kind, the per-call constant and the engine), which is what one size timed slow by a burst of other
-work looks like. It abstains instead of clearing the case; the rounds left must still be most of
-them, at least two, and all blame the same kind. A round that blames another kind, or that a
-constant or the engine explains, still clears it (`test/audit.test.ts`: a planted price is found
-with one round bent 1.9x at 10x; two bent rounds out of three, or three fair rounds each bent at
-a different size, find nothing).
+One kind of round has no say: a round no price explains. The steps miss its time, and no kind
+or missing term is an explanation: none removes most of the miss, or none leaves at most half the
+error the per-call constant or the engine leaves. That is what one size timed slow by a burst of
+other work looks like: a 1x read 3x slow makes the constant fit the round better than any price.
+It abstains instead of clearing the case; the rounds left must still be most of them, at least
+two, and all blame the same kind. A round that blames another kind, whose best kind is less than
+4x off, or that the steps fit still clears it (`test/audit.test.ts`: a planted price is found
+with one round bent 1.9x at 10x, 5x at 1x, or bent so its time grows as steps^1.2; two bent
+rounds out of three, three fair rounds each bent at a different size, or one round blaming
+another kind find nothing).
+
+When the constant or the engine explains the case as a whole, there is no finding, whatever the
+rounds that vote say: the median over the rounds of the better of the two models leaves at most
+10% of the steps model's error. Without this, an engine that slows a little per step plus noisy
+timing could leave one round the engine explains (it abstains) and two noisy rounds that blame a
+right price (`test/audit.test.ts`: a price at 6.8x from rounds of time ~ steps^1.08 with 9%
+noise).
+
+**The trade.** Letting such rounds abstain keeps more real findings on a busy machine. On the
+Linux box above (24 busy processes and other work, load average 18 to 41), the same measured
+rounds judged both ways missed the planted join price in 13 of 40 runs instead of 20 (3 rounds)
+and 6 of 30 instead of 20 (5 rounds); the case-wide check above cost none of them. It costs a few false findings when the engine slows per step
+and timing is noisy. On 400 right-price cases (time ~ steps^1.05 to steps^1.25, 9% noise), the
+rule before rounds could abstain this way, this rule, and this rule without the case-wide check
+named a price in:
+
+| Rounds | Bends                         | Before | This rule | Without the case-wide check |
+| ------ | ----------------------------- | ------ | --------- | --------------------------- |
+| 3      | none                          | 1      | 4         | 5                           |
+| 3      | 15% of readings, 1.5x to 5.5x | 5      | 9         | 13                          |
+| 5      | none                          | 0      | 1         | 3                           |
+| 5      | 15% of readings, 1.5x to 5.5x | 2      | 9         | 10                          |
+
+The cases left are ones where noise lifts the median just over the 10% line (0.104 to 0.18).
 
 A second kind that explains any round nearly as well (its change within 1.5x of the best's)
 makes the case **ambiguous**: no finding, and the candidates are listed in the JSON. A finding

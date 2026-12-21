@@ -29,3 +29,14 @@ The owner's rulings. Read before asking anything. Newest last.
   script, added with the first model.
 - 2026-12-20: `Array.prototype.shift` is priced by the elements it moves, even where V8 can
   avoid the copy (PR #46).
+- 2026-12-20: Release 0.5.0 went out first on its own, to prove npm trusted publishing works.
+- 2026-12-21: Negative prices are refused when a price file loads (#67).
+- 2026-12-21: A case waits up to 5 s for unfinished work its setup started, then fails as "never
+  finished". This is a fixed value, not a setting. Unref'd timers are not waited on; they are held
+  until the window closes (#56).
+- 2026-12-21: An audit round that only a cost per call or a slower engine explains abstains
+  instead of clearing the case. A case the constant or the engine explains as a whole gets no
+  finding, and the false findings left are written in `docs/calibration.md` (#76).
+- 2026-12-21: The full programmatic API ships as `run` and `diff` from the package root, then
+  `gate`, `pr` and `affected`, released together as 0.6.0. Inline options replace the config
+  file's value for the same key, paths resolve from `root`, and both calls run in a child process.
