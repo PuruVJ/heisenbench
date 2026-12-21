@@ -502,3 +502,157 @@ test('diff: a report that is not one is INVALID_REPORT, and the caller object is
 	await rejects(diff(good, good, { signal: AbortSignal.abort() }), 'ABORTED');
 	assert.equal(JSON.stringify(good), copy);
 });
+
+test('run: a bench that exits before its report is written rejects with PROCESS_EXITED, never with the report already at out', async () => {
+	const dir = temp_dir('heisenbench-api-early-exit-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'exit.bench.ts': `import { bench } from ${BENCH_API};\nbench('never counted', () => 1);\nprocess.exit(0);\n`
+	});
+	const out = join(dir, 'r.json');
+	await run({ root: dir, files: [join(dir, 'a.bench.ts')], sha: 'OLD', out });
+	const before = readFileSync(out, 'utf8');
+	const e = await rejects(
+		run({ root: dir, files: [join(dir, 'exit.bench.ts')], sha: 'NEW', out }),
+		'PROCESS_EXITED'
+	);
+	assert.match(e.message, /exited with 0 before it sent its result/);
+	assert.equal(readFileSync(out, 'utf8'), before, 'the old report is left as it was');
+	// with no out: the same error, never FAILED
+	await rejects(
+		run({ root: dir, files: [join(dir, 'exit.bench.ts')], sha: 'NEW' }),
+		'PROCESS_EXITED'
+	);
+});
+
+test(
+	'run: a process a bench starts from an exit listener of its own is killed before the call settles',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-late-exit-');
+		const pids = join(dir, 'pids.json');
+		write_files(dir, {
+			'late.bench.ts':
+				`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+				`process.on('exit', () => {\n` +
+				`\tconst c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });\n` +
+				`\twriteFileSync(${JSON.stringify(pids)}, JSON.stringify([c.pid]));\n` +
+				`});\n` +
+				`bench('one', () => 1);\n`
+		});
+		const report = await run({ root: dir, files: [join(dir, 'late.bench.ts')], sha: 'f' });
+		assert.deepEqual(
+			report.cases.map((c) => c.name),
+			['one']
+		);
+		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+		const left = started.filter(alive);
+		for (const p of left) process.kill(p, 'SIGKILL');
+		assert.deepEqual(left, [], 'the process the exit listener started is gone when run settles');
+	}
+);
+
+test(
+	'run with isolate: an onEvent that throws on the last events rejects with ABORTED and that error',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-api-isolate-throws-');
+		write_files(dir, {
+			'sum.ts': SUM,
+			'a.bench.ts': bench_file({ a: 3 }),
+			'z.bench.ts': `process.kill(process.pid, 'SIGKILL');\n`
+		});
+		const files = [join(dir, 'a.bench.ts'), join(dir, 'z.bench.ts')];
+		// the `stopped` event of the last file
+		const stopped = new Error('stopped broke');
+		const e1 = await rejects(
+			run({
+				root: dir,
+				files,
+				isolate: 'file',
+				sha: 'f',
+				onEvent: (e) => {
+					if (e.type === 'file' && e.status === 'stopped') throw stopped;
+				}
+			}),
+			'ABORTED'
+		);
+		assert.equal(e1.cause, stopped);
+		// the `wrote ...` line, the last event of all
+		const wrote = new Error('wrote broke');
+		const e2 = await rejects(
+			run({
+				root: dir,
+				files: [files[0]!],
+				isolate: 'file',
+				sha: 'f',
+				out: join(dir, 'r.json'),
+				onEvent: (e) => {
+					if (e.type === 'output' && e.text.startsWith('wrote ')) throw wrote;
+				}
+			}),
+			'ABORTED'
+		);
+		assert.equal(e2.cause, wrote);
+	}
+);
+
+test('run: a line on the channel that is not a message rejects with FAILED; the caller never throws', async () => {
+	const dir = temp_dir('heisenbench-api-bad-line-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts':
+			`import { writeSync } from 'node:fs';\nwriteSync(3, 'not a message\\n');\n` +
+			bench_file({ a: 3 })
+	});
+	const e = await rejects(run({ root: dir, files: [join(dir, 'a.bench.ts')], sha: 'f' }), 'FAILED');
+	assert.match(e.message, /not a message on its channel/);
+});
+
+test('run: files and out are relative to root, not to the current directory', async () => {
+	const dir = temp_dir('heisenbench-api-paths-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }) });
+	assert.notEqual(process.cwd(), dir);
+	const report = await run({ root: dir, files: ['a.bench.ts'], out: 'r.json', sha: 'f' });
+	assert.deepEqual(
+		report.cases.map((c) => c.name),
+		['a']
+	);
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, 'r.json'), 'utf8')), report);
+});
+
+test('heisenbench run: bench code reads the stdin the command was given, as before', async () => {
+	const dir = temp_dir('heisenbench-cli-stdin-');
+	const got = join(dir, 'got.txt');
+	write_files(dir, {
+		'a.bench.ts':
+			`import { appendFileSync, readFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+			// imported again for each fresh run: the first import reads it all, later ones read ''
+			`appendFileSync(${JSON.stringify(got)}, readFileSync(0, 'utf8'));\n` +
+			`bench('one', () => 1);\n`
+	});
+	const r = spawnSync(process.execPath, [CLI, 'run', 'a.bench.ts', '--sha', 'f'], {
+		cwd: dir,
+		input: 'from stdin',
+		encoding: 'utf8',
+		timeout: 120_000
+	});
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(readFileSync(got, 'utf8'), 'from stdin');
+});
+
+test(
+	'heisenbench run: a bench killed by a signal ends the command with that signal, as before',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-cli-signal-');
+		write_files(dir, { 'a.bench.ts': `process.kill(process.pid, 'SIGKILL');\n` });
+		const r = spawnSync(process.execPath, [CLI, 'run', 'a.bench.ts'], {
+			cwd: dir,
+			encoding: 'utf8',
+			timeout: 120_000
+		});
+		assert.equal(r.signal, 'SIGKILL', `status ${r.status}: ${r.stderr}`);
+	}
+);
