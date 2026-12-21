@@ -1,0 +1,5 @@
+{
+	"what": "no-op: a position whose valueOf gives 0, then 1000, is read once by the engine as 0, so the searches count the same",
+	"planted": [],
+	"same_count": true
+}

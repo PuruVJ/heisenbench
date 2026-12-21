@@ -302,13 +302,19 @@ export async function run_case(
 		// the recording run's count only sets the replay cap: a server setup started may answer it
 		else if (mode === 'replay' && det.foreign_steps > 0)
 			failure ??= outside_callback_error(case_.name, case_.file);
-		const snap = rt.snapshot();
-		watch?.after_window(snap);
+		// a total that is not exact fails the case like a throw, and teardown still runs
+		let snap: Snapshot | null = null;
+		try {
+			snap = rt.snapshot();
+		} catch (e) {
+			failure ??= e;
+		}
+		if (snap) watch?.after_window(snap);
 		// @why teardown sees a setup timer that came due inside the window as fired (test: outside-callbacks.test.ts › a real timer that setup leaves due inside the window runs after it closes and before teardown)
 		await outside_flushed();
 		if (c.teardown) await outside('teardown', () => c.teardown?.(ctx));
 		det.drain_finalizers();
-		if (failure) throw failure;
+		if (failure || !snap) throw failure;
 		return { snap, timers: settled.timers, runaway: settled.runaway };
 	};
 	const recorded = (await once('record', CEILING.steps, 'the ceiling of every run')).snap.steps;

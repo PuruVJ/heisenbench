@@ -162,13 +162,19 @@ export class Measurer {
 		}
 		if (mode === 'replay' && det.foreign_steps > 0)
 			failure ??= outside_callback_error(c.name, c.file);
-		const snap = rt.snapshot();
-		this.watch?.after_window(snap);
+		// a total that is not exact fails the case like a throw, and teardown still runs
+		let snap: Snapshot | null = null;
+		try {
+			snap = rt.snapshot();
+		} catch (e) {
+			failure ??= e;
+		}
+		if (snap) this.watch?.after_window(snap);
 		// held outside callbacks run before teardown, as in runner.ts
 		await outside_flushed();
 		if (c.teardown) await c.teardown(ctx);
 		det.drain_finalizers();
-		if (failure) throw failure;
+		if (failure || !snap) throw failure;
 		return snap;
 	}
 

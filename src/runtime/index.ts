@@ -1,5 +1,12 @@
 import type { ModuleMeta } from '../meta.ts';
-import { load_prices, builtin_names, n_log_n, SIZE_TERMS } from '../prices.ts';
+import {
+	load_prices,
+	builtin_names,
+	check_prices,
+	exact_steps,
+	n_log_n,
+	SIZE_TERMS
+} from '../prices.ts';
 import type { Prices } from '../prices.ts';
 import { array_bytes, CONS_MIN, CONS_STRING, object_bytes, string_bytes } from '../layout.ts';
 import { DisposeScope } from './dispose.ts';
@@ -206,7 +213,7 @@ export class Runtime {
 	cons_min: number;
 
 	constructor(prices?: Prices) {
-		this.prices = prices ?? load_prices().prices;
+		this.prices = prices ? check_prices(prices, 'the prices given') : load_prices().prices;
 		this.names = builtin_names(this.prices);
 		this.name_ids = new Map(this.names.map((n, i) => [n, i]));
 		this.bkeys = Object.keys(this.prices.builtins);
@@ -666,7 +673,14 @@ export class Runtime {
 		this.spin = -1;
 	}
 
+	/**
+	 * What the window counted. Throws a `heisenbench: ` error when the total is not exact
+	 * (prices.ts EXACT_STEPS): past 2^41 steps, or off the grid, it would depend on the order the
+	 * steps were added in, and so would every recount. The total covers every other sum here
+	 * (every price is 0 or more, so each part is at most the total).
+	 */
 	snapshot(): Snapshot {
+		exact_steps(this.s[0], 'the run');
 		for (let f = 0; f < this.fn_count; f++) {
 			if (this.last_count[f] > 0) this.flush_edge(f);
 			this.last_caller[f] = NO_CALLER;
