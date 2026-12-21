@@ -6,7 +6,7 @@ enough that a checker can try every order. These are TLA+ models, checked by
 Java).
 
 ```bash
-pnpm formal                      # every check (about 50 s)
+pnpm formal                      # every check (about 5 s of checking; --trace makes it about 30 s)
 node formal/run.ts --only guard  # the checks whose name contains "guard"
 node formal/run.ts --trace       # every expected failure's trace, state by state
 ```
@@ -95,8 +95,11 @@ armed before it. `NoOwnOk` failing shows `Own` is reached as an `ok` count. So w
    work of this call still pending and ref'd? One-shot work is a real timeout or immediate, an fs
    callback, an fs.promises or fetch result, a timers/promises sleep, from the top level, setup,
    the previous teardown, or a callback of any of them. A timeout or immediate counts only while
-   Node's `hasRef()` says true, read at that moment. fs, fetch and promise tokens have no ref
-   state: always waited on. Intervals and sockets: never (the async hook watches sockets).
+   Node's `hasRef()` says true, read at that moment. A timers/promises sleep started with
+   `{ ref: false }` (`setTimeout(ms, v, { ref: false })`, `setImmediate(v, { ref: false })`) is an
+   unref'd timer: the wrapper reads `options.ref === false` when the sleep starts (it cannot change
+   later) and the drain skips that token. fs, fetch and other promise tokens have no ref state:
+   always waited on. Intervals and sockets: never (the async hook watches sockets).
 2. Nothing pending: `det.open` follows in the same microtasks. Else wait in real turns, checking
    again each turn with `hasRef()` read live, until nothing is pending (then open, with no real
    turn between the check and `det.open`), or the run's 5 s budget passes (the case fails as never
@@ -113,8 +116,10 @@ one. The drain reads `ref` live.
 in one check means the real clock picks between `ok` and failed.
 
 `NoFalseStuck` with `Limit`: when the limit passes on work the case awaits, "never finished" is the
-owner's ruling, not a false stuck. When it passes on work the case does not await while work it
-awaits has come, it is.
+owner's ruling, not a false stuck. A drain past its budget (`DrainLate`) is never a false stuck
+either, by the owner's ruling, even when the work it waits on is work the case does not await
+(docs admission 1). After the window opens, when the limit passes on work the case does not await
+while work it awaits has come, it is a false stuck.
 
 ### What the checks show
 
@@ -147,25 +152,26 @@ also holds on it, at these state counts: 39, 872, 21, 36, 45, 42, 33 (never ok: 
 pending, so the window opens at once and the socket read always lands inside it and is flagged,
 as on PR #56), 57, 78, 54. New configs:
 
-| Check                                                                              | States | Result                                              |
-| ---------------------------------------------------------------------------------- | -----: | --------------------------------------------------- |
-| (a) setup leaves an unref'd timer the case does not await                          |     83 | holds, and `NeverFails` holds: ok every run         |
-| (a) the same, setup then waits on a real event                                     |    165 | holds, `NeverFails` holds                           |
-| (b) the case awaits an unref'd timer its setup started                             |     11 | fails NoFalseStuck in every order, never ok         |
-| (b) the same, setup then waits on a real event                                     |     48 | fails NoFalseStuck; ok also reachable: by the clock |
-| (b) the case awaits an unref'd timer its top level started                         |     45 | fails NoFalseStuck; ok also reachable: by the clock |
-| (b) setup starts ref'd work it does not use, then an unref'd timer the case awaits |     75 | fails NoFalseStuck; ok also reachable: by the clock |
-| (c) a ref'd timer whose callback starts the timer the case awaits                  |     45 | holds                                               |
-| (c) a ref'd timer whose callback calls `.ref()` on the unref'd timer it awaits     |     54 | holds                                               |
-| (c) a ref'd timer whose callback calls `.unref()` on the timer the case awaits     |     75 | fails NoFalseStuck; ok also reachable: by the clock |
-| (c) an unref'd timer starts the ref'd timer the case awaits                        |     13 | fails NoFalseStuck in every order, never ok         |
-| (c) the same, setup then waits on a real event                                     |     78 | fails NoFalseStuck; ok also reachable: by the clock |
-| (c) an unref'd timer starts a ref'd timer, nothing awaited                         |    297 | holds; `NeverFails` fails (run 2's budget, below)   |
+| Check                                                                              | States | Result                                                                  |
+| ---------------------------------------------------------------------------------- | -----: | ----------------------------------------------------------------------- |
+| (a) setup leaves an unref'd timer the case does not await                          |     83 | holds, and `NeverFails` holds: ok every run                             |
+| (a) the same, setup then waits on a real event                                     |    165 | holds, `NeverFails` holds                                               |
+| (b) the case awaits an unref'd timer its setup started                             |     11 | fails NoFalseStuck in every order, never ok                             |
+| (b) the same, setup then waits on a real event                                     |     48 | fails NoFalseStuck; ok also reachable: by the clock                     |
+| (b) the case awaits an unref'd timer its top level started                         |     45 | fails NoFalseStuck; ok also reachable: may be by the clock (see bounds) |
+| (b) setup starts ref'd work it does not use, then an unref'd timer the case awaits |     75 | fails NoFalseStuck; ok also reachable: by the clock                     |
+| (c) a ref'd timer whose callback starts the timer the case awaits                  |     45 | holds                                                                   |
+| (c) a ref'd timer whose callback calls `.ref()` on the unref'd timer it awaits     |     54 | holds                                                                   |
+| (c) a ref'd timer whose callback calls `.unref()` on the timer the case awaits     |     75 | fails NoFalseStuck; ok also reachable: by the clock                     |
+| (c) an unref'd timer starts the ref'd timer the case awaits                        |     13 | fails NoFalseStuck in every order, never ok                             |
+| (c) the same, setup then waits on a real event                                     |     78 | fails NoFalseStuck; ok also reachable: by the clock                     |
+| (c) an unref'd timer starts a ref'd timer, nothing awaited                         |    297 | holds; `NeverFails` fails (run 2's budget, below)                       |
 
 `SameOnEveryRun`, `OwnWorkOnly`, `OneAtATime`, `GuardReleased`, `GlobalsComeBack` and
 `NoStrayCode` hold on every `pr56_drain_unref` config: never two `ok` counts, never outside work
 in an `ok` count. Only `NoFalseStuck` fails, and only where the case awaits a timer that is
-unref'd at the drain check (rule 2, the owner's choice).
+unref'd at the drain check (rule 2, the owner's choice). A drain past its budget is never a false
+stuck, by the owner's ruling.
 
 "never ok": no order ends with the case `ok` (`own_ok: false` in `run.ts`), so what holds there
 holds only because no case is ever `ok`.
@@ -271,7 +277,8 @@ bugs #59 and #56 round 1 are the only things that fail them.
 3. A case that awaits a timer marked unref (`timer.unref()`, often inside a library) is not
    waited for: the case fails as never finished. When a real turn comes between the timer's start
    and the window (setup awaits something real, the timer comes from the top level, or setup also
-   left ref'd work), the timer may run first, and the case is `ok` on some runs and "never
+   left ref'd work), the timer may run first (for a top-level timer only if the code has a real
+   turn between the top level and setup, which it may not: then it is never finished every run), and the case is `ok` on some runs and "never
    finished" on others. The fix for the user: `await` the work in setup, or do not unref it.
 4. An unref'd timer held in the window runs after the close. Ref'd work its callback starts is
    waited for by the next run, and counts against that run's budget: run 1 `ok`, run 2 "never
@@ -284,9 +291,18 @@ bugs #59 and #56 round 1 are the only things that fail them.
 - One case per call. Two calls in the guard checks, one in the window checks.
 - Three runs in the window checks (record, then two measured), one in the guard checks.
 - At most one fake timer per case (T, F or K), at most three pieces of outside work per run, at
-  most two promises the case awaits. Released callbacks start no new outside work; outside work
-  never starts other outside work. So the model cannot see start order picked by the real clock
-  (two reads whose callbacks each start a timer); `pr56_ordered` would need that too.
+  most two promises the case awaits. Outside work starts other outside work only one level deep
+  (`act: "start"`, a `kid`), and `act` runs only in `Fire`. So the model cannot see a start order
+  picked by the real clock across deeper chains (two reads whose callbacks each start a timer
+  whose callbacks start more); `pr56_ordered` would need that too.
+- The model's `ref` stands for both kinds of unref'd timer: a Timeout or Immediate with `hasRef()`
+  false, and a timers/promises sleep started with `{ ref: false }` (fixed at start).
+- Dropping 9e1208d's "not stuck while `outside_pending()`" rule is argued, not checked: the
+  10 minute watchdog is not in the model, so no check fails if the rule stays. With it, a case
+  that awaits a held unref'd timer would hang until the watchdog.
+- `Close` puts `det.close`, snapshot and teardown's synchronous part in one step. PR #56's
+  `runner.ts` has `await outside_flushed()` between them, which gives real turns. No count moves:
+  both sides are outside code, and `Fire` can already run before the next `Fresh`.
 - `Limit` is abstract: no clock, only "the work first" or "the limit first" at each wait. It
   cannot tell a 5 s budget per wait from one per run, nor see how long a run takes.
 - `pr56_drain`'s wait is modelled as a place where real turns come even when nothing is pending.
