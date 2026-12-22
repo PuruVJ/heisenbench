@@ -206,24 +206,7 @@ function prepare(options: RunCommandOptions, mode: CallMode, scratch: string): C
 	const as_flags = mode.cli ? ['import', 'conditions', 'cache'] : [];
 	const keys = guard(() => check_keys(inline, 'run options'), 'INVALID_OPTIONS');
 	const from_root = (p: string): string => resolve(root, p);
-	const merged: Record<string, unknown> | null =
-		found === null && Object.keys(keys).length === 0
-			? null
-			: { ...(found ?? { file: 'run options', dir: root }) };
-	if (merged !== null)
-		for (const [k, v] of Object.entries(keys) as Array<[keyof HeisenbenchConfig, unknown]>) {
-			if (as_flags.includes(k) || k === 'benches') continue;
-			if (k === 'alias')
-				merged.alias = Object.fromEntries(
-					Object.entries(v as Record<string, string>).map(([a, p]) => [
-						a,
-						alias_is_path(p) ? from_root(p) : p
-					])
-				);
-			else if (k === 'import') merged.import = (v as string[]).map(from_root);
-			else if (k === 'cache' || k === 'outDir') merged[k] = from_root(v as string);
-			else merged[k] = v;
-		}
+	const merged = merge_inline(found, keys, root, 'run options', as_flags);
 	if (!mode.cli)
 		for (const f of (merged?.import as string[] | undefined) ?? [])
 			if (keys.import !== undefined && !(existsSync(f) && statSync(f).isFile()))
@@ -325,6 +308,37 @@ function prepare(options: RunCommandOptions, mode: CallMode, scratch: string): C
 		scratch_out,
 		append: options.append === true
 	};
+}
+
+/**
+ * The config a call's children get: the config file's (`found`), each key given inline replacing
+ * it whole, with the inline paths from `root`. Null when there is neither. `benches` and the keys
+ * in `skip` are left out (the call passes them another way).
+ */
+export function merge_inline(
+	found: FoundConfig | null,
+	keys: HeisenbenchConfig,
+	root: string,
+	where: string,
+	skip: readonly string[] = []
+): FoundConfig | null {
+	const from_root = (p: string): string => resolve(root, p);
+	if (found === null && Object.keys(keys).length === 0) return null;
+	const merged: Record<string, unknown> = { ...(found ?? { file: where, dir: root }) };
+	for (const [k, v] of Object.entries(keys) as Array<[keyof HeisenbenchConfig, unknown]>) {
+		if (skip.includes(k) || k === 'benches') continue;
+		if (k === 'alias')
+			merged.alias = Object.fromEntries(
+				Object.entries(v as Record<string, string>).map(([a, p]) => [
+					a,
+					alias_is_path(p) ? from_root(p) : p
+				])
+			);
+		else if (k === 'import') merged.import = (v as string[]).map(from_root);
+		else if (k === 'cache' || k === 'outDir') merged[k] = from_root(v as string);
+		else merged[k] = v;
+	}
+	return merged as unknown as FoundConfig;
 }
 
 /** `fn`'s value; an error it throws as a HeisenbenchError (a config error as INVALID_CONFIG, or as `code`). */

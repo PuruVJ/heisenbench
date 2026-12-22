@@ -8,8 +8,9 @@ import type { HeisenbenchErrorCode } from './errors.ts';
 import type { RunEvent } from './events.ts';
 
 /*
- * One child of `run` or `diff`: the CLI, in a process group of its own, with a channel on fd 3
- * (channel.ts). How it ends is formal/ProcessShutdown.tla, step for step:
+ * One child of `run`, `diff` or a step of `gate`: the CLI, in a process group of its own, with a
+ * channel on fd 3 (channel.ts), or the shell of gate's `tests.command` (no channel; it ends as
+ * `exited`, with its code; formal/GateSteps.tla). How it ends is formal/ProcessShutdown.tla, step for step:
  *
  *   - the child sends `result` once its files are written (`Result`), or the error it stopped on;
  *   - the child ends by itself: its `exit` event runs every `exit` listener, the bench's too
@@ -55,6 +56,11 @@ export function on_process_exit(f: () => void): () => void {
 export interface ChildOptions {
 	/** The CLI's arguments: the command and its flags. */
 	readonly args: readonly string[];
+	/**
+	 * In place of the CLI: this command line, run by the shell in `cwd` (gate's `tests.command`).
+	 * It has no channel, so it never sends `result`: a normal end is `exited`, with its exit code.
+	 */
+	readonly shell?: { readonly command: string; readonly cwd: string };
 	readonly env: NodeJS.ProcessEnv;
 	/** `inherit`: the child writes to this process's stdout and stderr, and reads its stdin (the CLI). `pipe`: as `output` events, with no stdin. */
 	readonly stdio: 'inherit' | 'pipe';
@@ -103,11 +109,19 @@ export function start_child(o: ChildOptions): Promise<ChildEnd> {
 	if (o.signal?.aborted) return Promise.resolve({ outcome: 'aborted', reason: o.signal.reason });
 	return new Promise((resolve) => {
 		const child = track(
-			spawn(process.execPath, [...o.exec_argv, own_file('cli'), ...o.args], {
-				env: o.env,
-				stdio: [o.stdio === 'inherit' ? 'inherit' : 'ignore', o.stdio, o.stdio, 'pipe'],
-				detached: POSIX
-			}),
+			o.shell === undefined
+				? spawn(process.execPath, [...o.exec_argv, own_file('cli'), ...o.args], {
+						env: o.env,
+						stdio: [o.stdio === 'inherit' ? 'inherit' : 'ignore', o.stdio, o.stdio, 'pipe'],
+						detached: POSIX
+					})
+				: spawn(o.shell.command, {
+						shell: true,
+						cwd: o.shell.cwd,
+						env: o.env,
+						stdio: [o.stdio === 'inherit' ? 'inherit' : 'ignore', o.stdio, o.stdio],
+						detached: POSIX
+					}),
 			true
 		);
 		let aborted = false;
@@ -161,9 +175,11 @@ export function start_child(o: ChildOptions): Promise<ChildEnd> {
 				bad ??= line.length > 80 ? `${line.slice(0, 80)}...` : line;
 			}
 		);
-		const channel = child.stdio[CHANNEL_FD] as Readable;
-		channel.setEncoding('utf8');
-		channel.on('data', read);
+		const channel = child.stdio[CHANNEL_FD] as Readable | null | undefined;
+		if (channel) {
+			channel.setEncoding('utf8');
+			channel.on('data', read);
+		}
 		const pipe = (s: Readable | null, stream: 'stdout' | 'stderr'): void => {
 			if (s === null) return;
 			s.setEncoding('utf8');

@@ -96,6 +96,7 @@ async function main(argv: string[]): Promise<number> {
 	// `run` and `diff` from the command line: the programmatic API, its child printing here
 	if (!CHANNEL && command === 'run') return cli_run(positional, flags);
 	if (!CHANNEL && command === 'diff') return cli_diff(positional, flags);
+	if (command === 'gate') return cli_gate(flags);
 	if (config !== null && SUPERVISED === undefined && !CHANNEL) {
 		const limit = config.limits?.[command];
 		if (limit !== undefined) return supervised_command(command, argv, config, limit);
@@ -165,6 +166,41 @@ async function cli_diff(files: string[], flags: Map<string, string>): Promise<nu
 	if (json) writeFileSync(json, r.json_text!);
 	return 0;
 }
+/** What `heisenbench gate` prints when each step starts. */
+const GATE_STEPS = {
+	run: 'counting the bench files',
+	inventory: 'taking stock of the sources',
+	tests: 'running the tests with the recorder on',
+	replay: 'replaying what the tests recorded',
+	base: "taking stock of the base commit's sources"
+} as const;
+
+/**
+ * `heisenbench gate`: {@link gate}, its steps' output written here as it comes, then its
+ * Markdown. Exits 1 when the gate fails.
+ */
+async function cli_gate(flags: Map<string, string>): Promise<number> {
+	const { gate } = await import('./api/gate.ts');
+	const from_here = (k: string): string | undefined =>
+		flags.has(k) ? resolve(flags.get(k)!) : undefined;
+	const r = await gate({
+		root: flags.get('root'),
+		strict: flags.has('strict'),
+		base: flags.get('base'),
+		out: from_here('out'),
+		md: from_here('md'),
+		debug: flags.has('debug'),
+		onEvent: (e) => {
+			if (e.type === 'output')
+				(e.stream === 'stdout' ? process.stdout : process.stderr).write(e.text);
+			else if (e.type === 'step' && e.status === 'start')
+				console.log(`heisenbench gate: ${GATE_STEPS[e.step]}`);
+		}
+	});
+	console.log(r.markdown);
+	return r.pass ? 0 : 1;
+}
+
 /** A signal that killed the child: this process ends by it too, once its own work is done. */
 let reraise: NodeJS.Signals | undefined;
 
