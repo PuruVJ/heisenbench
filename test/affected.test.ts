@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HeisenbenchError, affected } from '../src/index.ts';
@@ -9,6 +9,7 @@ import type { AffectedBench, AffectedReason, AffectedResult } from '../src/index
 import { compute_affected } from '../src/affected/index.ts';
 import type { AffectedInput } from '../src/affected/index.ts';
 import { imports_of } from '../src/affected/parse.ts';
+import { ConfigError } from '../src/usage.ts';
 import { temp_dir, write_files } from './helpers.ts';
 
 /*
@@ -1254,4 +1255,168 @@ test('a preload the commit config names that is no file in the commit makes ever
 			why: 'a preload the config names, which is no file in this commit'
 		}
 	]);
+});
+
+test('every require form that is not a direct call of a literal is unknown, with its line; require.resolve, typeof require and require.main === module stay quiet; a renamed or destructured createRequire is read', () => {
+	const blind_forms = [
+		"require.call(null, './a.cjs');",
+		"require.apply(null, ['./a.cjs']);",
+		'const rb = require.bind(null);',
+		"require.main.require('./a.cjs');",
+		'const mr = module.require;',
+		"process.mainModule.require('./a.cjs');",
+		"module.parent.require('./a.cjs');",
+		"createRequire(import.meta.url).call(null, './a.cjs');",
+		"require[name]('./a.cjs');",
+		'const cr2 = m.createRequire;',
+		"Module._load('./a.cjs');",
+		'f(createRequire);'
+	];
+	const quiet = [
+		"require.resolve('./q.cjs');",
+		"require.resolve.paths('./q.cjs');",
+		"if (typeof require === 'function') {}",
+		'if (require.main === module) {}',
+		'delete require.cache[k];',
+		"const o = { require: 1 }; o.require; config.require('x');",
+		'function own(require) { return 1; }'
+	];
+	const head = [
+		"import * as m from 'node:module';",
+		"import Module from 'node:module';",
+		"const { createRequire: cr } = await import('node:module');",
+		"cr(import.meta.url)('./a.cjs');",
+		"const { createRequire: cr3 } = require('module');",
+		"cr3(__filename)('./b.cjs');",
+		"m.createRequire(import.meta.url)('./c.cjs');"
+	];
+	const r = imports_of('x.ts', [...head, ...quiet, ...blind_forms].join('\n') + '\n');
+	assert.deepEqual(r.imports, [
+		{ specifier: 'node:module', line: 1, kind: 'import' },
+		{ specifier: 'node:module', line: 2, kind: 'import' },
+		{ specifier: 'node:module', line: 3, kind: 'import' },
+		{ specifier: './a.cjs', line: 4, kind: 'require' },
+		{ specifier: 'module', line: 5, kind: 'require' },
+		{ specifier: './b.cjs', line: 6, kind: 'require' },
+		{ specifier: './c.cjs', line: 7, kind: 'require' }
+	]);
+	const first = head.length + quiet.length + 1;
+	assert.deepEqual(
+		r.blind.map((b) => b.line),
+		blind_forms.map((_, i) => first + i),
+		JSON.stringify(r.blind)
+	);
+
+	// the reviewer's cases: a bench loads lib/a.cjs, which requires lib/b.cjs; only b.cjs changed
+	const loads: Record<string, string> = {
+		call: "require.call(null, '../lib/a.cjs');\n",
+		bind: "const r = require.bind(null);\nr('../lib/a.cjs');\n",
+		cr: "const { createRequire: cr } = await import('node:module');\ncr(import.meta.url)('../lib/a.cjs');\n",
+		main: "require.main.require('../lib/a.cjs');\n",
+		mreq: "const r = module.require;\nr('../lib/a.cjs');\n"
+	};
+	const base: Record<string, string> = {
+		'package.json': PKG,
+		'lib/a.cjs': "require('./b.cjs');\n",
+		'lib/b.cjs': 'module.exports = 1;\n'
+	};
+	for (const [k, v] of Object.entries(loads)) base[`bench/${k}.bench.ts`] = v;
+	const dir = repo(base, { 'lib/b.cjs': 'module.exports = 2;\n' });
+	const c = compute_affected(input(dir));
+	assert.deepEqual(states(c), {
+		'bench/bind.bench.ts': 'unknown',
+		'bench/call.bench.ts': 'unknown',
+		'bench/cr.bench.ts': 'affected',
+		'bench/main.bench.ts': 'unknown',
+		'bench/mreq.bench.ts': 'unknown'
+	});
+	for (const b of ['bind', 'call', 'main', 'mreq']) {
+		const why = bench(c, `bench/${b}.bench.ts`).reasons[0]!;
+		assert.ok(why.kind === 'unknown' && why.file === `bench/${b}.bench.ts`, JSON.stringify(why));
+	}
+	assert.equal(c.complete, false);
+});
+
+test('a preload outside the repository is unknown under a path the same on every machine, and says it is outside the repository', () => {
+	const dir = repo(
+		{ 'package.json': PKG, 'heisenbench.config.ts': CONFIG, 'bench/a.bench.ts': 'export {};\n' },
+		{
+			'heisenbench.config.ts':
+				"export default { benches: ['bench/*.bench.ts'], import: ['/opt/outside/pre.ts', '../up.ts'] };\n"
+		}
+	);
+	commit(dir, { 'other.txt': 'x\n' });
+	const r = compute_affected({ dir, base: 'HEAD~1', head: 'HEAD' });
+	const why = 'a preload the config names, outside the repository';
+	assert.deepEqual(bench(r, 'bench/a.bench.ts').reasons, [
+		{ kind: 'unknown', chain: ['bench/a.bench.ts', '../up.ts'], file: '../up.ts', line: 1, why },
+		{
+			kind: 'unknown',
+			chain: ['bench/a.bench.ts', '/opt/outside/pre.ts'],
+			file: '/opt/outside/pre.ts',
+			line: 1,
+			why
+		}
+	]);
+	const json = JSON.stringify(r);
+	assert.ok(!json.includes(realpathSync(dir)) && !json.includes(dir), json);
+});
+
+test('require of ./x next to x.js and x.json is x.js', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/x.js': 'module.exports = 1;\n',
+			'src/x.json': '{"a":1}\n',
+			'src/load.cts': "require('./x');\n",
+			'bench/a.bench.ts': "import '../src/load.cts';\n"
+		},
+		{ 'src/x.js': 'module.exports = 2;\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), { 'bench/a.bench.ts': 'affected' });
+	assert.deepEqual(bench(r, 'bench/a.bench.ts').reasons[0]!.chain, [
+		'bench/a.bench.ts',
+		'src/load.cts',
+		'src/x.js'
+	]);
+	assert.equal(r.complete, true);
+});
+
+test('a config above the root gives bench globs from its own directory', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'heisenbench.config.ts': "export default { benches: ['app/bench/*.bench.ts'] };\n",
+			'app/bench/a.bench.ts': 'export {};\n'
+		},
+		{ 'app/bench/a.bench.ts': 'export const a = 1;\n' }
+	);
+	const r = compute_affected({ dir: join(dir, 'app'), base: 'HEAD~1', head: 'HEAD' });
+	assert.equal(r.root, 'app');
+	assert.deepEqual(states(r), { 'app/bench/a.bench.ts': 'affected' });
+});
+
+test('a config file that is a symbolic link is read from the file it names in the commit; a link to no file is INVALID_CONFIG', () => {
+	const dir = temp_dir('heisenbench-affected-');
+	git(dir, 'init', '-q', '-b', 'main');
+	write_files(dir, {
+		'package.json': PKG,
+		'config/real.ts': "export default { benches: ['perf/*.bench.ts'] };\n",
+		'perf/a.bench.ts': 'export {};\n'
+	});
+	symlinkSync('config/real.ts', join(dir, 'heisenbench.config.ts'));
+	git(dir, 'add', '-A');
+	git(dir, 'commit', '-q', '-m', 'c');
+	commit(dir, { 'perf/a.bench.ts': 'export const a = 1;\n' });
+	const r = compute_affected({ dir, base: 'HEAD~1', head: 'HEAD' });
+	assert.deepEqual(states(r), { 'perf/a.bench.ts': 'affected' });
+
+	commit(dir, {}, ['config/real.ts']);
+	assert.throws(
+		() => compute_affected({ dir, base: 'HEAD~1', head: 'HEAD' }),
+		(e: unknown) =>
+			e instanceof ConfigError &&
+			/is a symbolic link to config\/real\.ts, which is no file/.test(e.message)
+	);
 });
