@@ -710,7 +710,7 @@ affected   package app  src/rank.ts modified
   read stops the command with a clear error.
 - The import graph of each commit is read without running anything: static imports,
   `export ... from`, `import()` and `require()` of a literal string (also a `require` made by
-  `createRequire(import.meta.url)` under any name, and `module.require`),
+  `createRequire(import.meta.url)`, where `createRequire` is imported from `node:module`),
   `new URL('./x', import.meta.url)`, and the `<script>` blocks and markup `import()` of `.svelte` files. `import type` and
   `export type ... from` never load a module, so they are left out. Imports resolve the way
   `run` resolves them: the config's `alias` and `conditions`, package `exports` and `imports`,
@@ -728,10 +728,21 @@ affected   package app  src/rank.ts modified
   `packages` reach every file below them that imports a registry package (`rule: 'coarse'`:
   which versions moved is not read yet). A changed `heisenbench.config.ts`, or a file its
   `import` preloads, reaches every bench.
+- `require` is read from an allow list. Read: a direct call of `require` or of a
+  `createRequire(import.meta.url)` result with a literal. Quiet, because they load nothing:
+  `typeof require`, `require.resolve()`, `require.main` or `require.cache` only tested
+  (`require.main === module`), `module.exports` and `exports`, the plain data and methods of
+  `process` (`process.env`, `process.on(...)` as a statement), and `globalThis.<name>` for a
+  name that holds no loader. Everything else that could load code is unknown, with its file and
+  line, even a form no one thought of: any other use of `require`, `module`, `process` or
+  `globalThis` (kept as a value, passed, destructured, a computed key), `process.mainModule`,
+  `process.getBuiltinModule`, any use of `node:module` but `createRequire`, a `.require()` or
+  `._load()` call on any object, `eval`, `Function`, `x.constructor` called or kept, `arguments`
+  outside a function, and an import of `node:vm`, `node:inspector` or `node:repl`. A local
+  variable of the same name (`for (const module of list)`) is not the global.
 - What it cannot see is told, never taken as "not affected". A bench or package that no change
-  reaches, but whose graph has an import it cannot follow (a computed `import(x)`, a `require`
-  used any other way than a direct call (`require.call`, `require.main.require`, a `require`
-  passed around as a value), an import of no file in the commit, a preload outside the
+  reaches, but whose graph has an import it cannot follow (a computed `import(x)`, a form the
+  `require` allow list does not read, an import of no file in the commit, a preload outside the
   repository, a package no package.json declares, a file that does not parse, a symbolic link out of the repository, a
   `.vue` file), is `unknown`, with the file and line. A changed file no bench and no package was
   seen to reach (a fixture read with `fs`, a README), or a code file nothing imports (a Worker

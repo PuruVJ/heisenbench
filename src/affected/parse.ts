@@ -7,10 +7,9 @@ import { parseSync } from 'oxc-parser';
  *   import x from 'a'            static import, `import 'a'`, `import x = require('a')`
  *   export { x } from 'a'        re-exports, `export * from 'a'`
  *   import('a')                  a dynamic import with a literal string
- *   require('a')                 a direct call of the global `require`, of `module.require`, or
- *                                of a function `createRequire(import.meta.url)` made, with a
- *                                literal; createRequire under any name it is imported or
- *                                destructured as, or as a member of the node:module namespace
+ *   require('a')                 a direct call of `require` (also `require?.()`), or of a
+ *                                function `createRequire(import.meta.url)` made, with a literal;
+ *                                only a createRequire proven to come from node:module counts
  *   new URL('./a', import.meta.url)   a file the module reads by its own URL
  *   {#await import('a')}         in Svelte markup, an `import()` of a literal
  *
@@ -18,13 +17,16 @@ import { parseSync } from 'oxc-parser';
  * `import { type A } from 'a'` is not left out: Node's type stripping keeps the statement, and it
  * loads `a`.
  *
- * What it cannot read is told, never dropped: a computed `import(x)` or `require(x)`, any use of
- * a require function but a direct call, `typeof`, a comparison, `.resolve`, `.cache` or `.main`
- * (`require.call(...)`, `const r = require`, `f(createRequire(...))`), a `createRequire` from
- * another path or used as a value, a require that resolves from another module
- * (`require.main.require`, `module.parent.require`, `process.mainModule.require`,
- * `Module._load`), `import.meta.glob(...)`, a markup `import(` it cannot read, and a file that does
- * not parse are `blind` sites with their line.
+ * The require reader is an allow list. It reads the forms above, and keeps quiet only on forms
+ * that load nothing: `typeof require`, a comparison, `require.resolve(...)`,
+ * `require.resolve.paths(...)`, `require.main` or `require.cache` only tested, `module.exports`,
+ * the data members of `process`, and `globalThis.<name>` for a name that holds no loader. Every
+ * other use of a loader root is a `blind` site with its line, whether or not anyone listed it:
+ * `require`, a createRequire() result, `module`, `process`, `globalThis`, node:module, `eval`,
+ * `Function`, `x.constructor` called or kept, `arguments` outside a function, a `.require()` or
+ * `._load()` of any object, and an import of `vm`, `inspector` or `repl`. So are a computed
+ * `import(x)` or `require(x)`, `import.meta.glob(...)`, a markup `import(` it cannot read, and a
+ * file that does not parse.
  */
 
 /** One import a file names. */
@@ -161,10 +163,10 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 	};
 	const program = parsed.program as unknown as Node;
 	const at_line = (n: Node): number => line(offset + n.start);
-	const names = module_names(program);
-	// functions that require: the global `require`, and the names a createRequire() result is
+	const names = loader_names(program);
+	// functions that require besides the global `require`: the names a createRequire() result is
 	// bound to (`own`: made from this file's URL, so it resolves from here; `foreign`: not)
-	const requires = new Map<string, 'own' | 'foreign'>([['require', 'own']]);
+	const requires = new Map<string, 'own' | 'foreign'>();
 	const parent = new Map<Node, { node: Node; key: string }>();
 	const visits: Array<{ n: Node; up: Node | null; key: string }> = [];
 	walk(program, (n, up, key) => {
@@ -173,97 +175,207 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 		if (n.type !== 'VariableDeclarator') return;
 		const id = n.id as Node & { name?: string };
 		const init = unwrap(n.init as Node | null);
-		if (id.type === 'Identifier' && init !== null && is_maker_call(init, names.makers))
+		if (id.type === 'Identifier' && init !== null && is_maker_call(init, names))
 			requires.set(id.name!, from_own_url(init) ? 'own' : 'foreign');
 	});
+	const scopes = scopes_of(visits, parent);
 	/** `n`'s parent past parentheses and TypeScript wrappers, and the key `n` (so wrapped) is at. */
-	const context = (n: Node): { node: Node | null; key: string; inner: Node } => {
+	const context = (n: Node): { node: Node | null; key: string } => {
 		let at = n;
 		for (;;) {
 			const p = parent.get(at);
-			if (p === undefined) return { node: null, key: '', inner: at };
-			if (!WRAPPERS.has(p.node.type)) return { node: p.node, key: p.key, inner: at };
+			if (p === undefined) return { node: null, key: '' };
+			if (!WRAPPERS.has(p.node.type)) return { node: p.node, key: p.key };
 			at = p.node;
 		}
 	};
 	const blind_at = (n: Node, why: string): void => {
 		blind.push({ line: at_line(n), why });
 	};
+	/** Whether `n` is called: `n(...)`. */
+	const is_callee = (n: Node): boolean => {
+		const c = context(n);
+		return c.node?.type === 'CallExpression' && c.key === 'callee';
+	};
+	/** The member `n.<p>` that `n` is the object of, or null. */
+	const member_of = (n: Node): Node | null => {
+		const c = context(n);
+		return c.node?.type === 'MemberExpression' && c.key === 'object' ? c.node : null;
+	};
+	/** Whether `n`'s value is only tested: `typeof n`, or compared with `===`, `!==`, `==`, `!=`. */
+	const only_tested = (n: Node): boolean => {
+		const c = context(n);
+		if (c.node?.type === 'UnaryExpression') return c.node.operator === 'typeof';
+		return c.node?.type === 'BinaryExpression' && COMPARISONS.has(c.node.operator as string);
+	};
+	// @why an allow list, not a deny list: a form not named here can load code no one listed
+	// (`require('module')._load`, `const m = require.main; m.require(...)`), so every use of a
+	// loader root falls to `blind` unless it is one of the forms below (test: affected.test.ts ›
+	// the require reader is an allow list)
 	/**
-	 * A require function `r` (`own` or from another module) where it is used: a direct call
-	 * reads its literal; `typeof`, a comparison, `.resolve` and `.cache` load nothing; any other
-	 * use (`.call`, `.bind`, a value passed or stored) is blind.
+	 * A require function `r` where it is used. Read: a direct call (its literal). Quiet, as they
+	 * load nothing: `typeof r`, a comparison, `r.resolve(...)`, `r.resolve.paths(...)`, and
+	 * `r.main` or `r.cache` only tested. A createRequire() call bound to a name is read where that
+	 * name is used. Anything else is blind.
 	 */
 	const require_use = (r: Node, own: boolean): void => {
-		const c = context(r);
-		const up = c.node;
-		if (up?.type === 'CallExpression' && c.key === 'callee') {
-			if (!own) blind_at(up, 'a require() that resolves from another module');
-			else if ((up.arguments as Node[]).length >= 1)
-				add((up.arguments as Node[])[0], up, 'require');
+		if (is_callee(r)) {
+			const call = context(r).node!;
+			if (!own) blind_at(call, 'a require() that resolves from another module');
+			else loaded((call.arguments as Node[])[0], call, 'require');
 			return;
 		}
-		if (up?.type === 'UnaryExpression' && up.operator === 'typeof') return;
-		if (up?.type === 'BinaryExpression' && COMPARISONS.has(up.operator as string)) return;
-		if (up?.type === 'MemberExpression' && c.key === 'object') {
-			const prop = prop_name(up);
-			if (prop === 'resolve' || prop === 'cache' || prop === 'main') return;
+		const c = context(r);
+		if (
+			c.node?.type === 'VariableDeclarator' &&
+			c.key === 'init' &&
+			(c.node.id as Node).type === 'Identifier' &&
+			is_maker_call(r, names)
+		)
+			return; // bound to a name: read where that name is used
+		if (only_tested(r)) return;
+		const m = member_of(r);
+		const p = m === null ? null : prop_name(m);
+		if (m !== null && p === 'resolve') {
+			if (is_callee(m)) return;
+			const paths = member_of(m);
+			if (paths !== null && prop_name(paths) === 'paths' && is_callee(paths)) return;
+		}
+		if (m !== null && (p === 'main' || p === 'cache') && only_tested(m)) return;
+		blind_at(r, 'a require function used other than a direct call: what it loads is not seen');
+	};
+	/**
+	 * What `node:module` loaded by `e` (a `require('module')` or `import('module')`) is used for.
+	 * Allowed: a statement alone, a binding to a name the file's own names know (its uses are
+	 * checked), a pattern of `createRequire` keys only, and `.createRequire(...)` called at once.
+	 */
+	const module_source = (e: Node): void => {
+		let c = context(e);
+		if (c.node?.type === 'AwaitExpression') c = context(c.node);
+		const up = c.node;
+		if (up?.type === 'ExpressionStatement') return;
+		if (up?.type === 'VariableDeclarator' && c.key === 'init') {
+			const id = up.id as Node;
+			if (id.type === 'Identifier' && names.spaces.has(ident(id))) return;
+			const keys = maker_pattern(id);
+			if (keys !== null && keys.every((k) => names.makers.has(k))) return;
 		}
 		if (
-			up?.type === 'VariableDeclarator' &&
-			c.key === 'init' &&
-			(up.id as Node).type === 'Identifier' &&
-			is_maker_call(r, names.makers)
+			up?.type === 'MemberExpression' &&
+			c.key === 'object' &&
+			prop_name(up) === 'createRequire' &&
+			is_callee(up)
 		)
-			return; // bound to a name: read where that name is called
-		blind_at(r, 'a require function used as a value: what it loads is not seen');
+			return;
+		blind_at(e, NODE_MODULE);
+	};
+	/** An import or require of `spec` by `at`: read, and checked when it is a loader module. */
+	const loaded = (spec: Node | null | undefined, at: Node, kind: Import['kind']): void => {
+		add(spec, at, kind);
+		const s = literal(spec);
+		if (s === null) return;
+		if (CODE_MODULES.has(s))
+			blind_at(at, `${s} runs code from a string: what it loads is not seen`);
+		else if (is_module(s) && at.type !== 'ImportDeclaration') module_source(at);
 	};
 	for (const { n, up, key } of visits) {
 		switch (n.type) {
-			case 'ImportDeclaration':
-				if (n.importKind !== 'type') add(n.source as Node, n, 'import');
+			case 'ImportDeclaration': {
+				if (n.importKind === 'type') break;
+				loaded(n.source as Node, n, 'import');
+				if (!is_module(literal(n.source as Node))) break;
+				for (const sp of n.specifiers as Node[]) {
+					if (sp.type !== 'ImportSpecifier' || sp.importKind === 'type') continue;
+					const imported = sp.imported as Node & { name?: string; value?: string };
+					if ((imported.name ?? imported.value) !== 'createRequire') blind_at(sp, NODE_MODULE);
+				}
 				break;
+			}
 			case 'ExportNamedDeclaration':
 			case 'ExportAllDeclaration':
-				if (n.source && n.exportKind !== 'type') add(n.source as Node, n, 'import');
+				if (n.exportKind === 'type') break;
+				if (n.source) {
+					add(n.source as Node, n, 'import');
+					const s = literal(n.source as Node);
+					if (s !== null && (is_module(s) || CODE_MODULES.has(s)))
+						blind_at(n, `a re-export of ${s}: what its importers load is not seen`);
+				} else
+					for (const sp of (n.specifiers as Node[] | undefined) ?? []) {
+						const local = sp.local as Node & { name?: string };
+						if (local.type === 'Identifier' && is_loader_name(local.name!, names, requires))
+							blind_at(sp, `an export of ${local.name}: what its importers load is not seen`);
+					}
 				break;
 			case 'TSImportEqualsDeclaration': {
 				const ref = n.moduleReference as Node;
 				if (n.importKind !== 'type' && ref.type === 'TSExternalModuleReference')
-					add(ref.expression as Node, n, 'require');
+					loaded(ref.expression as Node, n, 'require');
 				break;
 			}
 			case 'ImportExpression':
-				add(n.source as Node, n, 'import');
+				loaded(n.source as Node, n, 'import');
 				break;
 			case 'Identifier': {
 				if (!is_reference(n, up, key, parent)) break;
-				const name = (n as Node & { name: string }).name;
+				const name = ident(n);
 				const kind = requires.get(name);
 				if (kind !== undefined) require_use(n, kind === 'own');
-				else if (names.makers.has(name)) maker_use(n);
+				else if (names.makers.has(name)) {
+					if (!is_callee(n) && !only_tested(n))
+						blind_at(n, 'createRequire used as a value: what its require loads is not seen');
+				} else if (names.spaces.has(name)) {
+					const m = member_of(n);
+					if (m === null || prop_name(m) !== 'createRequire' || !is_callee(m))
+						blind_at(n, NODE_MODULE);
+				} else if (is_local(n, name, parent, scopes)) {
+					// a local of that name (`for (const module of list)`) is no loader; the real one
+					// reaches it only through a use the rules here see
+				} else if (name === 'require') require_use(n, true);
+				else if (name === 'createRequire') {
+					if (!only_tested(n))
+						blind_at(n, 'a createRequire not imported from node:module: what it loads is not seen');
+				} else if (name === 'module') {
+					const m = member_of(n);
+					if (!only_tested(n) && (m === null || prop_name(m) !== 'exports'))
+						blind_at(n, 'a use of module other than module.exports: it can load code');
+				} else if (name === 'process') {
+					if (!process_safe(n)) blind_at(n, 'a use of process that can reach the module loader');
+				} else if (name === 'globalThis' || name === 'global') {
+					const m = member_of(n);
+					const p = m === null ? null : prop_name(m);
+					if (!only_tested(n) && (p === null || GLOBAL_LOADERS.has(p)))
+						blind_at(n, `a use of ${name} that can reach the module loader`);
+				} else if (name === 'eval') blind_at(n, CODE_FROM_STRING);
+				else if (name === 'Function') {
+					const c = context(n);
+					const instance =
+						c.node?.type === 'BinaryExpression' &&
+						c.node.operator === 'instanceof' &&
+						c.key === 'right';
+					if (!instance && !only_tested(n)) blind_at(n, CODE_FROM_STRING);
+				} else if (name === 'arguments' && !in_function(n, parent))
+					blind_at(n, 'arguments outside a function: in CommonJS it holds require and module');
 				break;
 			}
 			case 'MemberExpression': {
 				const prop = prop_name(n);
 				const object = unwrap(n.object as Node)!;
-				if (prop === null) {
-					// a computed key on the module namespace (`m[k]`) may be createRequire
-					if (object.type === 'Identifier' && names.spaces.has(ident(object)))
-						blind_at(n, 'a computed member of node:module: what it loads is not seen');
-				} else if (prop === 'require' && is_module_object(object, names.spaces) !== null)
-					require_use(n, is_module_object(object, names.spaces) === 'own');
-				else if (prop === 'createRequire') maker_use(n);
-				else if (prop === '_load' && is_module_class(object, names.spaces)) require_use(n, false);
+				if (prop === 'require' || prop === '_load') {
+					const m = member_of(n);
+					const p = m === null ? null : prop_name(m);
+					if (is_callee(n) || (m !== null && (p === 'call' || p === 'apply' || p === 'bind')))
+						blind_at(n, 'a .require() or ._load() of a module object: what it loads is not seen');
+				} else if (prop === 'createRequire') {
+					const named = object.type === 'Identifier' && names.spaces.has(ident(object));
+					if (!named && !is_module_source(object))
+						blind_at(n, 'a createRequire not imported from node:module: what it loads is not seen');
+				} else if (prop === 'constructor' && !constructor_safe(n)) blind_at(n, CODE_FROM_STRING);
 				break;
 			}
 			case 'CallExpression':
 				if (is_meta_glob(unwrap(n.callee as Node)!))
 					blind_at(n, 'an import.meta.glob() of many files');
-				else if (is_maker_call(n, names.makers)) {
-					const own = from_own_url(n);
-					require_use(n, own);
-				}
+				else if (is_maker_call(n, names)) require_use(n, from_own_url(n));
 				break;
 			case 'NewExpression': {
 				const callee = n.callee as Node;
@@ -282,15 +394,47 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 			}
 		}
 	}
-	/** `createRequire` itself (`n`, a name or `x.createRequire`): called, it is read; else blind. */
-	function maker_use(n: Node): void {
+	/**
+	 * Whether a use of `process` loads nothing: tested, a member the PROCESS_DATA list names, a
+	 * PROCESS_EMITTERS method called as a statement (it returns `process`), or a pattern of
+	 * PROCESS_DATA keys only. `process.mainModule`, `process.getBuiltinModule`, a computed key and
+	 * `process` as a value are not.
+	 */
+	function process_safe(n: Node): boolean {
+		if (only_tested(n)) return true;
+		const m = member_of(n);
+		if (m !== null) {
+			const p = prop_name(m);
+			if (p !== null && PROCESS_DATA.has(p)) return true;
+			if (p === null || !PROCESS_EMITTERS.has(p) || !is_callee(m)) return false;
+			return context(context(m).node!).node?.type === 'ExpressionStatement';
+		}
 		const c = context(n);
-		if (c.node?.type === 'CallExpression' && c.key === 'callee') return; // the call is read
-		if (c.node?.type === 'UnaryExpression' && c.node.operator === 'typeof') return;
-		blind_at(n, 'createRequire used as a value: what its require loads is not seen');
+		if (c.node?.type !== 'VariableDeclarator' || c.key !== 'init') return false;
+		const id = c.node.id as Node;
+		if (id.type !== 'ObjectPattern') return false;
+		return (id.properties as Node[]).every((p) => {
+			const k = p.type === 'Property' && p.computed !== true ? p_key(p) : null;
+			return k !== null && PROCESS_DATA.has(k);
+		});
+	}
+	/**
+	 * Whether `x.constructor` (`n`) cannot be used to make code from a string: tested, compared
+	 * with `instanceof`, assigned to, or read for a member that is not `constructor`, `call`,
+	 * `apply` or `bind` (`x.constructor.name`). Called, `new`ed or kept as a value, it may be
+	 * `Function`.
+	 */
+	function constructor_safe(n: Node): boolean {
+		if (only_tested(n)) return true;
+		const c = context(n);
+		if (c.node?.type === 'BinaryExpression' && c.node.operator === 'instanceof') return true;
+		if (c.node?.type === 'AssignmentExpression' && c.key === 'left') return true;
+		const m = member_of(n);
+		const p = m === null ? null : prop_name(m);
+		return p !== null && !FUNCTION_DOORS.has(p);
 	}
 	blind.sort((a, b) => a.line - b.line);
-	return { imports, blind };
+	return { imports, blind: blind.filter((b, i) => i === 0 || blind[i - 1]!.line !== b.line) };
 }
 
 /** A string literal's value, a template literal with no expressions, or null. */
@@ -328,54 +472,347 @@ const WRAPPERS: ReadonlySet<string> = new Set([
 
 const COMPARISONS: ReadonlySet<string> = new Set(['===', '!==', '==', '!=']);
 
+const NODE_MODULE = 'node:module used other than for createRequire: it can load code';
+
+const CODE_FROM_STRING = 'code made from a string: what it loads is not seen';
+
+/** Built-in modules that run code given as a string. */
+const CODE_MODULES: ReadonlySet<string> = new Set(
+	['vm', 'inspector', 'inspector/promises', 'repl'].flatMap((m) => [m, `node:${m}`])
+);
+
+/**
+ * Members of `process` that hold data or do one thing and return no module: read or called, they
+ * load nothing. Any member not named here (`mainModule`, `getBuiltinModule`, `binding`,
+ * `dlopen`, one Node adds later) is blind.
+ */
+const PROCESS_DATA: ReadonlySet<string> = new Set([
+	'abort',
+	'allowedNodeEnvironmentFlags',
+	'arch',
+	'argv',
+	'argv0',
+	'availableMemory',
+	'channel',
+	'chdir',
+	'config',
+	'connected',
+	'constrainedMemory',
+	'cpuUsage',
+	'cwd',
+	'debugPort',
+	'disconnect',
+	'emit',
+	'emitWarning',
+	'env',
+	'eventNames',
+	'execArgv',
+	'execPath',
+	'exit',
+	'exitCode',
+	'features',
+	'getActiveResourcesInfo',
+	'getMaxListeners',
+	'getegid',
+	'geteuid',
+	'getgid',
+	'getgroups',
+	'getuid',
+	'hasUncaughtExceptionCaptureCallback',
+	'hrtime',
+	'kill',
+	'listenerCount',
+	'listeners',
+	'loadEnvFile',
+	'memoryUsage',
+	'nextTick',
+	'noDeprecation',
+	'pid',
+	'platform',
+	'ppid',
+	'rawListeners',
+	'release',
+	'report',
+	'resourceUsage',
+	'send',
+	'setSourceMapsEnabled',
+	'setUncaughtExceptionCaptureCallback',
+	'sourceMapsEnabled',
+	'stderr',
+	'stdin',
+	'stdout',
+	'threadCpuUsage',
+	'throwDeprecation',
+	'title',
+	'traceDeprecation',
+	'umask',
+	'uptime',
+	'version',
+	'versions'
+]);
+
+/** Methods of `process` that return `process` itself: safe only as a statement. */
+const PROCESS_EMITTERS: ReadonlySet<string> = new Set([
+	'addListener',
+	'off',
+	'on',
+	'once',
+	'prependListener',
+	'prependOnceListener',
+	'removeAllListeners',
+	'removeListener',
+	'setMaxListeners'
+]);
+
+/**
+ * Global names that reach the module loader or make code from a string. `globalThis.<name>` for
+ * any other literal name holds no loader; a computed key may be one of these, so it is blind.
+ */
+const GLOBAL_LOADERS: ReadonlySet<string> = new Set([
+	'Function',
+	'eval',
+	'global',
+	'globalThis',
+	'module',
+	'process',
+	'require',
+	'self',
+	'window'
+]);
+
+/** Members of a function that call it: on a `.constructor` they may run `Function`. */
+const FUNCTION_DOORS: ReadonlySet<string> = new Set(['apply', 'bind', 'call', 'constructor']);
+
 function ident(n: Node): string {
 	return (n as Node & { name: string }).name;
 }
 
+function is_module(v: unknown): boolean {
+	return v === 'module' || v === 'node:module';
+}
+
+/** Whether `name` is a loader root: exported, its importers could load through it unseen. */
+function is_loader_name(
+	name: string,
+	names: LoaderNames,
+	requires: ReadonlyMap<string, unknown>
+): boolean {
+	return (
+		name === 'require' ||
+		requires.has(name) ||
+		names.makers.has(name) ||
+		names.spaces.has(name) ||
+		GLOBAL_LOADERS.has(name) ||
+		name === 'createRequire' ||
+		name === 'arguments'
+	);
+}
+
+const FUNCTIONS: ReadonlySet<string> = new Set([
+	'ArrowFunctionExpression',
+	'FunctionDeclaration',
+	'FunctionExpression'
+]);
+
+/** Nodes that hold `let`, `const`, `class` and block function declarations. */
+const BLOCKS: ReadonlySet<string> = new Set([
+	'BlockStatement',
+	'CatchClause',
+	'ForInStatement',
+	'ForOfStatement',
+	'ForStatement',
+	'Program',
+	'StaticBlock',
+	'SwitchStatement'
+]);
+
+type Parents = ReadonlyMap<Node, { node: Node; key: string }>;
+
+/** The nearest node above `n` whose type is in `types`, or null. */
+function nearest(n: Node, types: ReadonlySet<string>, parent: Parents): Node | null {
+	for (let p = parent.get(n); p !== undefined; p = parent.get(p.node))
+		if (types.has(p.node.type)) return p.node;
+	return null;
+}
+
+/** The names a binding pattern declares. */
+function bound_names(p: Node | null | undefined, out: string[] = []): string[] {
+	if (!p) return out;
+	switch (p.type) {
+		case 'Identifier':
+			out.push(ident(p));
+			break;
+		case 'ObjectPattern':
+			for (const q of p.properties as Node[])
+				bound_names(q.type === 'RestElement' ? (q.argument as Node) : (q.value as Node), out);
+			break;
+		case 'ArrayPattern':
+			for (const q of p.elements as Array<Node | null>) bound_names(q, out);
+			break;
+		case 'AssignmentPattern':
+			bound_names(p.left as Node, out);
+			break;
+		case 'RestElement':
+			bound_names(p.argument as Node, out);
+			break;
+		case 'TSParameterProperty':
+			bound_names(p.parameter as Node, out);
+			break;
+	}
+	return out;
+}
+
 /**
- * The names a file gives `createRequire` (`makers`: its own name, an import of it from `module`
- * or `node:module` under any name, and any name destructured from a `createRequire` key, as in
- * `const { createRequire: cr } = await import('node:module')`), and the names it gives the
- * `node:module` namespace itself (`spaces`: a default or namespace import, or a binding of
- * `require('module')` or `await import('module')`).
+ * The names each scope node declares: `var` in its function (or the program), `let`, `const`,
+ * `class` and function declarations in their block, parameters and a function or class
+ * expression's own name in that function or class, a catch parameter in its clause, and imports
+ * in the program. TypeScript's `declare` names a global, so it declares nothing.
  */
-function module_names(program: Node): { makers: Set<string>; spaces: Set<string> } {
-	const makers = new Set(['createRequire']);
+function scopes_of(
+	visits: ReadonlyArray<{ n: Node; up: Node | null }>,
+	parent: Parents
+): Map<Node, Set<string>> {
+	const scopes = new Map<Node, Set<string>>();
+	const put = (scope: Node | null, names: readonly string[]): void => {
+		if (scope === null) return;
+		let s = scopes.get(scope);
+		if (s === undefined) scopes.set(scope, (s = new Set()));
+		for (const x of names) s.add(x);
+	};
+	const program = visits[0]?.n ?? null;
+	for (const { n } of visits) {
+		if (n.declare === true) continue;
+		switch (n.type) {
+			case 'VariableDeclaration': {
+				const at =
+					n.kind === 'var'
+						? (nearest(n, FUNCTIONS, parent) ?? program)
+						: nearest(n, BLOCKS, parent);
+				for (const d of n.declarations as Node[]) put(at, bound_names(d.id as Node));
+				break;
+			}
+			case 'FunctionDeclaration':
+			case 'ClassDeclaration':
+				if (n.id) put(nearest(n, BLOCKS, parent), bound_names(n.id as Node));
+				for (const q of (n.params as Node[] | undefined) ?? []) put(n, bound_names(q));
+				break;
+			case 'FunctionExpression':
+			case 'ClassExpression':
+				if (n.id) put(n, bound_names(n.id as Node));
+				for (const q of (n.params as Node[] | undefined) ?? []) put(n, bound_names(q));
+				break;
+			case 'ArrowFunctionExpression':
+				for (const q of n.params as Node[]) put(n, bound_names(q));
+				break;
+			case 'CatchClause':
+				put(n, bound_names(n.param as Node | null));
+				break;
+			case 'ImportDeclaration':
+				for (const sp of n.specifiers as Node[]) put(program, [ident(sp.local as Node)]);
+				break;
+			case 'TSImportEqualsDeclaration':
+				put(program, [ident(n.id as Node)]);
+				break;
+		}
+	}
+	return scopes;
+}
+
+/** Whether the reference `n` to `name` is to a local some scope around it declares. */
+function is_local(n: Node, name: string, parent: Parents, scopes: Map<Node, Set<string>>): boolean {
+	for (let p = parent.get(n); p !== undefined; p = parent.get(p.node))
+		if (scopes.get(p.node)?.has(name) === true) return true;
+	return false;
+}
+
+/** Whether `n` sits inside a function that is not an arrow (its own `arguments`). */
+function in_function(n: Node, parent: ReadonlyMap<Node, { node: Node; key: string }>): boolean {
+	for (let p = parent.get(n); p !== undefined; p = parent.get(p.node))
+		if (p.node.type === 'FunctionDeclaration' || p.node.type === 'FunctionExpression') return true;
+	return false;
+}
+
+/** The names a file gives to what it loads from `node:module`. */
+interface LoaderNames {
+	/** Names bound to `createRequire` itself. */
+	readonly makers: ReadonlySet<string>;
+	/** Names bound to the `node:module` namespace. */
+	readonly spaces: ReadonlySet<string>;
+}
+
+/**
+ * The names a file proves come from `node:module` (or `module`): `makers`, bound to
+ * `createRequire` by a named import (under any local name) or a pattern of `createRequire` keys
+ * only on `require('module')` or `await import('module')`; `spaces`, bound to the namespace by a
+ * default or namespace import, `import M = require('module')`, or a plain binding of
+ * `require('module')` or `await import('module')`. Nothing else counts as node:module.
+ */
+function loader_names(program: Node): LoaderNames {
+	const makers = new Set<string>();
 	const spaces = new Set<string>();
-	const is_module = (v: unknown): boolean => v === 'module' || v === 'node:module';
 	walk(program, (n) => {
 		if (n.type === 'ImportDeclaration') {
-			if (!is_module((n.source as Node).value)) return;
+			if (n.importKind === 'type' || !is_module((n.source as Node).value)) return;
 			for (const sp of n.specifiers as Node[]) {
 				const local = ident(sp.local as Node);
 				if (sp.type === 'ImportSpecifier') {
 					const imported = sp.imported as Node & { name?: string; value?: string };
-					if ((imported.name ?? imported.value) === 'createRequire') makers.add(local);
+					if (sp.importKind !== 'type' && (imported.name ?? imported.value) === 'createRequire')
+						makers.add(local);
 				} else spaces.add(local);
 			}
-		} else if (n.type === 'ObjectPattern') {
-			for (const p of n.properties as Node[]) {
-				if (p.type !== 'Property' || p_key(p) !== 'createRequire') continue;
-				let v = p.value as Node;
-				if (v.type === 'AssignmentPattern') v = v.left as Node;
-				if (v.type === 'Identifier') makers.add(ident(v));
-			}
-		} else if (n.type === 'VariableDeclarator' && (n.id as Node).type === 'Identifier') {
-			let init = unwrap(n.init as Node | null);
-			if (init?.type === 'AwaitExpression') init = unwrap(init.argument as Node);
-			if (init === null) return;
-			const spec =
-				init.type === 'ImportExpression'
-					? literal(init.source as Node)
-					: init.type === 'CallExpression' &&
-						  (init.callee as Node).type === 'Identifier' &&
-						  ident(init.callee as Node) === 'require'
-						? literal((init.arguments as Node[])[0])
-						: null;
-			if (is_module(spec)) spaces.add(ident(n.id as Node));
+		} else if (n.type === 'TSImportEqualsDeclaration') {
+			const ref = n.moduleReference as Node;
+			if (
+				n.importKind !== 'type' &&
+				ref.type === 'TSExternalModuleReference' &&
+				is_module(literal(ref.expression as Node))
+			)
+				spaces.add(ident(n.id as Node));
+		} else if (n.type === 'VariableDeclarator') {
+			const init = unwrap(n.init as Node | null);
+			if (init === null || !is_module_source(init)) return;
+			const id = n.id as Node;
+			if (id.type === 'Identifier') spaces.add(ident(id));
+			else for (const k of maker_pattern(id) ?? []) makers.add(k);
 		}
 	});
 	return { makers, spaces };
+}
+
+/**
+ * The local names of a pattern whose keys are all `createRequire` (`{ createRequire: cr }`), or
+ * null for any other pattern (another key, a computed key, a rest element).
+ */
+function maker_pattern(id: Node): string[] | null {
+	if (id.type !== 'ObjectPattern') return null;
+	const out: string[] = [];
+	for (const p of id.properties as Node[]) {
+		if (p.type !== 'Property' || p.computed === true || p_key(p) !== 'createRequire') return null;
+		let v = p.value as Node;
+		if (v.type === 'AssignmentPattern') v = v.left as Node;
+		if (v.type !== 'Identifier') return null;
+		out.push(ident(v));
+	}
+	return out;
+}
+
+/**
+ * Whether `n` loads `node:module` itself: `require('module')` or `await import('module')` (either
+ * spelling, in parentheses or not).
+ */
+function is_module_source(n: Node): boolean {
+	let e = unwrap(n)!;
+	if (e.type === 'AwaitExpression') {
+		e = unwrap(e.argument as Node)!;
+		return e.type === 'ImportExpression' && is_module(literal(e.source as Node));
+	}
+	const callee = e.type === 'CallExpression' ? unwrap(e.callee as Node) : null;
+	return (
+		callee?.type === 'Identifier' &&
+		ident(callee) === 'require' &&
+		is_module(literal((e.arguments as Node[])[0]))
+	);
 }
 
 /** A non-computed key's name, or a string literal key. */
@@ -432,47 +869,16 @@ function is_reference(
 }
 
 /**
- * Whether `n` is a module object whose `.require` loads: `module` (`own`: it resolves from this
- * file), or `require.main`, `module.parent`, `process.mainModule` and a `node:module`
- * `.prototype` (`foreign`: they resolve from another module). Null for anything else.
+ * A call of `createRequire` proven to come from node:module: by a name `loader_names` found, or
+ * as `.createRequire(...)` of a namespace name or of `require('module')` / `await import('module')`.
  */
-function is_module_object(n: Node, spaces: ReadonlySet<string>): 'own' | 'foreign' | null {
-	if (n.type === 'Identifier') return ident(n) === 'module' ? 'own' : null;
-	if (n.type !== 'MemberExpression') return null;
-	const o = unwrap(n.object as Node)!;
-	const p = prop_name(n);
-	if (o.type !== 'Identifier') {
-		return p === 'prototype' && is_module_class(o, spaces) ? 'foreign' : null;
-	}
-	const name = ident(o);
-	if (
-		(name === 'require' && p === 'main') ||
-		(name === 'module' && p === 'parent') ||
-		(name === 'process' && p === 'mainModule') ||
-		(p === 'prototype' && spaces.has(name))
-	)
-		return 'foreign';
-	return null;
-}
-
-/** `Module` itself: a `node:module` namespace name, or `module.constructor`. */
-function is_module_class(n: Node, spaces: ReadonlySet<string>): boolean {
-	if (n.type === 'Identifier') return spaces.has(ident(n));
-	const o = unwrap((n.object as Node | undefined) ?? null);
-	return (
-		n.type === 'MemberExpression' &&
-		o?.type === 'Identifier' &&
-		ident(o) === 'module' &&
-		prop_name(n) === 'constructor'
-	);
-}
-
-/** A call of `createRequire`: by one of its `names`, or as `<anything>.createRequire(...)`. */
-function is_maker_call(n: Node, names: ReadonlySet<string>): boolean {
+function is_maker_call(n: Node, names: LoaderNames): boolean {
 	if (n.type !== 'CallExpression') return false;
 	const c = unwrap(n.callee as Node)!;
-	if (c.type === 'Identifier') return names.has((c as Node & { name: string }).name);
-	return c.type === 'MemberExpression' && prop_name(c) === 'createRequire';
+	if (c.type === 'Identifier') return names.makers.has(ident(c));
+	if (c.type !== 'MemberExpression' || prop_name(c) !== 'createRequire') return false;
+	const o = unwrap(c.object as Node)!;
+	return (o.type === 'Identifier' && names.spaces.has(ident(o))) || is_module_source(o);
 }
 
 /**

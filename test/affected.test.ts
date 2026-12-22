@@ -776,7 +776,7 @@ test('a require made by a createRequire imported from node:module is read as req
 			"createRequire(import.meta.url)('./c.cjs');",
 			'req(name);',
 			'const r2 = req;',
-			"const other = createRequire('/elsewhere/');",
+			"const other = cr('/elsewhere/');",
 			"other('./d.cjs');",
 			'const q = require;',
 			'use(createRequire(import.meta.url));',
@@ -1577,7 +1577,16 @@ test('the require reader reads a direct call of require and of a proven createRe
 		'globalThis.__sink = 1;',
 		'if (x instanceof Function) {}',
 		'const n = x.constructor.name;',
-		'function f() { return arguments[0]; }'
+		'function f() { return arguments[0]; }',
+		"require('module');",
+		"const rs = createRequire('/elsewhere/').resolve('x');",
+		'if (a instanceof b.constructor) {}',
+		'Foo.prototype.constructor = Foo;',
+		'for (const module of list) use(module.id);',
+		'function g(process, global) { return [process.mainModule, global.process]; }',
+		'function h() { if (x) { var eval = 1; } return eval; }',
+		'try {} catch (Function) { Function(1); }',
+		'const arrow = (require) => require(name);'
 	];
 	const r = imports_of('x.ts', [...read, ...quiet].join('\n') + '\n');
 	assert.deepEqual(
@@ -1592,7 +1601,8 @@ test('the require reader reads a direct call of require and of a proven createRe
 test('the require reader makes unknown each use of the loader roots it does not allow, one line each', () => {
 	const head = [
 		"import { createRequire } from 'node:module';",
-		'const req = createRequire(import.meta.url);'
+		'const req = createRequire(import.meta.url);',
+		'declare const process: { mainModule: unknown };'
 	];
 	const blind_forms = [
 		'delete require.cache[k];',
@@ -1615,7 +1625,16 @@ test('the require reader makes unknown each use of the loader roots it does not 
 		'Function.prototype.constructor("1");',
 		"x.constructor('1');",
 		"import { isBuiltin } from 'node:module';",
-		'export { createRequire };'
+		'export { createRequire };',
+		'const mk = createRequire;',
+		"x.require.call(null, './a.cjs');",
+		"obj.createRequire(import.meta.url)('./x.cjs');",
+		"x.constructor.call(null, '1');",
+		'{ const module = 1; } module.id;',
+		"import('node:module').then((m) => m.Module._load('./a.cjs'));",
+		"const M2 = req('module');",
+		"const mk2 = require('module').createRequire;",
+		'const { mainModule: mm2 } = process;'
 	];
 	const r = imports_of('x.ts', [...head, ...blind_forms].join('\n') + '\n');
 	const first = head.length + 1;
@@ -1623,5 +1642,11 @@ test('the require reader makes unknown each use of the loader roots it does not 
 		r.blind.map((b) => b.line),
 		blind_forms.map((_, i) => first + i),
 		JSON.stringify(r.blind)
+	);
+	// a createRequire that is not proven, or from another path, reads nothing
+	assert.deepEqual(
+		r.imports.filter((i) => i.specifier.startsWith('.')),
+		[],
+		JSON.stringify(r.imports)
 	);
 });
