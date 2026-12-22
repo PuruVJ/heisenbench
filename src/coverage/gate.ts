@@ -255,8 +255,13 @@ export interface GateResult {
 	/** Unmeasured on the base already: listed, not failed. */
 	old_unmeasured: MeasuredFunction[];
 	exempted: Array<MeasuredFunction & { exemption: string }>;
-	/** Exemptions that name no unmeasured function any more (measured now, or gone). */
-	stale_exemptions: Exemption[];
+	/** Exemptions that cover no unmeasured function, split by why. */
+	exemptions: {
+		/** They name functions of the tree, and every one is measured now: remove them. */
+		measured: Exemption[];
+		/** They name no function of the tree (a typo, or the function is gone). */
+		unmatched: Exemption[];
+	};
 	/** New files nothing could read: their functions are unknown, so the gate cannot pass. */
 	unreadable: Array<{ file: string; error: string }>;
 	/** Functions with a complexity contract and no measurement source: these fail the gate too. */
@@ -307,7 +312,7 @@ export function gate(
 		new_unmeasured: [],
 		old_unmeasured: [],
 		exempted: [],
-		stale_exemptions: [],
+		exemptions: { measured: [], unmatched: [] },
 		unreadable: [...(o.unreadable ?? [])],
 		unmeasured_contracts: [],
 		pass: true
@@ -327,7 +332,19 @@ export function gate(
 		} else if (on_base(f)) out.old_unmeasured.push(f);
 		else out.new_unmeasured.push(f);
 	}
-	out.stale_exemptions = exemptions.filter((e) => !used.has(e.id));
+	// every id an exemption can name: a function of the tree, or its place (an outer function is
+	// in the tree itself). @why a typo and a win read the same in one list (test: gate.test.ts ›
+	// the gate tells an exemption that names no function from one whose function is measured now)
+	const named = new Set<string>();
+	for (const f of head) {
+		named.add(f.id);
+		named.add(context_path(f.id));
+	}
+	for (const e of exemptions) {
+		if (used.has(e.id)) continue;
+		if (named.has(e.id)) out.exemptions.measured.push(e);
+		else out.exemptions.unmatched.push(e);
+	}
 	out.pass =
 		out.new_unmeasured.length === 0 &&
 		out.unreadable.length === 0 &&
@@ -386,9 +403,14 @@ export function render_gate(g: GateResult, o: { top?: number } = {}): string {
 		for (const u of g.unreadable) out.push(`- ${code(u.file)}: ${cell(u.error)}`);
 		out.push('');
 	}
-	if (g.stale_exemptions.length > 0) {
-		out.push('Exemptions that no longer apply (measured now, or gone):', '');
-		for (const e of g.stale_exemptions) out.push(`- \`${e.id}\``);
+	if (g.exemptions.unmatched.length > 0) {
+		out.push('Exemptions that name no function (a typo, or the function is gone):', '');
+		for (const e of g.exemptions.unmatched) out.push(`- ${code(e.id)}`);
+		out.push('');
+	}
+	if (g.exemptions.measured.length > 0) {
+		out.push('Exemptions of functions that are measured now (remove them):', '');
+		for (const e of g.exemptions.measured) out.push(`- ${code(e.id)}`);
 		out.push('');
 	}
 	if (g.old_unmeasured.length > 0) {

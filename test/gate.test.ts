@@ -122,7 +122,7 @@ test('sources and the gate: only new unmeasured functions fail; exemptions need 
 		['arrow', 'arrow > map:0']
 	);
 	assert.deepEqual(
-		g.stale_exemptions.map((e) => e.id),
+		g.exemptions.unmatched.map((e) => e.id),
 		[m + 'gone']
 	);
 	assert.deepEqual(g.old_unmeasured.map((f) => f.path).sort(), ['later', 'nothing']);
