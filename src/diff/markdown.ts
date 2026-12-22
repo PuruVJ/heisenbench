@@ -109,7 +109,31 @@ function package_table(d: DiffResult, cases: ReadonlySet<string>): string[] {
 
 /** The Heisenbench section of the PR comment. */
 export function render_markdown(d: DiffResult): string {
-	const lines: string[] = [SECTION_MARKER, '### Heisenbench: steps per function', ''];
+	return markdown_blocks(d)
+		.flatMap((b) => b.lines)
+		.join('\n');
+}
+
+/**
+ * The parts of the section, in the order {@link render_markdown} joins them (its lines are these
+ * blocks' lines, one after another): `title` (the marker and the heading), `changes` (the notes on
+ * environment and prices, the summary, the case and function tables), `where` (the lines), `packages`, `measure` (bytes,
+ * leaks, time) and `notes` (unstable, failed, renamed, not run, new and removed cases). A block
+ * with nothing to say has no lines. `pr` caps a section by leaving whole blocks out.
+ */
+export type MarkdownBlockName = 'title' | 'changes' | 'where' | 'packages' | 'measure' | 'notes';
+
+/** One part of the section: see {@link MarkdownBlockName}. */
+export interface MarkdownBlock {
+	readonly name: MarkdownBlockName;
+	readonly lines: readonly string[];
+}
+
+/** The section as blocks (see {@link MarkdownBlockName}). */
+export function markdown_blocks(d: DiffResult): MarkdownBlock[] {
+	const lines: string[] = [];
+	const where_lines: string[] = [];
+	let package_lines: string[] = [];
 	// Elision qualifies bytes only: a function whose steps changed always shows.
 	const flagged = d.changes.filter((c) => c.findings.some(shown));
 	const ns_of = (c: FunctionChange) => d.measure?.ns[`${c.case} > ${c.module} > ${c.function}`];
@@ -144,7 +168,7 @@ export function render_markdown(d: DiffResult): string {
 		for (const c of sorted.slice(0, MAX_ROWS)) lines.push(change_row(c, ns_of(c), model_of(c)));
 		if (sorted.length > MAX_ROWS)
 			lines.push('', `${sorted.length - MAX_ROWS} more changed functions are in the JSON result.`);
-		lines.push(
+		where_lines.push(
 			'',
 			'<details><summary>Where</summary>',
 			'',
@@ -163,32 +187,39 @@ export function render_markdown(d: DiffResult): string {
 			}
 		}
 		const where = [...rows].map(([cells, cases]) => `| ${cases_cell(cases)} | ${cells}`);
-		lines.push(...where.slice(0, MAX_ROWS));
+		where_lines.push(...where.slice(0, MAX_ROWS));
 		if (where.length > MAX_ROWS)
-			lines.push('', `${where.length - MAX_ROWS} more lines are in the JSON result.`);
-		lines.push('', '</details>', '');
-		lines.push(...package_table(d, new Set(flagged.map((c) => c.case))));
+			where_lines.push('', `${where.length - MAX_ROWS} more lines are in the JSON result.`);
+		where_lines.push('', '</details>', '');
+		package_lines = package_table(d, new Set(flagged.map((c) => c.case)));
 	}
-	lines.push(...render_measure(d));
+	const notes: string[] = [];
 	if (d.unstable.length > 0) {
-		lines.push(
+		notes.push(
 			`**Unstable** (counts differ between two identical runs): ${d.unstable.map(code).join(', ')}`,
 			''
 		);
 	}
-	if (d.failed.length > 0) lines.push(`**Failed**: ${d.failed.map(code).join(', ')}`, '');
+	if (d.failed.length > 0) notes.push(`**Failed**: ${d.failed.map(code).join(', ')}`, '');
 	if (d.renames.length > 0) {
-		lines.push(
+		notes.push(
 			`Renamed: ${d.renames.map((r) => `${code(r.from)} → ${code(r.to)}`).join(', ')}`,
 			''
 		);
 	}
-	lines.push(...not_run_lines(d));
+	notes.push(...not_run_lines(d));
 	if (d.missing.base.length > 0)
-		lines.push(`New cases: ${d.missing.base.map(code).join(', ')}`, '');
+		notes.push(`New cases: ${d.missing.base.map(code).join(', ')}`, '');
 	if (d.missing.pr.length > 0)
-		lines.push(`Removed cases: ${d.missing.pr.map(code).join(', ')}`, '');
-	return lines.join('\n');
+		notes.push(`Removed cases: ${d.missing.pr.map(code).join(', ')}`, '');
+	return [
+		{ name: 'title', lines: [SECTION_MARKER, '### Heisenbench: steps per function', ''] },
+		{ name: 'changes', lines },
+		{ name: 'where', lines: where_lines },
+		{ name: 'packages', lines: package_lines },
+		{ name: 'measure', lines: render_measure(d) },
+		{ name: 'notes', lines: notes }
+	];
 }
 
 /** Cases the summary and the case table show at most. */

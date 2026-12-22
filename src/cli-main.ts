@@ -5,7 +5,7 @@ import { send_result } from './api/channel.ts';
 import type { Command, FoundConfig } from './config.ts';
 import { UsageError } from './usage.ts';
 import { write_json } from './json-out.ts';
-import { read_report } from './report-file.ts';
+import { append_cases, read_report } from './report-file.ts';
 import { run_benches } from './runner.ts';
 import { diff_reports } from './diff/index.ts';
 import { render_markdown } from './diff/markdown.ts';
@@ -458,27 +458,11 @@ async function preload(files: readonly string[], config: FoundConfig | null): Pr
  * one that file would not have, so the earlier report's value stays.
  */
 function append_report(out: string, now: Report): void {
-	const before = read_report(out);
-	if (before.git.sha !== now.git.sha || before.prices.hash !== now.prices.hash)
+	const merged = append_cases(read_report(out), now);
+	if (merged === null)
 		throw new UsageError(
 			`--append: ${out} was counted at another commit or with other prices (it is left as it was); count both runs at one commit`
 		);
-	const names = new Set(now.cases.map((c) => c.name));
-	const files = new Set([
-		...now.cases.map((c) => c.file),
-		...(now.load_errors ?? []).map((e) => e.file)
-	]);
-	const load_errors = [
-		...(before.load_errors ?? []).filter((e) => !files.has(e.file)),
-		...(now.load_errors ?? [])
-	];
-	const merged: Report = {
-		...before,
-		...(Object.fromEntries(Object.entries(now).filter(([, v]) => v !== undefined)) as Report),
-		cases: [...before.cases.filter((c) => !names.has(c.name)), ...now.cases]
-	};
-	if (load_errors.length > 0) merged.load_errors = load_errors;
-	else delete merged.load_errors;
 	write_json(out, merged);
 	if (SUPERVISED !== 'file') console.log(`appended to ${out}: ${merged.cases.length} cases in all`);
 }
