@@ -765,7 +765,7 @@ test('a shallow clone without the merge base says to fetch more history', () => 
 	);
 });
 
-test('a require made by createRequire, and module.require, are read as require; one that cannot be read is unknown', () => {
+test('a require made by a createRequire imported from node:module is read as require; module.require, an unimported createRequire and one that cannot be read are unknown', () => {
 	const r = imports_of(
 		'x.ts',
 		[
@@ -786,13 +786,11 @@ test('a require made by createRequire, and module.require, are read as require; 
 	);
 	assert.deepEqual(r.imports, [
 		{ specifier: 'node:module', line: 1, kind: 'import' },
-		{ specifier: './a.cjs', line: 3, kind: 'require' },
-		{ specifier: './b.cjs', line: 4, kind: 'require' },
-		{ specifier: './c.cjs', line: 5, kind: 'require' }
+		{ specifier: './a.cjs', line: 3, kind: 'require' }
 	]);
 	assert.deepEqual(
 		r.blind.map((b) => b.line),
-		[6, 7, 9, 10, 11]
+		[4, 5, 6, 7, 9, 10, 11]
 	);
 
 	const dir = repo(
@@ -808,7 +806,14 @@ test('a require made by createRequire, and module.require, are read as require; 
 		{ 'src/x.cjs': 'module.exports = 2;\n', 'src/y.cjs': 'module.exports = 2;\n' }
 	);
 	const c = compute_affected(input(dir));
-	assert.deepEqual(states(c), { 'bench/a.bench.ts': 'affected', 'bench/b.bench.ts': 'affected' });
+	assert.deepEqual(states(c), { 'bench/a.bench.ts': 'affected', 'bench/b.bench.ts': 'unknown' });
+	assert.deepEqual(bench(c, 'bench/b.bench.ts').reasons[0], {
+		kind: 'unknown',
+		chain: ['bench/b.bench.ts', 'src/m.cjs'],
+		file: 'src/m.cjs',
+		line: 1,
+		why: 'a .require() or ._load() of a module object: what it loads is not seen'
+	});
 	assert.deepEqual(bench(c, 'bench/a.bench.ts').reasons[0]!.chain, [
 		'bench/a.bench.ts',
 		'src/x.cjs'
@@ -1277,8 +1282,7 @@ test('every require form that is not a direct call of a literal is unknown, with
 		"require.resolve.paths('./q.cjs');",
 		"if (typeof require === 'function') {}",
 		'if (require.main === module) {}',
-		'delete require.cache[k];',
-		"const o = { require: 1 }; o.require; config.require('x');",
+		'const o = { require: 1 }; o.require;',
 		'function own(require) { return 1; }'
 	];
 	const head = [
@@ -1442,6 +1446,179 @@ test('node:module bound by require or import() is the module namespace: Module._
 	];
 	const r = imports_of('x.ts', [...head, ...quiet, ...blind_forms].join('\n') + '\n');
 	const first = head.length + quiet.length + 1;
+	assert.deepEqual(
+		r.blind.map((b) => b.line),
+		blind_forms.map((_, i) => first + i),
+		JSON.stringify(r.blind)
+	);
+});
+
+test('a preload a config in a subdirectory names outside the repository is named from the top of the repository', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'app/heisenbench.config.ts': CONFIG,
+			'app/bench/a.bench.ts': 'export {};\n'
+		},
+		{
+			'app/heisenbench.config.ts':
+				"export default { benches: ['bench/*.bench.ts'], import: ['../../up.ts'] };\n"
+		}
+	);
+	commit(dir, { 'other.txt': 'x\n' });
+	const r = compute_affected({
+		dir: join(dir, 'app'),
+		base: 'HEAD~1',
+		head: 'HEAD'
+	});
+	assert.deepEqual(bench(r, 'app/bench/a.bench.ts').reasons, [
+		{
+			kind: 'unknown',
+			chain: ['app/bench/a.bench.ts', '../up.ts'],
+			file: '../up.ts',
+			line: 1,
+			why: 'a preload the config names, outside the repository'
+		}
+	]);
+});
+
+/**
+ * Bench bodies that really load lib/a.cjs (which requires lib/b.cjs) in a form the require
+ * reader does not read. Each must make its bench unknown: the round 3 review's cases, then other
+ * ways to reach the module loader or run code made from a string.
+ */
+const HIDDEN_LOADS: Record<string, string> = {
+	'module-import-load': "import { Module } from 'node:module';\nModule._load('../lib/a.cjs');\n",
+	'module-require-load': "require('module')._load('../lib/a.cjs');\n",
+	'module-require-class-load': "require('module').Module._load('../lib/a.cjs');\n",
+	'builtin-load': "process.getBuiltinModule('module')._load('../lib/a.cjs');\n",
+	'import-default-load':
+		"const m = await import('node:module');\nm.default._load('../lib/a.cjs');\n",
+	'named-load': "import { _load } from 'node:module';\n_load('../lib/a.cjs');\n",
+	'prototype-require':
+		"import { Module } from 'node:module';\nModule.prototype.require.call(module, '../lib/a.cjs');\n",
+	'builtin-key':
+		"const k = 'createRequire';\nprocess.getBuiltinModule('module')[k](import.meta.url)('../lib/a.cjs');\n",
+	'require-key': "const k = 'createRequire';\nrequire('module')[k](__filename)('../lib/a.cjs');\n",
+	'pattern-key':
+		"const k = 'createRequire';\nconst { [k]: cr } = require('module');\ncr(__filename)('../lib/a.cjs');\n",
+	'main-value': "const m = require.main;\nm.require('../lib/a.cjs');\n",
+	'cache-value': "Object.values(require.cache)[0].require('../lib/a.cjs');\n",
+	'module-alias': "const mm = module;\nmm.require('../lib/a.cjs');\n",
+	'module-pattern': "const { require: r } = module;\nr('../lib/a.cjs');\n",
+	'process-pattern': "const { mainModule } = process;\nmainModule.require('../lib/a.cjs');\n",
+	'global-process': "globalThis.process.mainModule.require('../lib/a.cjs');\n",
+	'eval-code': 'eval("require(\'../lib/a.cjs\')");\n',
+	'eval-value': "eval('require')('../lib/a.cjs');\n",
+	'indirect-eval': '(0, eval)("process.mainModule.require(\'../lib/a.cjs\')");\n',
+	'new-function': 'new Function("return require(\'../lib/a.cjs\')")();\n',
+	'constructor-chain':
+		'({}).constructor.constructor("return process")().mainModule.require(\'../lib/a.cjs\');\n',
+	'process-chain':
+		"const p = process.once('exit', () => {});\nconst { mainModule: mm } = p;\nconst { require: r } = mm;\nr('../lib/a.cjs');\n",
+	'global-key': "const k = 'process';\nglobalThis[k].getBuiltinModule('module');\n",
+	vm: "import vm from 'node:vm';\nvm.runInThisContext(\"process.mainModule.require('../lib/a.cjs')\");\n",
+	arguments: "const r = arguments[1];\nr('../lib/a.cjs');\n",
+	'module-reexport': "export { Module } from 'node:module';\n",
+	'loose-maker': "const k = { createRequire };\nk.createRequire(import.meta.url)('../lib/a.cjs');\n"
+};
+
+test('the require reader is an allow list: every form it does not read as require, or know loads nothing, makes the bench unknown with the file and line', () => {
+	const base: Record<string, string> = {
+		'package.json': PKG,
+		'lib/a.cjs': "require('./b.cjs');\n",
+		'lib/b.cjs': 'module.exports = 1;\n'
+	};
+	for (const [k, v] of Object.entries(HIDDEN_LOADS)) base[`bench/${k}.bench.ts`] = v;
+	const dir = repo(base, { 'lib/b.cjs': 'module.exports = 2;\n' });
+	const c = compute_affected(input(dir));
+	const wrong = Object.keys(HIDDEN_LOADS).filter((k) => {
+		const b = bench(c, `bench/${k}.bench.ts`);
+		const why = b.reasons[0];
+		return !(b.state === 'unknown' && why?.kind === 'unknown' && why.file === b.file);
+	});
+	assert.deepEqual(wrong, []);
+	assert.equal(c.complete, false);
+	// each one names the line of the load it cannot read
+	for (const [k, v] of Object.entries(HIDDEN_LOADS)) {
+		const r = imports_of(`bench/${k}.bench.ts`, v);
+		assert.ok(r.blind.length > 0, `${k}: ${JSON.stringify(r)}`);
+	}
+});
+
+test('the require reader reads a direct call of require and of a proven createRequire, and keeps quiet only on forms that load nothing', () => {
+	const read = [
+		"require('./a.cjs');",
+		'require(`./b.cjs`);',
+		"require?.('./c.cjs');",
+		"import { createRequire } from 'node:module';",
+		'const req = createRequire(import.meta.url);',
+		"req('./d.cjs');",
+		"import * as m from 'node:module';",
+		"m.createRequire(import.meta.url)('./e.cjs');",
+		"require('module').createRequire(__filename)('./f.cjs');",
+		"const { createRequire: cr } = await import('node:module');",
+		"cr(import.meta.url)('./g.cjs');"
+	];
+	const quiet = [
+		"if (typeof require === 'function') {}",
+		"require.resolve('./q.cjs');",
+		"require.resolve.paths('./q.cjs');",
+		'if (require.main === module) {}',
+		"if (typeof require.cache === 'object') {}",
+		'module.exports = { a: 1 };',
+		'module.exports.b = 2;',
+		'exports.c = 3;',
+		"if (typeof module !== 'undefined') {}",
+		'const e = process.env.HOME; process.exitCode = 1; process.stdout.write(e);',
+		"process.on('exit', () => {});",
+		'const { env, argv } = process;',
+		"if (typeof process === 'object') {}",
+		'globalThis.__sink = 1;',
+		'if (x instanceof Function) {}',
+		'const n = x.constructor.name;',
+		'function f() { return arguments[0]; }'
+	];
+	const r = imports_of('x.ts', [...read, ...quiet].join('\n') + '\n');
+	assert.deepEqual(
+		r.imports
+			.filter((i) => i.kind === 'require' && i.specifier.startsWith('./'))
+			.map((i) => i.specifier),
+		['./a.cjs', './b.cjs', './c.cjs', './d.cjs', './e.cjs', './f.cjs', './g.cjs']
+	);
+	assert.deepEqual(r.blind, []);
+});
+
+test('the require reader makes unknown each use of the loader roots it does not allow, one line each', () => {
+	const head = [
+		"import { createRequire } from 'node:module';",
+		'const req = createRequire(import.meta.url);'
+	];
+	const blind_forms = [
+		'delete require.cache[k];',
+		'const c = require.cache;',
+		'const fm = require.main.filename;',
+		'const ex = require.extensions;',
+		"module.require('./a.cjs');",
+		'const p = module.parent;',
+		"config.require('x');",
+		"loader._load('x');",
+		'const env = process;',
+		'process.binding("fs");',
+		"process.on('exit', () => {}).on('x', () => {});",
+		'const { mainModule, ...rest } = process;',
+		'f(module);',
+		'const g = req;',
+		"createRequire('/elsewhere/')('./x.cjs');",
+		'const own = createRequire(import.meta.url).main;',
+		'const t = globalThis.require;',
+		'Function.prototype.constructor("1");',
+		"x.constructor('1');",
+		"import { isBuiltin } from 'node:module';",
+		'export { createRequire };'
+	];
+	const r = imports_of('x.ts', [...head, ...blind_forms].join('\n') + '\n');
+	const first = head.length + 1;
 	assert.deepEqual(
 		r.blind.map((b) => b.line),
 		blind_forms.map((_, i) => first + i),
