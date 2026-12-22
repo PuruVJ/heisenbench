@@ -288,8 +288,21 @@ export function render_gate_report(r: GateReport, o: { top?: number } = {}): str
 		for (const e of r.exemptions.unmatched) out.push(`- ${code(e.id)}`);
 		out.push('');
 	}
+	// listed, never failed (not even with strict): the gate could not read the file to tell
+	if (r.exemptions.unknown.length > 0) {
+		out.push(
+			'Exemptions in files Heisenbench could not read (the gate cannot tell whether they are still needed):',
+			''
+		);
+		for (const e of r.exemptions.unknown)
+			out.push(`- ${code(e.id)}: ${code(e.file)} could not be read`);
+		out.push('');
+	}
 	if (r.exemptions.measured.length > 0) {
-		out.push('Exemptions of functions that are measured now (remove them):', '');
+		out.push(
+			'Exemptions no longer needed: the function is measured now, or a closer exemption covers it (remove them):',
+			''
+		);
 		for (const e of r.exemptions.measured) out.push(`- ${code(e.id)}`);
 		out.push('');
 	}

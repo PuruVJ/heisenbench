@@ -656,7 +656,8 @@ if (!g.pass) console.log(g.markdown); // g.failures, g.new_unmeasured, ... as th
   exemptions that name no function, on bench cases that threw or counted differently on their
   two runs (`stable: false`), on bench files that did not load, and on a test command that
   failed or recorded nothing. An exemption whose function is measured now is listed (remove
-  it), never failed.
+  it), never failed. So is an exemption in a file Heisenbench could not read
+  (`exemptions.unknown`): the gate cannot tell whether it is still needed.
 - It resolves with the report (schema `heisenbench-gate/1`) and its `markdown`, `pass: false`
   included. `out` and `md` (`--out`, `--md`, else `heisenbench-gate.json` and `.md` in
   `outDir`) get the report and the Markdown, each written whole or not at all.

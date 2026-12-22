@@ -349,6 +349,7 @@ export async function gate(options: GateCommandOptions = {}): Promise<GateOutput
 			{
 				renames,
 				unreadable: inv.errors.filter((e) => !base_unreadable.has(e.file)),
+				inventory_errors: inv.errors,
 				contracts: inv.contracts
 			}
 		);
