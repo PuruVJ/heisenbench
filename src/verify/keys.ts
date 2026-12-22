@@ -604,6 +604,7 @@ bench('awaits two setup timers', two, { setup() { const p1 = new Promise((r) => 
 				}
 			).catch(() => {});
 			const r = JSON.parse(readFileSync(out, 'utf8')) as Report;
+			// @why one bench file (lib.bench.ts): its names are its cases
 			const by = new Map(r.cases.map((c) => [c.name, c]));
 			const own = by.get('own');
 			const held = ['setup timer', 'setup read', 'setup sleep', 'teardown timer'];

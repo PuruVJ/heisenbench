@@ -779,6 +779,20 @@ export function diff_growth(
 	pr: GrowthReport,
 	opts: OddsOptions = {}
 ): GrowthDiff {
+	return diff_growth_cases(base, pr, opts).diff;
+}
+
+/**
+ * `diff_growth`, with the base and PR case each finding was read from. A finding names its case
+ * by name alone, and two bench files may each have a case of that name (cases.ts): this says
+ * which one.
+ */
+export function diff_growth_cases(
+	base: GrowthReport,
+	pr: GrowthReport,
+	opts: OddsOptions = {}
+): { diff: GrowthDiff; cases: Map<GrowthFinding, [GrowthCase, GrowthCase]> } {
+	const cases = new Map<GrowthFinding, [GrowthCase, GrowthCase]>();
 	const out: GrowthDiff = {
 		findings: [],
 		better: [],
@@ -788,6 +802,10 @@ export function diff_growth(
 		failed: []
 	};
 	for (const [b, p] of pair_cases(base.cases, pr.cases).pairs) {
+		const find = (f: GrowthFinding) => {
+			out.findings.push(f);
+			cases.set(f, [b, p]);
+		};
 		if (b.error || p.error || !b.class || !p.class) {
 			out.failed.push(b.name);
 			continue;
@@ -812,13 +830,13 @@ export function diff_growth(
 				});
 				continue;
 			}
-			out.findings.push({ case: b.name, base: b.class, pr: p.class, text });
+			find({ case: b.name, base: b.class, pr: p.class, text });
 		} else if (pr_rank < br) {
 			out.better.push({ case: b.name, base: b.class, pr: p.class, text });
 		} else {
 			const added = added_growth(b, p);
 			if (added) {
-				out.findings.push({
+				find({
 					case: b.name,
 					base: b.class,
 					pr: p.class,
@@ -835,7 +853,7 @@ export function diff_growth(
 	}
 	for (const f of [...(base.failed ?? []), ...(pr.failed ?? [])])
 		if (!out.failed.includes(f.file)) out.failed.push(f.file);
-	return out;
+	return { diff: out, cases };
 }
 
 /**

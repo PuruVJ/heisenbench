@@ -5,7 +5,7 @@ import type { Units } from '../units.ts';
 import { load_prices } from '../prices.ts';
 import { load_weights, units_ns } from '../calibrate/weights.ts';
 import type { Weights } from '../calibrate/weights.ts';
-import { diff_growth } from '../growth/index.ts';
+import { diff_growth_cases } from '../growth/index.ts';
 import { recorded_findings } from '../growth/recorded.ts';
 import { context_path } from '../identity.ts';
 import { canonical_function } from './weights.ts';
@@ -285,18 +285,18 @@ export function rank_growth(
 	o: RankOptions = {}
 ): RankedChange[] {
 	if (!base.growth || !pr.growth) return [];
-	const findings = diff_growth(base.growth, pr.growth).findings;
+	const { diff, cases } = diff_growth_cases(base.growth, pr.growth);
 	const traffic = traffic_unit(app);
 	const ctx = cost_context(null, o.requests_per_day);
 	const out: RankedChange[] = [];
-	for (const f of findings) {
-		const p = pr.growth.cases.find((c) => c.name === f.case);
-		const b = base.growth.cases.find((c) => c.name === f.case);
-		const top = p?.top?.[0];
+	for (const f of diff.findings) {
+		// the cases the finding was read from: its own bench file's, not another file's of that name
+		const [b, p] = cases.get(f)!;
+		const top = p.top?.[0];
 		if (!top) continue;
 		const { module, function: fn } = split_id(top.id);
 		const key = canonical_function(module, fn);
-		const twin = b?.top?.find((t) => context_path(t.id) === context_path(top.id));
+		const twin = b.top?.find((t) => context_path(t.id) === context_path(top.id));
 		const ref = twin?.steps[0] ?? 0;
 		const delta = top.steps[0] - ref;
 		const w = traffic ? app?.functions[key]?.[traffic.key] : undefined;

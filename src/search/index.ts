@@ -1,6 +1,7 @@
 import type { BenchCase } from '../bench.ts';
 import { code } from '../md.ts';
 import { Measurer, load_cases } from '../growth/measure.ts';
+import { pair_cases } from '../cases.ts';
 import type { LoadOptions } from '../growth/measure.ts';
 import { clone, input_size } from '../growth/scale.ts';
 import { fit_growth, growth_label, is_superlinear, SUPERLINEAR_POWER } from '../growth/fit.ts';
@@ -837,10 +838,12 @@ export interface SearchFinding {
  */
 export function diff_search(base: SearchReport, pr: SearchReport, flag = 4): SearchFinding[] {
 	const out: SearchFinding[] = [];
-	const by_name = new Map(base.cases.map((c) => [c.name, c]));
+	// each PR case with its own base case: the same bench file and name (cases.ts)
+	const base_of = new Map<SearchCase, SearchCase>();
+	for (const [b, p] of pair_cases(base.cases, pr.cases).pairs) base_of.set(p, b);
 	for (const p of pr.cases) {
 		if (p.error) continue;
-		const b = by_name.get(p.name);
+		const b = base_of.get(p);
 		const base_ratio = b && !b.error ? b.ratio : 1;
 		const steep = (c: SearchCase | undefined) =>
 			!!c && !c.error && (c.finding?.reasons.includes('superlinear') ?? false);

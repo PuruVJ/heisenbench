@@ -297,6 +297,9 @@ export async function blame_regressions(o: BlameOptions): Promise<BlameResult> {
 	const all = units.units.map((u) => u.id);
 	const head_set = new Set(all);
 	const files = [...new Set(o.cases.map((c) => c.file))].sort();
+	// @why a recount picks cases by file and by name apart (the job has no pairs), so it may count
+	// a case of the same name in another of these files too: only time. Every read of a recount
+	// below is by file and name, so that case is never read for this one.
 	const names = [...new Set(o.cases.map((c) => c.name))].sort();
 	log(`blame: ${o.cases.length} case(s), ${all.length} hunk(s) in ${units.paths.length} file(s)`);
 

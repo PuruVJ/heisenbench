@@ -6,6 +6,7 @@ import type { Command, FoundConfig } from './config.ts';
 import { UsageError } from './usage.ts';
 import { write_json } from './json-out.ts';
 import { read_report } from './report-file.ts';
+import { case_key } from './cases.ts';
 import { run_benches } from './runner.ts';
 import { diff_reports } from './diff/index.ts';
 import { render_markdown } from './diff/markdown.ts';
@@ -453,7 +454,8 @@ async function preload(files: readonly string[], config: FoundConfig | null): Pr
 /**
  * `run --append`: the cases of the report already in `out` (the same commit and prices) kept next
  * to this run's (`now`), written to `out`, so a server run and a client run of one commit are one
- * report for `diff`. A case of the same name is this run's; its other sections stay. The same
+ * report for `diff`. A case of the same bench file and name is this run's (another file's case of
+ * that name stays); its other sections stay. The same
  * bytes as writing `now` to `out` and merging the file back: a key `now` holds as undefined is
  * one that file would not have, so the earlier report's value stays.
  */
@@ -463,7 +465,7 @@ function append_report(out: string, now: Report): void {
 		throw new UsageError(
 			`--append: ${out} was counted at another commit or with other prices (it is left as it was); count both runs at one commit`
 		);
-	const names = new Set(now.cases.map((c) => c.name));
+	const keys = new Set(now.cases.map(case_key));
 	const files = new Set([
 		...now.cases.map((c) => c.file),
 		...(now.load_errors ?? []).map((e) => e.file)
@@ -475,7 +477,7 @@ function append_report(out: string, now: Report): void {
 	const merged: Report = {
 		...before,
 		...(Object.fromEntries(Object.entries(now).filter(([, v]) => v !== undefined)) as Report),
-		cases: [...before.cases.filter((c) => !names.has(c.name)), ...now.cases]
+		cases: [...before.cases.filter((c) => !keys.has(case_key(c))), ...now.cases]
 	};
 	if (load_errors.length > 0) merged.load_errors = load_errors;
 	else delete merged.load_errors;
