@@ -1121,7 +1121,7 @@ CHECKS.push(
 		model: 'GateSteps',
 		constants: steps(GATE_STEPS, ['g', 'd']),
 		holds: GATE,
-		states: 99,
+		states: 120,
 		reach: ['NeverResult', 'NeverAborted'],
 		fails: []
 	},
