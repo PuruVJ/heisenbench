@@ -50,22 +50,26 @@ test('CPU per call is read in full when the machine pauses the process between b
 	}
 });
 
-test(
-	'CPU per call is still not read when the calls use too little CPU, once the process had its budget',
-	{
-		timeout: 30_000
-	},
-	async () => {
-		clock.pause_ms = 50;
-		try {
-			// The calls add nothing to the test's clock: never readable, however long it runs.
-			const r = await time_case(
-				{ name: 'free', file: 'paused.bench.ts', fn: () => {} },
-				{ ...OPTIONS, time_ms: 60 }
-			);
-			assert.equal(r.cpu_ns, null);
-		} finally {
-			clock.pause_ms = 0;
-		}
+test('CPU per call is still not read when the calls use too little CPU, once the process had its budget', async () => {
+	clock.pause_ms = 50;
+	try {
+		// The calls add nothing to the test's clock: never readable, however long it runs. Each
+		// uses 50 µs of real CPU, so the budget (20 ms) is spent in some 400 calls. A loop that
+		// never ends never yields to the test's timeout either, so the case stops it itself.
+		let calls = 0;
+		const r = await time_case(
+			{
+				name: 'free',
+				file: 'paused.bench.ts',
+				fn: () => {
+					if (++calls > 100_000) throw new Error('the CPU reading never stopped');
+					burn(50);
+				}
+			},
+			{ ...OPTIONS, time_ms: 60 }
+		);
+		assert.equal(r.cpu_ns, null);
+	} finally {
+		clock.pause_ms = 0;
 	}
-);
+});

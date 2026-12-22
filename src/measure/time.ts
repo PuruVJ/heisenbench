@@ -70,6 +70,18 @@ function cpu_us(): number {
 	return u.user + u.system;
 }
 
+/**
+ * The process's own CPU clock, taken when this module loads, before any bench file can replace
+ * `process.cpuUsage` (the verify keys do, test/time-key). It only bounds how long a CPU reading
+ * may run: the loop runs on it, so it always moves on, whatever clock the calls are read on.
+ */
+const process_cpu_usage = process.cpuUsage.bind(process);
+
+function process_cpu_us(): number {
+	const u = process_cpu_usage();
+	return u.user + u.system;
+}
+
 /** Wall time one CPU batch aims for: long against the clock's tick, short against the budget. */
 const CPU_BATCH_MS = 10;
 /** Contexts set up ahead of one batch, at most (they all live at once). */
@@ -83,6 +95,11 @@ export const CPU_RESOLUTION_US = 20_000;
  * CPU per call (ns), or null when the calls together used too little CPU to read (a cheap call
  * whose setup takes all the time). The calls run in batches whose setups ran before the batch's
  * CPU reading started, so nothing is subtracted: `process.cpuUsage` sees only the calls.
+ *
+ * The batches run for `budget_ms` of wall time, and past it while the reading is still too small
+ * to read and the process has not yet had `budget_ms` of CPU. A loaded machine takes the process
+ * off the CPU for whole wall budgets; it cannot shorten a CPU one. Only calls that stay unreadable
+ * after a full budget of CPU are null.
  */
 async function cpu_per_call(
 	c: BenchCase,
@@ -93,10 +110,20 @@ async function cpu_per_call(
 	const want = Math.ceil((CPU_BATCH_MS * 1e6) / Math.max(mean_ns, 1));
 	const per_batch = Math.max(1, Math.min(c.setup ? CPU_BATCH_CONTEXTS : CPU_BATCH_CALLS, want));
 	const end = performance.now() + budget_ms;
+	const spent_from = process_cpu_us();
 	let cpu = 0;
 	let calls = 0;
 	const ctxs: unknown[] = [];
-	while (calls === 0 || performance.now() < end) {
+	// @why the wall budget alone ends on a loaded machine after a call or two, below what the
+	// clock reads (test: time-cpu-paused.test.ts › CPU per call is read in full when the machine
+	// pauses the process between batches); the CPU budget ends a reading that never gets readable
+	// (test: time-cpu-paused.test.ts › CPU per call is still not read when the calls use too little
+	// CPU, once the process had its budget)
+	while (
+		calls === 0 ||
+		performance.now() < end ||
+		(cpu < CPU_RESOLUTION_US && process_cpu_us() - spent_from < budget_ms * 1e3)
+	) {
 		ctxs.length = 0;
 		if (c.setup) for (let i = 0; i < per_batch; i++) ctxs.push(await c.setup());
 		const t0 = cpu_us();
