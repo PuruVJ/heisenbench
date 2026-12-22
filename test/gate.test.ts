@@ -204,6 +204,49 @@ test('the gate: an old callback is not new when a new one comes before it, or wh
 	assert.equal(place.exempted.length, 2);
 });
 
+test('an exemption that names only a file exempts none of its functions and is listed as naming no function', () => {
+	const root = temp_dir('heisenbench-gate-');
+	write_files(root, { 'p/lib.ts': LIB });
+	const measured = measurement_sources(source_inventory(root, [join(root, 'p/lib.ts')]), new Set());
+	const g = gate(measured, new Set(), [{ id: 'p/lib.ts', reason: 'the whole file' }]);
+	assert.deepEqual(g.exempted, []);
+	assert.equal(g.new_unmeasured.length, measured.length);
+	assert.equal(g.pass, false);
+	assert.deepEqual(
+		g.exemptions.unmatched.map((e) => e.id),
+		['p/lib.ts']
+	);
+	// the same file's function and its nested closure are still exempt by the function's name
+	const fn = gate(measured, new Set(), [{ id: 'p/lib.ts > arrow', reason: 'startup' }]);
+	assert.deepEqual(
+		fn.exempted.map((f) => context_path(f.path)),
+		['arrow', 'arrow > map:0']
+	);
+});
+
+test('the gate refuses two exemptions with the same id, and names the id', () => {
+	const root = temp_dir('heisenbench-gate-');
+	write_files(root, { 'p/lib.ts': LIB });
+	const measured = measurement_sources(source_inventory(root, [join(root, 'p/lib.ts')]), new Set());
+	const twice = (b: { reason: string; nested?: boolean }) => () =>
+		gate(measured, new Set(), [
+			{ id: 'p/lib.ts > arrow', reason: 'startup' },
+			{ id: 'p/lib.ts > arrow', ...b }
+		]);
+	const message = /two exemptions name "p\/lib\.ts > arrow"/;
+	// a different `nested` or reason would be dropped without a word; the same one is still a mistake
+	assert.throws(twice({ reason: 'startup', nested: false }), message);
+	assert.throws(twice({ reason: 'another reason' }), message);
+	assert.throws(twice({ reason: 'startup' }), message);
+	// different ids in one list are fine
+	assert.doesNotThrow(() =>
+		gate(measured, new Set(), [
+			{ id: 'p/lib.ts > arrow', reason: 'startup' },
+			{ id: 'p/lib.ts > nothing', reason: 'unused' }
+		])
+	);
+});
+
 test('merge_records: one record per function, samples deduplicated, conflicts counted', () => {
 	const a = rec('m > f', 2);
 	const b = rec('m > f', 3);
