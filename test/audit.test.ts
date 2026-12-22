@@ -290,6 +290,53 @@ test('audit: a case the engine explains case-wide by exactly EXPLAINED is not a 
 	assert.equal(audit_case(page(past), prices.prices).suspect?.kind, 'dyn.string_char');
 });
 
+test('audit: a case the constant explains in one round and the engine in another says which, not null', () => {
+	// Constructed: no real case has been seen to reach this (#83). Joins, three rounds.
+	// Round a is round c with its 1x timed 5x slow: only a cost per call explains it, and it
+	// abstains. Round b only the engine explains; b and c both blame the joins. Per round, the
+	// better of the two leaves at most EXPLAINED in a and b, so the case-wide check drops the
+	// finding. But each model on its own leaves more than EXPLAINED in two rounds of three: a
+	// verdict read from the two medians apart saw no reason, and the case said nothing.
+	const units = SIZES.map((k) => ({ ...ops(k, OPS), 'dyn.string_char': 1200 * k * k }));
+	const steps = units.map((u) =>
+		[...kind_steps(u, prices.prices).values()].reduce((a, b) => a + b, 0)
+	);
+	const b = [1477, 14193, 190428];
+	const c = [2069, 22392, 205394];
+	const a = [c[0] * 5, c[1], c[2]];
+	const ratios = (ns: number[]): { constant: number; engine: number } => {
+		const rss0 = fit_relative(
+			steps.map((s) => [s]),
+			ns
+		).rss;
+		return {
+			constant:
+				fit_relative(
+					steps.map((s) => [1, s]),
+					ns
+				).rss / rss0,
+			engine: fit_engine(steps, ns).rss / rss0
+		};
+	};
+	const [ra, rb, rc] = [a, b, c].map(ratios);
+	assert.ok(ra.constant <= EXPLAINED && ra.engine > EXPLAINED, JSON.stringify(ra));
+	assert.ok(rb.engine <= EXPLAINED && rb.constant > EXPLAINED, JSON.stringify(rb));
+	assert.ok(rc.constant > EXPLAINED && rc.engine > EXPLAINED, JSON.stringify(rc));
+	const page = (rounds: number[][]): AuditInput => ({
+		file: 'synthetic.bench.ts',
+		name: 'page: constant in one round, engine in another',
+		sizes: SIZES,
+		units,
+		rounds
+	});
+	// Rounds b and c alone agree on the joins: there is a finding to drop.
+	assert.equal(audit_case(page([b, c]), prices.prices).suspect?.kind, 'dyn.string_char');
+	const got = audit_case(page([a, b, c]), prices.prices);
+	assert.equal(got.suspect, null, `blamed ${got.suspect?.kind} ${got.suspect?.factor}x`);
+	assert.ok(got.misfit >= 0.15, `misfit ${got.misfit}`);
+	assert.equal(got.explained_by, 'engine');
+});
+
 /**
  * A case where two kinds grow apart from the rest: joins (n^2) and a sort (n log n), and the
  * times of engines that charge each its price times `joins` and `sort`.

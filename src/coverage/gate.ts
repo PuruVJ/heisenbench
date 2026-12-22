@@ -224,10 +224,14 @@ function exemption_for(id: string, exempt: ReadonlyMap<string, Exemption>): Exem
 	const named = (x: string): Exemption | undefined => exempt.get(x) ?? exempt.get(context_path(x));
 	const own = named(id);
 	if (own) return own;
+	// `module > fn`: the module part is never an exemption on its own, so the walk stops at the
+	// outermost function. @why an exemption names a function or a place (docs/layers.md) (test:
+	// gate.test.ts › an exemption that names only a file exempts none of its functions and is
+	// listed as naming no function)
+	const module_end = id.indexOf(' > ');
 	let at = id.lastIndexOf(' > ');
-	while (at !== -1) {
+	while (at > module_end) {
 		const outer = named(id.slice(0, at));
-		// `module > fn`: the module part is never an exemption on its own
 		if (outer && outer.nested !== false) return outer;
 		at = id.lastIndexOf(' > ', at - 1);
 	}
@@ -285,7 +289,8 @@ export interface GateResult {
 
 /**
  * The measurement-source gate on `head`: which unmeasured functions are new, old or exempt, and
- * which exemptions it did not use. `base_ids` null: every function counts as old.
+ * which exemptions it did not use. `base_ids` null: every function counts as old. Throws when two
+ * exemptions have the same id.
  */
 export function gate(
 	head: readonly MeasuredFunction[],
@@ -293,7 +298,17 @@ export function gate(
 	exemptions: readonly Exemption[] = [],
 	o: GateOptions = {}
 ): GateResult {
-	const exempt = new Map(exemptions.map((e) => [e.id, e]));
+	const exempt = new Map<string, Exemption>();
+	for (const e of exemptions) {
+		// @why a map keeps the last one, so the other's reason or `nested` would be dropped without
+		// a word (test: gate.test.ts › the gate refuses two exemptions with the same id, and names
+		// the id)
+		if (exempt.has(e.id))
+			throw new Error(
+				`heisenbench: two exemptions name ${JSON.stringify(e.id)}; keep one, with one reason`
+			);
+		exempt.set(e.id, e);
+	}
 	const used = new Set<string>();
 	// A function in a moved file was on the base under its old module.
 	const moved_from = new Map<string, string>();
