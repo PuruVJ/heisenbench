@@ -107,8 +107,13 @@ export function time_checks(): Check[] {
 						};
 						got[c] =
 							`${verdict} (CPU/op ${pct(cpu)}, p50 ${pct(p50)} ${wall}, steps ${steps === 'same' ? '=' : steps === 'slower' ? 'up' : 'down'})`;
+						// @why wall time may miss a planted change on a loaded machine (a wider spread says
+						// same), but load never makes an unchanged case read changed, so `same` is still
+						// checked on p50 (verify: time/comments fails with the noise rule cut to its floor)
 						const backwards =
-							(want === 'slower' && wall === 'faster') || (want === 'faster' && wall === 'slower');
+							(want === 'slower' && wall === 'faster') ||
+							(want === 'faster' && wall === 'slower') ||
+							(want === 'same' && wall !== 'same');
 						if (verdict !== want || steps !== want || backwards) pass = false;
 					}
 					return { pass, got: show(got) };
