@@ -1965,6 +1965,34 @@ const EXPORT_PROBES: Record<string, { exporter: string; user: string; line: numb
 		exporter: 'const x = 1;\nexport = process;\n',
 		user: "const p = require('./e8.cts');\nconst { createRequire: cr } = p.getBuiltinModule('module');\ncr(__filename)('./b.cjs');\n",
 		line: 2
+	},
+	'9.cts': {
+		exporter:
+			"const { createRequire } = require('node:module');\nconst req = createRequire(__filename);\nexport = <any>req;\n",
+		user: "const req = require('./e9.cts');\nreq('./b.cjs');\n",
+		line: 3
+	},
+	'10.ts': {
+		exporter: "import * as nm from 'node:module';\nexport import cr = nm.createRequire;\n",
+		user: "import { cr } from './e10.ts';\ncr(import.meta.url)('./b.cjs');\n",
+		line: 2
+	},
+	'11.ts': {
+		exporter: "import * as nm from 'node:module';\nexport import m2 = nm;\n",
+		user: "import { m2 } from './e11.ts';\nconst { createRequire: cr } = m2;\ncr(import.meta.url)('./b.cjs');\n",
+		line: 2
+	},
+	'12.ts': {
+		exporter:
+			"import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nexport const r = <any>req;\n",
+		user: "import { r } from './e12.ts';\nr('./b.cjs');\n",
+		line: 3
+	},
+	'13.ts': {
+		exporter:
+			"import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nexport const r = req<any>;\n",
+		user: "import { r } from './e13.ts';\nr('./b.cjs');\n",
+		line: 3
 	}
 };
 
@@ -2007,4 +2035,135 @@ test('an exported declaration over several lines is unknown at the line of the d
 		[4],
 		JSON.stringify(r.blind)
 	);
+});
+
+test('a loader under a TypeScript value node is unknown, one line each: <T>x, x<T>, x as T, import x = a.b, import x = a, an enum member value, export = <T>x', () => {
+	const head = [
+		"import { createRequire } from 'node:module';",
+		"import * as nm from 'node:module';",
+		'const req = createRequire(import.meta.url);'
+	];
+	const blind_forms = [
+		'const r1 = <any>req;',
+		'const r2 = req<any>;',
+		'const r3 = <any>require;',
+		'const r4 = require<any>;',
+		'const r5 = req as any;',
+		'export const r6 = <any>req;',
+		'import cr = nm.createRequire;',
+		'import m2 = nm;',
+		'export import cr2 = nm.createRequire;',
+		'export import m3 = nm;',
+		'enum E { A = req }'
+	];
+	const r = imports_of('x.ts', [...head, ...blind_forms].join('\n') + '\n');
+	const first = head.length + 1;
+	assert.deepEqual(
+		r.blind.map((b) => b.line),
+		blind_forms.map((_, i) => first + i),
+		JSON.stringify(r.blind)
+	);
+	const cts = imports_of(
+		'x.cts',
+		"const { createRequire } = require('node:module');\nconst req = createRequire(__filename);\nexport = <any>req;\n"
+	);
+	assert.deepEqual(
+		cts.blind.map((b) => b.line),
+		[3],
+		JSON.stringify(cts.blind)
+	);
+	// an exported import = binds a name, like any exported declaration
+	const named = imports_of('x.ts', 'export import process = Foo.bar;\n');
+	assert.deepEqual(
+		named.blind.map((b) => b.line),
+		[1],
+		JSON.stringify(named.blind)
+	);
+});
+
+test('a loader name only in a type, a key or a parameter loads nothing: each TypeScript node that holds only types stays quiet', () => {
+	const head = [
+		"import { createRequire } from 'node:module';",
+		'const req = createRequire(import.meta.url);'
+	];
+	const quiet = [
+		'let t1: req;',
+		'let t2: typeof req;',
+		"let t3: import('x').req;",
+		'let t4: req.x;',
+		'let t5: typeof req.main;',
+		'function g(req: unknown): req is string { return true; }',
+		'type Q1 = { req: 1 };',
+		'type Q2 = { req(): void };',
+		'type Q3 = { [req: string]: 1 };',
+		"type Q4 = { [req in 'a']: 1 };",
+		'type Q5 = [req: 1];',
+		'type Q6<req> = 1;',
+		'interface Q7 extends req {}',
+		'class Q8 implements req {}',
+		'abstract class Q9 { abstract req(): void }',
+		'abstract class Q10 { abstract req: 1 }',
+		'abstract class Q11 { abstract accessor req: 1 }',
+		'class Q12 { accessor req = 1 }',
+		'class Q13 { constructor(private req: 1) {} }',
+		'type Q14 = (req: 1) => void;',
+		'declare function q15(req: 1): void;',
+		'enum Q16 { req = 1 }',
+		'namespace Q17.req {}'
+	];
+	const r = imports_of('x.ts', [...head, ...quiet].join('\n') + '\n');
+	assert.deepEqual(r.blind, []);
+});
+
+/**
+ * Files that load lib/b.cjs themselves through a TypeScript wrapper or an import =. Each one's
+ * bench must be affected (the require is read) or unknown at the line given, never unaffected.
+ */
+const TS_PROBES: Record<string, { body: string; state: 'affected' | 'unknown'; line?: number }> = {
+	'p1.cts': { body: "const r = <any>require;\nr('./b.cjs');\n", state: 'unknown', line: 1 },
+	'p2.cts': { body: "const r = require<any>;\nr('./b.cjs');\n", state: 'unknown', line: 1 },
+	'p3.ts': {
+		body: "import * as nm from 'node:module';\nimport cr = nm.createRequire;\ncr(import.meta.url)('./b.cjs');\n",
+		state: 'unknown',
+		line: 2
+	},
+	'p4.ts': {
+		body: "import * as nm from 'node:module';\nimport m2 = nm;\nconst { createRequire: cr } = m2;\ncr(import.meta.url)('./b.cjs');\n",
+		state: 'unknown',
+		line: 2
+	},
+	'p5.mjs': {
+		body: "import { createRequire } from 'node:module';\nconst req = createRequire?.(import.meta.url);\nreq('./b.cjs');\n",
+		state: 'affected'
+	}
+};
+
+test('a file that loads lib/b.cjs through a TypeScript wrapper, an import = or an optional createRequire call is never unaffected', () => {
+	const base: Record<string, string> = {
+		'package.json': PKG,
+		'lib/b.cjs': 'module.exports = 1;\n',
+		// imports b.cjs itself, so the change is reached and nothing is unreached
+		'bench/direct.bench.ts': "import '../lib/b.cjs';\n"
+	};
+	for (const [k, p] of Object.entries(TS_PROBES)) {
+		base[`lib/${k}`] = p.body;
+		base[`bench/${k}.bench.ts`] = `import '../lib/${k}';\n`;
+	}
+	const dir = repo(base, { 'lib/b.cjs': 'module.exports = 2;\n' });
+	const c = compute_affected(input(dir));
+	assert.equal(bench(c, 'bench/direct.bench.ts').state, 'affected');
+	assert.deepEqual(c.unreached, []);
+	const wrong = Object.entries(TS_PROBES).flatMap(([k, p]) => {
+		const b = bench(c, `bench/${k}.bench.ts`);
+		const why = b.reasons[0];
+		const ok =
+			p.state === 'affected'
+				? b.state === 'affected'
+				: b.state === 'unknown' &&
+					why?.kind === 'unknown' &&
+					why.file === `lib/${k}` &&
+					why.line === p.line;
+		return ok ? [] : [`${k}: ${b.state} ${JSON.stringify(b.reasons)}`];
+	});
+	assert.deepEqual(wrong, []);
 });
