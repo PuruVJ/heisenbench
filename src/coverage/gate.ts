@@ -240,11 +240,30 @@ export interface GateOptions {
 	/** Files of the PR's tree the transform could not read and the base could (they fail the gate). */
 	unreadable?: ReadonlyArray<{ file: string; error: string }>;
 	/**
+	 * Every file of the PR's tree the transform could not read, failing or not (the inventory's
+	 * `errors`). It only tells an exemption in such a file (`exemptions.unknown`) from a typo; which
+	 * files fail the gate is `unreadable`.
+	 */
+	inventory_errors?: ReadonlyArray<{ file: string; error: string }>;
+	/**
 	 * The tree's complexity contracts. A contracted function with no measurement source fails the
 	 * gate whether it is new or not and whatever exemption names it: a speed limit nothing measures
 	 * is a promise nobody checks.
 	 */
 	contracts?: readonly Contract[];
+}
+
+/** The exemptions the gate did not use, split by why. */
+export interface GateExemptions {
+	/**
+	 * They name functions of the tree and are not needed: each function is measured now, or a
+	 * closer exemption (its own exact id) covers it. Remove them.
+	 */
+	measured: Exemption[];
+	/** They name no function of the tree, in a file it read (a typo, or the function is gone). */
+	unmatched: Exemption[];
+	/** Their module is a file the transform could not read (`file`): the gate cannot tell. */
+	unknown: Array<Exemption & { file: string }>;
 }
 
 export interface GateResult {
@@ -256,12 +275,7 @@ export interface GateResult {
 	old_unmeasured: MeasuredFunction[];
 	exempted: Array<MeasuredFunction & { exemption: string }>;
 	/** Exemptions that cover no unmeasured function, split by why. */
-	exemptions: {
-		/** They name functions of the tree, and every one is measured now: remove them. */
-		measured: Exemption[];
-		/** They name no function of the tree (a typo, or the function is gone). */
-		unmatched: Exemption[];
-	};
+	exemptions: GateExemptions;
 	/** New files nothing could read: their functions are unknown, so the gate cannot pass. */
 	unreadable: Array<{ file: string; error: string }>;
 	/** Functions with a complexity contract and no measurement source: these fail the gate too. */
@@ -269,6 +283,10 @@ export interface GateResult {
 	pass: boolean;
 }
 
+/**
+ * The measurement-source gate on `head`: which unmeasured functions are new, old or exempt, and
+ * which exemptions it did not use. `base_ids` null: every function counts as old.
+ */
 export function gate(
 	head: readonly MeasuredFunction[],
 	base_ids: ReadonlySet<string> | null,
@@ -312,7 +330,7 @@ export function gate(
 		new_unmeasured: [],
 		old_unmeasured: [],
 		exempted: [],
-		exemptions: { measured: [], unmatched: [] },
+		exemptions: { measured: [], unmatched: [], unknown: [] },
 		unreadable: [...(o.unreadable ?? [])],
 		unmeasured_contracts: [],
 		pass: true
@@ -340,9 +358,17 @@ export function gate(
 		named.add(f.id);
 		named.add(context_path(f.id));
 	}
+	// @why the gate never read these files, so a name in one is not a typo (test: gate.test.ts ›
+	// the gate lists an exemption in a file it could not read as unknown, not as a typo)
+	const unread = new Set(
+		[...(o.unreadable ?? []), ...(o.inventory_errors ?? [])].map((u) => u.file)
+	);
 	for (const e of exemptions) {
 		if (used.has(e.id)) continue;
+		const at = e.id.indexOf(' > ');
+		const file = at === -1 ? e.id : e.id.slice(0, at);
 		if (named.has(e.id)) out.exemptions.measured.push(e);
+		else if (unread.has(file)) out.exemptions.unknown.push({ ...e, file });
 		else out.exemptions.unmatched.push(e);
 	}
 	out.pass =
@@ -354,6 +380,7 @@ export function gate(
 
 const loc = (f: SourceFunction) => `${code(`${f.module}:${f.line}`)} ${code(f.path)}`;
 
+/** The gate as the Markdown `heisenbench unmeasured` prints: at most `top` old functions listed. */
 export function render_gate(g: GateResult, o: { top?: number } = {}): string {
 	const top = o.top ?? 30;
 	const pct = g.functions === 0 ? 0 : Math.round((g.measured / g.functions) * 1000) / 10;
@@ -408,8 +435,20 @@ export function render_gate(g: GateResult, o: { top?: number } = {}): string {
 		for (const e of g.exemptions.unmatched) out.push(`- ${code(e.id)}`);
 		out.push('');
 	}
+	if (g.exemptions.unknown.length > 0) {
+		out.push(
+			'Exemptions in files Heisenbench could not read (the gate cannot tell whether they are still needed):',
+			''
+		);
+		for (const e of g.exemptions.unknown)
+			out.push(`- ${code(e.id)}: ${code(e.file)} could not be read`);
+		out.push('');
+	}
 	if (g.exemptions.measured.length > 0) {
-		out.push('Exemptions of functions that are measured now (remove them):', '');
+		out.push(
+			'Exemptions no longer needed: the function is measured now, or a closer exemption covers it (remove them):',
+			''
+		);
 		for (const e of g.exemptions.measured) out.push(`- ${code(e.id)}`);
 		out.push('');
 	}
