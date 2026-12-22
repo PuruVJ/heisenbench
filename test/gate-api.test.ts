@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HeisenbenchError, gate } from '../src/index.ts';
@@ -59,6 +59,15 @@ function project(conf: string, extra: Record<string, string> = {}): string {
 	git(dir, 'add', '.');
 	git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
 	return dir;
+}
+
+/** A git repository at `dir` with `files` in its one commit. */
+function commit_all(dir: string, files: Record<string, string>): string {
+	write_files(dir, files);
+	git(dir, 'init', '-q');
+	git(dir, 'add', '.');
+	git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base');
+	return git(dir, 'rev-parse', 'HEAD').trim();
 }
 
 const BASIC = `{ benches: ['*.bench.ts'], unmeasured: { sources: ['src/**/*.ts'] } }`;
@@ -427,9 +436,217 @@ test('heisenbench gate: prints each step and the Markdown, writes the JSON and M
 	assert.match(none.stderr, /which sources\?/);
 });
 
-test('gate: the same tree gives the same report on every run', async () => {
+test('heisenbench gate: the same tree gives the same stdout and the same report in two fresh processes', () => {
 	const dir = project(BASIC);
-	const a = await gate({ root: dir, base: 'HEAD' });
-	const b = await gate({ root: dir, base: 'HEAD' });
-	assert.equal(JSON.stringify(a), JSON.stringify(b));
+	const once = (out: string) =>
+		spawnSync(process.execPath, [CLI, 'gate', '--base', 'HEAD', '--out', out], {
+			cwd: dir,
+			encoding: 'utf8',
+			timeout: 120_000
+		});
+	const a = once('a.json');
+	const b = once('b.json');
+	assert.equal(a.status, 0, a.stdout + a.stderr);
+	assert.equal(b.status, 0, b.stdout + b.stderr);
+	assert.equal(a.stdout, b.stdout);
+	assert.equal(
+		readFileSync(join(dir, 'a.json'), 'utf8'),
+		readFileSync(join(dir, 'b.json'), 'utf8')
+	);
+});
+
+/** A repository whose config sits at its top, above the gated root `pkg`. */
+function config_above(sources: string, extra: Record<string, string> = {}): string {
+	const top = temp_dir('heisenbench-gate-api-');
+	commit_all(top, {
+		'package.json': '{ "type": "module" }\n',
+		[CONFIG_FILE]: config(`{ unmeasured: { sources: ${sources} } }`),
+		'pkg/src/lib.ts': LIB,
+		...extra
+	});
+	return top;
+}
+
+test('gate: with the config above the root, the report is the same from any current folder', async () => {
+	const top = config_above(`['pkg/src/**/*.ts']`);
+	const root = join(top, 'pkg');
+	const here = process.cwd();
+	const elsewhere = await gate({ root, base: 'HEAD' });
+	assert.equal(elsewhere.pass, true, elsewhere.markdown);
+	assert.deepEqual(paths(elsewhere.old_unmeasured), ['old_one', 'sum']);
+	assert.deepEqual(elsewhere.new_unmeasured, []);
+	for (const cwd of [root, top]) {
+		process.chdir(cwd);
+		try {
+			const r = await gate({ root, base: 'HEAD' });
+			assert.equal(JSON.stringify(r), JSON.stringify(elsewhere), `from ${cwd}`);
+		} finally {
+			process.chdir(here);
+		}
+	}
+});
+
+test('gate: a source outside the root that the base has is old, and moving it keeps it old', async () => {
+	const top = config_above(`['**/*.ts']`, {
+		'other/x.ts': 'export function far(): number {\n\treturn 1;\n}\n'
+	});
+	const root = join(top, 'pkg');
+	const r = await gate({ root, base: 'HEAD' });
+	assert.deepEqual(
+		r.old_unmeasured.map((f) => f.id),
+		['../other/x.ts > far', 'src/lib.ts > old_one', 'src/lib.ts > sum']
+	);
+	assert.deepEqual(r.new_unmeasured, []);
+	assert.equal(r.pass, true, r.markdown);
+	git(top, 'mv', 'other/x.ts', 'other/y.ts');
+	const moved = await gate({ root, base: 'HEAD' });
+	assert.deepEqual(
+		moved.old_unmeasured.map((f) => f.id),
+		['../other/y.ts > far', 'src/lib.ts > old_one', 'src/lib.ts > sum']
+	);
+	assert.equal(moved.pass, true, moved.markdown);
+});
+
+test('gate: a file moved with git mv, staged or committed, keeps its functions old', async () => {
+	const dir = temp_dir('heisenbench-gate-api-');
+	const base = commit_all(dir, {
+		'package.json': '{ "type": "module" }\n',
+		[CONFIG_FILE]: config(`{ unmeasured: { sources: ['src/**/*.ts'] } }`),
+		'src/lib.ts': LIB
+	});
+	git(dir, 'mv', 'src/lib.ts', 'src/moved.ts');
+	const staged = await gate({ root: dir, base });
+	assert.deepEqual(
+		staged.old_unmeasured.map((f) => f.id),
+		['src/moved.ts > old_one', 'src/moved.ts > sum']
+	);
+	assert.deepEqual(staged.new_unmeasured, []);
+	git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'move');
+	const committed = await gate({ root: dir, base });
+	assert.deepEqual(
+		committed.old_unmeasured.map((f) => f.id),
+		['src/moved.ts > old_one', 'src/moved.ts > sum']
+	);
+	assert.deepEqual(committed.new_unmeasured, []);
+});
+
+test('gate: a file neither the base nor the tree can read is listed, not failed; one only the tree cannot read fails', async () => {
+	const broken = 'export function (\n';
+	const dir = temp_dir('heisenbench-gate-api-');
+	commit_all(dir, {
+		'package.json': '{ "type": "module" }\n',
+		[CONFIG_FILE]: config(`{ unmeasured: { sources: ['src/**/*.ts'] } }`),
+		'src/lib.ts': LIB,
+		'src/bad.ts': broken
+	});
+	const both = await gate({ root: dir, base: 'HEAD' });
+	assert.deepEqual(both.unreadable, []);
+	assert.equal(both.pass, true, both.markdown);
+	write_files(dir, { 'src/lib.ts': broken });
+	const head_only = await gate({ root: dir, base: 'HEAD' });
+	assert.deepEqual(
+		head_only.unreadable.map((u) => u.file),
+		['src/lib.ts']
+	);
+	assert.deepEqual(head_only.failures, [{ kind: 'unreadable', count: 1 }]);
+});
+
+test('gate: each tree is read with its own config', async () => {
+	// a string define is code (transform/define.ts): `__A__` is a function where the config defines it
+	const dir = temp_dir('heisenbench-gate-api-');
+	commit_all(dir, {
+		'package.json': '{ "type": "module" }\n',
+		[CONFIG_FILE]: config(
+			`{ define: { __A__: '(x) => x' }, unmeasured: { sources: ['src/**/*.ts'] } }`
+		),
+		'src/lib.ts': 'export const a = __A__;\nexport const b = __B__;\n'
+	});
+	write_files(dir, {
+		[CONFIG_FILE]: config(
+			`{ define: { __A__: '(x) => x', __B__: '(x) => x' }, unmeasured: { sources: ['src/**/*.ts'] } }`
+		)
+	});
+	const r = await gate({ root: dir, base: 'HEAD' });
+	assert.deepEqual(paths(r.old_unmeasured), ['a'], 'the base config defines __A__');
+	assert.deepEqual(paths(r.new_unmeasured), ['b'], "only the tree's config defines __B__");
+});
+
+test('gate: a base with a submodule is read without it; a base blob the clone lacks, or a base config that does not read, makes the base unknown', async () => {
+	const dir = project(`{ unmeasured: { sources: ['src/**'] } }`);
+	// a submodule entry (a commit in the tree, mode 160000) where the globs reach
+	const head = git(dir, 'rev-parse', 'HEAD').trim();
+	git(dir, 'update-index', '--add', '--cacheinfo', `160000,${head},src/sub`);
+	git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'sub');
+	const sub = await gate({ root: dir, base: 'HEAD' });
+	assert.equal(sub.base.status, 'read', sub.base.reason ?? '');
+	assert.deepEqual(paths(sub.old_unmeasured), ['old_one', 'sum']);
+	assert.equal(sub.pass, true, sub.markdown);
+
+	// a blob the clone does not have (a partial clone): its object removed
+	write_files(dir, { 'src/gone.ts': 'export function gone(): number {\n\treturn 1;\n}\n' });
+	git(dir, 'add', 'src/gone.ts');
+	git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'gone');
+	const blob = git(dir, 'rev-parse', 'HEAD:src/gone.ts').trim();
+	rmSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+	const lacks = await gate({ root: dir, base: 'HEAD' });
+	assert.equal(lacks.base.status, 'unknown');
+	assert.match(lacks.base.reason!, /src\/gone\.ts/);
+	assert.deepEqual(lacks.failures, [{ kind: 'base-unknown', count: 3 }]);
+
+	// a base config that does not read (a key this version does not know)
+	const other = project(`{ unmeasured: { sources: ['src/**/*.ts'] }, gone_key: 1 }`);
+	write_files(other, { [CONFIG_FILE]: config(`{ unmeasured: { sources: ['src/**/*.ts'] } }`) });
+	const bad_config = await gate({ root: other, base: 'HEAD' });
+	assert.equal(bad_config.base.status, 'unknown');
+	assert.match(bad_config.base.reason!, /gone_key/);
+	assert.deepEqual(bad_config.failures, [{ kind: 'base-unknown', count: 2 }]);
+});
+
+test('gate: an abort from onEvent when the tests step starts keeps the test command from starting', async () => {
+	// the step's own check has passed by then: start_child's check is the one that holds
+	const dir = project(
+		`{ benches: ['*.bench.ts'], unmeasured: { sources: ['src/**/*.ts'] }, tests: { command: 'touch tests-started' } }`
+	);
+	const ctrl = new AbortController();
+	const p = gate({
+		root: dir,
+		base: 'HEAD',
+		signal: ctrl.signal,
+		onEvent: (e) => {
+			if (e.type === 'step' && e.step === 'tests' && e.status === 'start')
+				ctrl.abort(new Error('at tests'));
+		}
+	});
+	await rejects(p, 'ABORTED');
+	assert.equal(existsSync(join(dir, 'tests-started')), false, 'the test command never ran');
+});
+
+test('gate: an abort from onEvent when a step starts rejects with ABORTED, not with what the step did not write', async () => {
+	const dir = project(BASIC);
+	const ctrl = new AbortController();
+	const p = gate({
+		root: dir,
+		base: 'HEAD',
+		signal: ctrl.signal,
+		onEvent: (e) => {
+			if (e.type === 'step' && e.step === 'inventory' && e.status === 'start')
+				ctrl.abort(new Error('at inventory'));
+		}
+	});
+	const e = await rejects(p, 'ABORTED');
+	assert.equal((e.cause as Error).message, 'at inventory');
+});
+
+test('gate: a throw from onEvent after the last step rejects with ABORTED', async () => {
+	const dir = project(BASIC);
+	const thrown = new Error('at base done');
+	const p = gate({
+		root: dir,
+		base: 'HEAD',
+		onEvent: (e) => {
+			if (e.type === 'step' && e.step === 'base' && e.status === 'done') throw thrown;
+		}
+	});
+	const e = await rejects(p, 'ABORTED');
+	assert.equal(e.cause, thrown);
 });
