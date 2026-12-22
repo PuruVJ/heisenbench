@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	bench_reached,
@@ -14,6 +15,8 @@ import type { FunctionRecord, ReplayResult } from '../src/coverage/recorder.ts';
 import type { Report } from '../src/report.ts';
 import { temp_dir, write_files } from './helpers.ts';
 import { context_path } from '../src/identity.ts';
+import { code } from '../src/md.ts';
+import { coverage_command } from '../src/coverage/cli.ts';
 
 const LIB = `export function benched(a: number): number {
 	return a + 1;
@@ -231,10 +234,129 @@ test('the gate tells an exemption that names no function from one whose function
 		[m + 'typo']
 	);
 	const md = render_gate(g);
-	assert.ok(md.includes('Exemptions that name no function'), md);
-	assert.ok(md.includes('Exemptions of functions that are measured now'), md);
-	assert.ok(
-		md.indexOf(m + 'typo') < md.indexOf('Exemptions of functions that are measured now'),
+	assert.deepEqual(listed_under(md, UNMATCHED), [`- ${code(m + 'typo')}`], md);
+	assert.deepEqual(listed_under(md, MEASURED), [`- ${code(m + 'benched')}`], md);
+	assert.equal(listed_under(md, UNKNOWN), null, md);
+});
+
+const UNMATCHED = 'Exemptions that name no function (a typo, or the function is gone):';
+const MEASURED =
+	'Exemptions no longer needed: the function is measured now, or a closer exemption covers it (remove them):';
+const UNKNOWN =
+	'Exemptions in files Heisenbench could not read (the gate cannot tell whether they are still needed):';
+
+/** The list items printed right under `heading` in the gate's Markdown, or null with no such heading. */
+function listed_under(md: string, heading: string): string[] | null {
+	const blocks = md.split('\n\n');
+	const at = blocks.indexOf(heading);
+	if (at === -1) return null;
+	return (blocks[at + 1] ?? '').split('\n').filter((l) => l.startsWith('- '));
+}
+
+test('the gate puts a place exemption whose function is measured now with the measured exemptions', () => {
+	const root = temp_dir('heisenbench-gate-');
+	write_files(root, { 'packages/p/src/lib.ts': LIB });
+	const inv = source_inventory(root, [join(root, 'packages/p/src/lib.ts')]);
+	const m = 'packages/p/src/lib.ts > ';
+	const closure = inv.functions.find((f) => context_path(f.path) === 'arrow > map:0')!.id;
+	assert.notEqual(closure, m + 'arrow > map:0', 'the closure id carries a shape hash');
+	const ids = new Set(inv.functions.map((f) => f.id));
+	const measured = measurement_sources(inv, bench_reached([report_with([closure])]));
+	const g = gate(measured, ids, [{ id: m + 'arrow > map:0', reason: 'a place' }]);
+	assert.deepEqual(
+		g.exemptions.measured.map((e) => e.id),
+		[m + 'arrow > map:0']
+	);
+	assert.deepEqual(g.exemptions.unmatched, []);
+	assert.deepEqual(listed_under(render_gate(g), MEASURED), [`- ${code(m + 'arrow > map:0')}`]);
+
+	// unmeasured, but its own exact-id exemption covers it first: the place exemption is not needed
+	const covered = gate(measurement_sources(inv, new Set()), ids, [
+		{ id: closure, reason: 'exact' },
+		{ id: m + 'arrow > map:0', reason: 'a place' }
+	]);
+	assert.deepEqual(
+		covered.exempted.map((f) => [f.id, f.exemption]),
+		[[closure, 'exact']]
+	);
+	assert.deepEqual(
+		covered.exemptions.measured.map((e) => e.id),
+		[m + 'arrow > map:0']
+	);
+});
+
+const BROKEN = 'export function broken( {\n\treturn 1;\n}\n';
+
+test('the gate lists an exemption in a file it could not read as unknown, not as a typo', () => {
+	const root = temp_dir('heisenbench-gate-');
+	write_files(root, { 'p/lib.ts': LIB, 'p/bad.ts': BROKEN });
+	const inv = source_inventory(root, [join(root, 'p/lib.ts'), join(root, 'p/bad.ts')]);
+	assert.deepEqual(
+		inv.errors.map((e) => e.file),
+		['p/bad.ts']
+	);
+	const measured = measurement_sources(inv, new Set());
+	const ids = new Set(inv.functions.map((f) => f.id));
+	const g = gate(
+		measured,
+		ids,
+		[
+			{ id: 'p/bad.ts > broken', reason: 'in a file nothing reads' },
+			{ id: 'p/lib.ts > typo', reason: 'names nothing' }
+		],
+		{ inventory_errors: inv.errors }
+	);
+	assert.deepEqual(
+		g.exemptions.unknown.map((e) => [e.id, e.file]),
+		[['p/bad.ts > broken', 'p/bad.ts']]
+	);
+	assert.deepEqual(
+		g.exemptions.unmatched.map((e) => e.id),
+		['p/lib.ts > typo']
+	);
+	// which unreadable files fail the gate is a separate rule: only `unreadable` does that
+	assert.deepEqual(g.unreadable, []);
+	assert.equal(g.pass, true);
+	const md = render_gate(g);
+	assert.deepEqual(
+		listed_under(md, UNKNOWN),
+		[`- ${code('p/bad.ts > broken')}: ${code('p/bad.ts')} could not be read`],
 		md
 	);
+	assert.deepEqual(listed_under(md, UNMATCHED), [`- ${code('p/lib.ts > typo')}`], md);
+});
+
+test('heisenbench unmeasured tells the gate about a file that was unreadable on the base too', async () => {
+	const dir = temp_dir('heisenbench-gate-');
+	const error = { file: 'p/bad.ts', error: 'cannot parse' };
+	const inv = { functions: [], errors: [error], contracts: [] };
+	writeFileSync(join(dir, 'head.json'), JSON.stringify(inv));
+	writeFileSync(join(dir, 'base.json'), JSON.stringify(inv));
+	writeFileSync(
+		join(dir, 'unmeasured.json'),
+		JSON.stringify({ exempt: [{ id: 'p/bad.ts > broken', reason: 'old' }] })
+	);
+	const flags = new Map([
+		['inventory', join(dir, 'head.json')],
+		['base-inventory', join(dir, 'base.json')],
+		['exempt', join(dir, 'unmeasured.json')],
+		['out', join(dir, 'gate.json')]
+	]);
+	const log = console.log;
+	console.log = () => {};
+	let exit: number | null;
+	try {
+		exit = await coverage_command('unmeasured', [], flags);
+	} finally {
+		console.log = log;
+	}
+	const g = JSON.parse(readFileSync(join(dir, 'gate.json'), 'utf8'));
+	assert.deepEqual(
+		g.exemptions.unknown.map((e: { id: string; file: string }) => [e.id, e.file]),
+		[['p/bad.ts > broken', 'p/bad.ts']]
+	);
+	assert.deepEqual(g.exemptions.unmatched, []);
+	// unreadable on the base too: listed for the exemption, still not a failure (rule unchanged)
+	assert.deepEqual(g.unreadable, []);
+	assert.equal(exit, 0);
 });
