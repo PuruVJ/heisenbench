@@ -15,14 +15,7 @@ import { check_keys, find_config, glob_benches, is_config_key } from '../config.
 import type { FoundConfig, HeisenbenchConfig } from '../config.ts';
 import { write_json } from '../json-out.ts';
 import type { Report } from '../report.ts';
-import {
-	base_commit,
-	renames_since,
-	repo_of,
-	submodules_of,
-	without_submodules,
-	write_base_tree
-} from '../coverage/base.ts';
+import { base_commit, renames_since, repo_of, write_base_tree } from '../coverage/base.ts';
 import type { BaseCommit, BaseTree, Repo } from '../coverage/base.ts';
 import { canonical_path } from '../canonical.ts';
 import { bench_reached, gate as gate_of, measurement_sources } from '../coverage/gate.ts';
@@ -49,8 +42,8 @@ import { merge_inline, run_command } from './run.ts';
  *
  *   run        the bench files counted (`run`, in its child): the functions a bench ran, and the
  *              cases that threw or were unstable
- *   inventory  every function of `unmeasured.sources` outside the repository's submodules, and
- *              the ones no bench ran (the record targets)
+ *   inventory  every function of `unmeasured.sources`, and the ones no bench ran (the record
+ *              targets)
  *   tests      `tests.command`, with HEISENBENCH_RECORD (the targets file) and
  *              HEISENBENCH_RECORD_OUT (a directory for sample files) set: a test config that reads
  *              them records those functions' inputs (coverage/plugin.ts)
@@ -211,43 +204,31 @@ export async function gate(options: GateCommandOptions = {}): Promise<GateOutput
 			});
 		}
 
-		// inventory: every function of the sources outside the submodules, and the ones no bench ran
-		const repo = repo_of(call.root);
-		// @why a submodule's files are another repository's, and the base leaves them out (base.ts
-		// write_base_tree): read on this side only, each of its functions would read as new (test:
-		// gate-api.test.ts › gate: files in a submodule the sources reach are left out of both trees, ...)
-		const { files: sources, skipped: skipped_submodules } =
-			repo === null
-				? { files: call.sources, skipped: [] }
-				: without_submodules(repo, call.sources, submodules_of(repo));
+		// inventory: every function of the sources, and the ones no bench ran
 		const inv_file = join(scratch, 'inventory.json');
 		const targets_file = join(scratch, 'targets.json');
 		const list_file = join(scratch, 'sources.txt');
+		writeFileSync(list_file, call.sources.join('\n') + '\n');
 		const report_file = join(scratch, 'report.json');
-		let inv: SourceInventory = { functions: [], errors: [] };
-		let targets: Record<string, string[]> = {};
-		if (sources.length > 0) {
-			writeFileSync(list_file, sources.join('\n') + '\n');
-			await step('inventory', async () =>
-				done(
-					await child(
-						[
-							'inventory',
-							`--list=${list_file}`,
-							`--root=${call.root}`,
-							`--out=${inv_file}`,
-							`--targets=${targets_file}`,
-							...(report ? [`--reports=${report_file}`] : [])
-						],
-						call.config,
-						join(scratch, 'config.json')
-					),
-					'inventory'
-				)
-			);
-			inv = read_json<SourceInventory>(inv_file);
-			targets = read_json<Record<string, string[]>>(targets_file);
-		}
+		await step('inventory', async () =>
+			done(
+				await child(
+					[
+						'inventory',
+						`--list=${list_file}`,
+						`--root=${call.root}`,
+						`--out=${inv_file}`,
+						`--targets=${targets_file}`,
+						...(report ? [`--reports=${report_file}`] : [])
+					],
+					call.config,
+					join(scratch, 'config.json')
+				),
+				'inventory'
+			)
+		);
+		const inv = read_json<SourceInventory>(inv_file);
+		const targets = read_json<Record<string, string[]>>(targets_file);
 		const target_count = Object.values(targets).reduce((n, l) => n + l.length, 0);
 
 		// tests: the test command, recording the functions no bench ran
@@ -319,6 +300,7 @@ export async function gate(options: GateCommandOptions = {}): Promise<GateOutput
 		}
 
 		// base: the base commit's sources, taken stock of the same way
+		const repo = repo_of(call.root);
 		let commit: BaseCommit = base_commit(repo, options.base);
 		let base_inv: SourceInventory | null = null;
 		let renames = new Map<string, string>();
@@ -379,7 +361,6 @@ export async function gate(options: GateCommandOptions = {}): Promise<GateOutput
 			g,
 			all,
 			base,
-			skipped_submodules,
 			strict: options.strict === true,
 			cases: gate_cases(report),
 			tests,
