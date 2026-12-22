@@ -1722,6 +1722,25 @@ test('in CommonJS a top-level var or function named require, module, exports, __
 		const r = imports_of(file, text + '\n');
 		assert.deepEqual(r, { imports: [], blind: [] }, file);
 	}
+	// a Svelte <script> is an ES module
+	assert.deepEqual(imports_of('c.svelte', `<script>\n${text}\n</script>\n`), {
+		imports: [],
+		blind: []
+	});
+	// a function declaration at the top is the wrapper's name too
+	const fn = "function require() {}\nrequire('./c.cjs');\n";
+	assert.deepEqual(
+		imports_of('f.cjs', fn).imports.map((i) => i.specifier),
+		['./c.cjs']
+	);
+	assert.deepEqual(imports_of('f.mjs', fn), { imports: [], blind: [] });
+	// only at the top: a var in a function, or a const at the top, is a local
+	const inner = [
+		'function k() { var require = load; return require; }',
+		'const module = make();',
+		'use(module);'
+	].join('\n');
+	assert.deepEqual(imports_of('k.ts', inner + '\n'), { imports: [], blind: [] });
 });
 
 test('an import from node:process or process follows the rules of the global process: its data members are quiet, anything else is unknown, one line each', () => {
@@ -1733,7 +1752,8 @@ test('an import from node:process or process follows the rules of the global pro
 		"const { cwd } = require('process');",
 		"const p3 = await import('node:process');",
 		'const h = process.env.HOME ?? env.HOME; proc.exitCode = 1; p2.stdout.write(argv[0] + cwd());',
-		"if (typeof p3 === 'object') {}"
+		"if (typeof p3 === 'object') {}",
+		"require('node:process');"
 	];
 	const blind_forms = [
 		"import { getBuiltinModule } from 'node:process';",

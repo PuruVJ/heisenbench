@@ -22,7 +22,8 @@ import { parseSync } from 'oxc-parser';
  * `require.resolve.paths(...)`, `require.main` or `require.cache` only tested, `module.exports`,
  * the data members of `process`, and `globalThis.<name>` for a name that holds no loader. Every
  * other use of a loader root is a `blind` site with its line, whether or not anyone listed it:
- * `require`, a createRequire() result, `module`, `process`, `globalThis`, node:module, `eval`,
+ * `require`, a createRequire() result, `module`, `process` (also as imported from `process` or
+ * `node:process`, under any name), `globalThis`, node:module, `eval`,
  * `Function`, `x.constructor` called or kept, `arguments` outside a function, a `.require()` or
  * `._load()` of any object, and an import of `vm`, `inspector` or `repl`. So are a computed
  * `import(x)` or `require(x)`, `import.meta.glob(...)`, a markup `import(` it cannot read, and a
@@ -98,7 +99,7 @@ function svelte_imports(text: string): FileImports {
 		const ts = /\blang\s*=\s*["']?ts\b/.test(attrs);
 		const body = m[2]!;
 		const offset = m.index + m[0].indexOf('>') + 1;
-		const r = script_imports(ts ? 'component.ts' : 'component.js', body, offset, text);
+		const r = script_imports(ts ? 'component.ts' : 'component.js', body, offset, text, true);
 		imports.push(...r.imports);
 		blind.push(...r.blind);
 		markup = markup.slice(0, m.index) + blank(m[0]) + markup.slice(m.index + m[0].length);
@@ -122,8 +123,17 @@ function blank(s: string): string {
 	return s.replace(/[^\n]/g, ' ');
 }
 
-/** The imports of `code`, which starts at `offset` in `whole` (for its line numbers). */
-function script_imports(path: string, code: string, offset: number, whole: string): FileImports {
+/**
+ * The imports of `code`, which starts at `offset` in `whole` (for its line numbers). `esm`: the
+ * code is an ES module whatever its path says (a Svelte `<script>`).
+ */
+function script_imports(
+	path: string,
+	code: string,
+	offset: number,
+	whole: string,
+	esm = false
+): FileImports {
 	const imports: Import[] = [];
 	const blind: Blind[] = [];
 	const line = line_of(whole);
@@ -178,7 +188,11 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 		if (id.type === 'Identifier' && init !== null && is_maker_call(init, names))
 			requires.set(id.name!, from_own_url(init) ? 'own' : 'foreign');
 	});
-	const scopes = scopes_of(visits, parent);
+	// @why a file that is not .mjs or .mts may run as CommonJS (its package.json `type`, or Node's
+	// syntax detection, decides at run time); there a top-level `var require` is the module
+	// wrapper's own binding and keeps its value, so it hides nothing (test: affected.test.ts › in
+	// CommonJS a top-level var or function named require)
+	const scopes = scopes_of(visits, parent, !esm && !/\.m[jt]s$/.test(path));
 	/** `n`'s parent past parentheses and TypeScript wrappers, and the key `n` (so wrapped) is at. */
 	const context = (n: Node): { node: Node | null; key: string } => {
 		let at = n;
@@ -277,17 +291,38 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 		if (CODE_MODULES.has(s))
 			blind_at(at, `${s} runs code from a string: what it loads is not seen`);
 		else if (is_module(s) && at.type !== 'ImportDeclaration') module_source(at);
+		else if (is_process(s) && at.type !== 'ImportDeclaration') process_source(at);
+	};
+	/**
+	 * What `process` loaded by `e` (a `require('process')` or `import('process')`) is used for:
+	 * a statement alone, a binding to a name the file's own names know (its uses are checked),
+	 * or a use `process_safe` allows.
+	 */
+	const process_source = (e: Node): void => {
+		let at = e;
+		let c = context(e);
+		if (c.node?.type === 'AwaitExpression') c = context((at = c.node));
+		const up = c.node;
+		if (up?.type === 'ExpressionStatement') return;
+		if (up?.type === 'VariableDeclarator' && c.key === 'init') {
+			const id = up.id as Node;
+			if (id.type === 'Identifier' && names.processes.has(ident(id))) return;
+		}
+		if (!process_safe(at)) blind_at(e, PROCESS_USE);
 	};
 	for (const { n, up, key } of visits) {
 		switch (n.type) {
 			case 'ImportDeclaration': {
 				if (n.importKind === 'type') break;
 				loaded(n.source as Node, n, 'import');
-				if (!is_module(literal(n.source as Node))) break;
+				const from = literal(n.source as Node);
+				if (!is_module(from) && !is_process(from)) break;
 				for (const sp of n.specifiers as Node[]) {
 					if (sp.type !== 'ImportSpecifier' || sp.importKind === 'type') continue;
 					const imported = sp.imported as Node & { name?: string; value?: string };
-					if ((imported.name ?? imported.value) !== 'createRequire') blind_at(sp, NODE_MODULE);
+					const what = (imported.name ?? imported.value)!;
+					if (is_module(from) && what !== 'createRequire') blind_at(sp, NODE_MODULE);
+					if (is_process(from) && !PROCESS_DATA.has(what)) blind_at(sp, PROCESS_USE);
 				}
 				break;
 			}
@@ -297,7 +332,7 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 				if (n.source) {
 					add(n.source as Node, n, 'import');
 					const s = literal(n.source as Node);
-					if (s !== null && (is_module(s) || CODE_MODULES.has(s)))
+					if (s !== null && (is_module(s) || is_process(s) || CODE_MODULES.has(s)))
 						blind_at(n, `a re-export of ${s}: what its importers load is not seen`);
 				} else
 					for (const sp of (n.specifiers as Node[] | undefined) ?? []) {
@@ -327,6 +362,8 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 					const m = member_of(n);
 					if (m === null || prop_name(m) !== 'createRequire' || !is_callee(m))
 						blind_at(n, NODE_MODULE);
+				} else if (names.processes.has(name)) {
+					if (!process_safe(n)) blind_at(n, PROCESS_USE);
 				} else if (is_local(n, name, parent, scopes)) {
 					// a local of that name (`for (const module of list)`) is no loader; the real one
 					// reaches it only through a use the rules here see
@@ -339,7 +376,7 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 					if (!only_tested(n) && (m === null || prop_name(m) !== 'exports'))
 						blind_at(n, 'a use of module other than module.exports: it can load code');
 				} else if (name === 'process') {
-					if (!process_safe(n)) blind_at(n, 'a use of process that can reach the module loader');
+					if (!process_safe(n)) blind_at(n, PROCESS_USE);
 				} else if (name === 'globalThis' || name === 'global') {
 					const m = member_of(n);
 					const p = m === null ? null : prop_name(m);
@@ -474,6 +511,8 @@ const COMPARISONS: ReadonlySet<string> = new Set(['===', '!==', '==', '!=']);
 
 const NODE_MODULE = 'node:module used other than for createRequire: it can load code';
 
+const PROCESS_USE = 'a use of process that can reach the module loader';
+
 const CODE_FROM_STRING = 'code made from a string: what it loads is not seen';
 
 /** Built-in modules that run code given as a string. */
@@ -591,6 +630,11 @@ function is_module(v: unknown): boolean {
 	return v === 'module' || v === 'node:module';
 }
 
+/** Whether `v` names the built-in `process` module, which exports the global `process`. */
+function is_process(v: unknown): boolean {
+	return v === 'process' || v === 'node:process';
+}
+
 /** Whether `name` is a loader root: exported, its importers could load through it unseen. */
 function is_loader_name(
 	name: string,
@@ -602,6 +646,7 @@ function is_loader_name(
 		requires.has(name) ||
 		names.makers.has(name) ||
 		names.spaces.has(name) ||
+		names.processes.has(name) ||
 		GLOBAL_LOADERS.has(name) ||
 		name === 'createRequire' ||
 		name === 'arguments'
@@ -612,6 +657,15 @@ const FUNCTIONS: ReadonlySet<string> = new Set([
 	'ArrowFunctionExpression',
 	'FunctionDeclaration',
 	'FunctionExpression'
+]);
+
+/** The parameters of the CommonJS module wrapper. */
+const WRAPPER: ReadonlySet<string> = new Set([
+	'require',
+	'module',
+	'exports',
+	'__filename',
+	'__dirname'
 ]);
 
 /** Nodes that hold `let`, `const`, `class` and block function declarations. */
@@ -666,20 +720,23 @@ function bound_names(p: Node | null | undefined, out: string[] = []): string[] {
  * The names each scope node declares: `var` in its function (or the program), `let`, `const`,
  * `class` and function declarations in their block, parameters and a function or class
  * expression's own name in that function or class, a catch parameter in its clause, and imports
- * in the program. TypeScript's `declare` names a global, so it declares nothing.
+ * in the program. TypeScript's `declare` names a global, so it declares nothing. When the file
+ * may be CommonJS (`cjs`), a `var` or function declaration at the top of the program declares no
+ * name of the module wrapper (`require`, `module`, ...): it redeclares the wrapper's parameter.
  */
 function scopes_of(
 	visits: ReadonlyArray<{ n: Node; up: Node | null }>,
-	parent: Parents
+	parent: Parents,
+	cjs: boolean
 ): Map<Node, Set<string>> {
 	const scopes = new Map<Node, Set<string>>();
-	const put = (scope: Node | null, names: readonly string[]): void => {
+	const program = visits[0]?.n ?? null;
+	const put = (scope: Node | null, names: readonly string[], hoisted = false): void => {
 		if (scope === null) return;
 		let s = scopes.get(scope);
 		if (s === undefined) scopes.set(scope, (s = new Set()));
-		for (const x of names) s.add(x);
+		for (const x of names) if (!(cjs && hoisted && scope === program && WRAPPER.has(x))) s.add(x);
 	};
-	const program = visits[0]?.n ?? null;
 	for (const { n } of visits) {
 		if (n.declare === true) continue;
 		switch (n.type) {
@@ -688,12 +745,18 @@ function scopes_of(
 					n.kind === 'var'
 						? (nearest(n, FUNCTIONS, parent) ?? program)
 						: nearest(n, BLOCKS, parent);
-				for (const d of n.declarations as Node[]) put(at, bound_names(d.id as Node));
+				for (const d of n.declarations as Node[])
+					put(at, bound_names(d.id as Node), n.kind === 'var');
 				break;
 			}
 			case 'FunctionDeclaration':
 			case 'ClassDeclaration':
-				if (n.id) put(nearest(n, BLOCKS, parent), bound_names(n.id as Node));
+				if (n.id)
+					put(
+						nearest(n, BLOCKS, parent),
+						bound_names(n.id as Node),
+						n.type === 'FunctionDeclaration'
+					);
 				for (const q of (n.params as Node[] | undefined) ?? []) put(n, bound_names(q));
 				break;
 			case 'FunctionExpression':
@@ -738,6 +801,8 @@ interface LoaderNames {
 	readonly makers: ReadonlySet<string>;
 	/** Names bound to the `node:module` namespace. */
 	readonly spaces: ReadonlySet<string>;
+	/** Names bound to the `process` module (the global `process`) by an import or a require. */
+	readonly processes: ReadonlySet<string>;
 }
 
 /**
@@ -746,13 +811,22 @@ interface LoaderNames {
  * only on `require('module')` or `await import('module')`; `spaces`, bound to the namespace by a
  * default or namespace import, `import M = require('module')`, or a plain binding of
  * `require('module')` or `await import('module')`. Nothing else counts as node:module.
+ * `processes`, bound to the `process` module by a default or namespace import, or a plain binding
+ * of `require('process')` or `await import('process')` (either spelling).
  */
 function loader_names(program: Node): LoaderNames {
 	const makers = new Set<string>();
 	const spaces = new Set<string>();
+	const processes = new Set<string>();
 	walk(program, (n) => {
 		if (n.type === 'ImportDeclaration') {
-			if (n.importKind === 'type' || !is_module((n.source as Node).value)) return;
+			if (n.importKind === 'type') return;
+			if (is_process((n.source as Node).value)) {
+				for (const sp of n.specifiers as Node[])
+					if (sp.type !== 'ImportSpecifier') processes.add(ident(sp.local as Node));
+				return;
+			}
+			if (!is_module((n.source as Node).value)) return;
 			for (const sp of n.specifiers as Node[]) {
 				const local = ident(sp.local as Node);
 				if (sp.type === 'ImportSpecifier') {
@@ -771,13 +845,15 @@ function loader_names(program: Node): LoaderNames {
 				spaces.add(ident(n.id as Node));
 		} else if (n.type === 'VariableDeclarator') {
 			const init = unwrap(n.init as Node | null);
-			if (init === null || !is_module_source(init)) return;
 			const id = n.id as Node;
+			if (init === null) return;
+			if (id.type === 'Identifier' && is_builtin_source(init, is_process)) processes.add(ident(id));
+			if (!is_module_source(init)) return;
 			if (id.type === 'Identifier') spaces.add(ident(id));
 			else for (const k of maker_pattern(id) ?? []) makers.add(k);
 		}
 	});
-	return { makers, spaces };
+	return { makers, spaces, processes };
 }
 
 /**
@@ -802,16 +878,21 @@ function maker_pattern(id: Node): string[] | null {
  * spelling, in parentheses or not).
  */
 function is_module_source(n: Node): boolean {
+	return is_builtin_source(n, is_module);
+}
+
+/** Whether `n` is `require(x)` or `await import(x)` of a literal `x` that `which` names. */
+function is_builtin_source(n: Node, which: (v: unknown) => boolean): boolean {
 	let e = unwrap(n)!;
 	if (e.type === 'AwaitExpression') {
 		e = unwrap(e.argument as Node)!;
-		return e.type === 'ImportExpression' && is_module(literal(e.source as Node));
+		return e.type === 'ImportExpression' && which(literal(e.source as Node));
 	}
 	const callee = e.type === 'CallExpression' ? unwrap(e.callee as Node) : null;
 	return (
 		callee?.type === 'Identifier' &&
 		ident(callee) === 'require' &&
-		is_module(literal((e.arguments as Node[])[0]))
+		which(literal((e.arguments as Node[])[0]))
 	);
 }
 
