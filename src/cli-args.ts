@@ -29,6 +29,14 @@ Counting (the counting build)
   heisenbench diff <base.json> <pr.json>   compare two reports: the markdown section
       [--repo dir] [--base sha] [--head sha] [--out section.md] [--json diff.json]
       [--time time.json] [--weights app-weights.json[,real-weights.json]] [--requests-per-day n]
+  heisenbench gate   the measurement-source gate: counts the benches, takes stock of
+                     unmeasured.sources, runs tests.command with the recorder on, replays what it
+                     recorded, and compares with the base commit; fails on new functions nothing
+                     measures
+      [--strict]   also fail on old unmeasured functions, exemptions that name nothing, cases
+                   that threw or were unstable, and a test command that failed or recorded nothing
+      [--base ref]   default: the merge base of HEAD and origin/HEAD
+      [--root dir] [--out gate.json] [--md gate.md]
   heisenbench blame <base.json> <pr.json> --root <pr checkout>   the hunks that made each
                                  regressed case slower, by recounting the PR with hunks undone
       [--repo dir] [--base sha] [--head sha] [--filter text] [--paths files.txt] [--min-ratio 0.02]
@@ -258,6 +266,7 @@ export const SPECS: Record<Command, Spec> = {
 		args: [2, 2],
 		files: true
 	},
+	gate: { values: ['root', 'base', 'out', 'md'], args: [0, 0], switches: ['strict'] },
 	blame: {
 		values: [
 			'root',

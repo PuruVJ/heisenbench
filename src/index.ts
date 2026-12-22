@@ -30,6 +30,10 @@ export type {
 	AffectedState,
 	AffectedUnreached
 } from './affected/types.ts';
+export { gate } from './api/gate.ts';
+export type { GateCommandOptions, GateEvent, GateOutput, GateStep } from './api/gate.ts';
+export { GATE_SCHEMA } from './coverage/gate-report.ts';
+export type { GateBase, GateFailureKind, GateReport, GateTests } from './coverage/gate-report.ts';
 export { HeisenbenchError } from './api/errors.ts';
 export type { HeisenbenchErrorCode } from './api/errors.ts';
 export type { RunEvent } from './api/events.ts';

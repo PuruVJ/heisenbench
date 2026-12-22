@@ -1,4 +1,8 @@
+/** The CPU clock the bench file gives the time layer (lib.bench.ts): a microsecond a loop turn. */
+const clock = globalThis as { used_us?: number };
+
 function spin(n: number): number {
+	clock.used_us = (clock.used_us ?? 0) + n;
 	let s = 0;
 	for (let i = 0; i < n; i++) s = (s + i * 7) % 1013;
 	return s;

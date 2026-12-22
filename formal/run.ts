@@ -1098,15 +1098,92 @@ CHECKS.push(
 	}
 );
 
+// ---------------------------------------------------------------- gate steps
+
+/** A configuration of GateSteps: the steps in order, what each may start, planted bugs. */
+const steps = (
+	kinds: readonly string[],
+	shape: readonly string[],
+	{ detach = false, bugs = [] as readonly string[] } = {}
+): Record<string, string> => ({
+	Kinds: `<<${kinds.map((k) => `"${k}"`).join(', ')}>>`,
+	Shape: `{${shape.map((s) => `"${s}"`).join(', ')}}`,
+	TestsDetach: detach ? 'TRUE' : 'FALSE',
+	Bugs: `{${bugs.map((s) => `"${s}"`).join(', ')}}`
+});
+
+const GATE = ['Gone', 'NoLateStep', 'StopRejectsP'];
+const GATE_STEPS = ['cli', 'tests', 'cli'];
+
+CHECKS.push(
+	{
+		name: 'gate steps: a stop at any point, children in the group and detached',
+		model: 'GateSteps',
+		constants: steps(GATE_STEPS, ['g', 'd']),
+		holds: GATE,
+		states: 120,
+		reach: ['NeverResult', 'NeverAborted'],
+		fails: []
+	},
+	{
+		name: 'gate steps planted no_stop_check: start_child spawns a step after a stop in its start event',
+		model: 'GateSteps',
+		constants: steps(GATE_STEPS, ['g'], { bugs: ['no_stop_check'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'NoLateStep', why: 'a step starts after the signal aborted' }]
+	},
+	{
+		name: "gate steps planted kill_leader_only: a stop kills the step's own process, not its tree",
+		model: 'GateSteps',
+		constants: steps(GATE_STEPS, ['g', 'd'], { bugs: ['kill_leader_only'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: 'a process the step started outlives the stop' }]
+	},
+	{
+		name: "gate steps planted no_group_kill: the test command's group is not killed when it exits",
+		model: 'GateSteps',
+		constants: steps(GATE_STEPS, ['g'], { bugs: ['no_group_kill'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: "a test runner's worker outlives the test command" }]
+	},
+	{
+		name: 'gate steps planted settle_on_exit: a step is over on exit, before its group is killed',
+		model: 'GateSteps',
+		constants: steps(GATE_STEPS, ['g'], { bugs: ['settle_on_exit'] }),
+		holds: [],
+		states: 0,
+		fails: [{ invariant: 'Gone', why: 'the promise settles while a worker of a step still runs' }]
+	},
+	{
+		name: 'gate steps bound: the test command leaves a detached process when it exits',
+		model: 'GateSteps',
+		constants: steps(GATE_STEPS, ['g', 'd'], { detach: true }),
+		holds: [],
+		states: 0,
+		fails: [
+			{
+				invariant: 'Gone',
+				why: 'bound: a detached process the test command leaves running when it exits by itself is in no tree and no group the call reaches'
+			}
+		]
+	}
+);
+
 // ---------------------------------------------------------------- running
 
 /** A root module MC that fixes `Work` (records cannot be written in a .cfg), and the .cfg. */
 function configure(c: Check, invariants: readonly string[]): { root: string; config: string } {
 	const work = c.constants.Work === undefined ? '' : `MC_Work == ${c.constants.Work}\n`;
-	const root = `---- MODULE MC ----\nEXTENDS ${c.model}\n${work}====\n`;
+	// a sequence cannot be written in a .cfg either: through a definition, as Work is
+	const kinds = c.constants.Kinds === undefined ? '' : `MC_Kinds == ${c.constants.Kinds}\n`;
+	const root = `---- MODULE MC ----\nEXTENDS ${c.model}\n${work}${kinds}====\n`;
 	const lines = ['INIT Init', 'NEXT Next', 'CHECK_DEADLOCK FALSE', 'CONSTANTS'];
 	for (const [k, v] of Object.entries(c.constants)) {
 		if (k === 'Work') lines.push('    Work <- MC_Work');
+		else if (k === 'Kinds') lines.push('    Kinds <- MC_Kinds');
 		else if (k === 'Calls')
 			lines.push(
 				`    ${v
