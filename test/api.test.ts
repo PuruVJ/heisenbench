@@ -733,7 +733,8 @@ test(
 		symlinkSync('missing.json', join(dir, 'dangling.json'));
 		const outs = ['dangling.json'];
 		// as root, the code this guards against would unlink /dev/null
-		if (process.getuid?.() !== 0) outs.push('/dev/null');
+		symlinkSync('/dev/null', join(dir, 'null-link.json'));
+		if (process.getuid?.() !== 0) outs.push('/dev/null', 'null-link.json');
 		for (const out of outs) {
 			const r = cli(['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', '--out', out], dir);
 			assert.equal(r.code, 1, `${out}: ${r.err}`);
@@ -748,6 +749,7 @@ test(
 		assert.equal(readlinkSync(join(dir, 'dangling.json')), 'missing.json');
 		assert.equal(existsSync(join(dir, 'missing.json')), false, 'nothing made where it points');
 		assert.ok(statSync('/dev/null').isCharacterDevice(), '/dev/null is still there');
+		assert.equal(readlinkSync(join(dir, 'null-link.json')), '/dev/null');
 		// a link to a report, appended to: the link stays, and the report it names is as it was
 		assert.equal(cli(['run', 'a.bench.ts', '--sha', 'f', '--out', 'real.json'], dir).code, 0);
 		symlinkSync('real.json', join(dir, 'link.json'));

@@ -2,14 +2,19 @@ import {
 	constants,
 	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readlinkSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync
 } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { alias_is_path, check_keys, find_config, glob_benches, is_config_key } from '../config.ts';
@@ -155,24 +160,19 @@ export async function run_command(options: RunCommandOptions, mode: CallMode): P
 			on_event: event
 		};
 		let r: RunOutcome;
-		if (call.isolate) r = await isolated(call, common, mode, say);
+		if (call.isolate) r = await isolated(call, common, mode, say, scratch);
 		else {
 			// what was at out before, put back if the child writes a bad line on the channel
-			const kept = join(scratch, 'before');
-			const had = !call.scratch_out && existsSync(call.out) && statSync(call.out).isFile();
-			if (had) copyFileSync(call.out, kept, constants.COPYFILE_FICLONE);
+			const put_back = call.scratch_out ? null : keep_out(call.out, join(scratch, 'before'));
 			const end = await start_child({
 				...common,
 				args: ['run', ...call.files, ...call.flags, `--out=${call.out}`].concat(
 					options.append ? ['--append'] : []
 				)
 			});
-			if (end.outcome === 'bad_channel' && !call.scratch_out) {
-				if (had) copyFileSync(kept, call.out);
-				else rmSync(call.out, { force: true });
-			}
+			if (end.outcome === 'bad_channel') put_back?.();
 			const not_kept = (): void => {
-				if (end.outcome === 'bad_channel' && !call.scratch_out)
+				if (end.outcome === 'bad_channel' && put_back !== null)
 					say('stderr', `heisenbench run: ${call.out} ${KEPT_NOT}`);
 			};
 			// after the line that says why, on the CLI; before the rejection, for a caller
@@ -408,6 +408,56 @@ function cli_outcome(
 const KEPT_NOT =
 	"is left as it was before this run: its process wrote on the channel, and which bench file did is not known (with isolate: 'file' that file is a load error and the rest are kept)";
 
+/**
+ * What is at `out` before a call, kept so it can be put back as it was: the function returned
+ * puts it back. A regular file (or the regular file a link names, which is what write_json
+ * replaces) is copied to `kept` and put back whole, by a rename. A link that names nothing, which
+ * write_json replaces with a file, is made again. Nothing there: the file made since is removed.
+ * Anything else (`/dev/null`, a directory) is never touched.
+ *
+ * @why A bare remove when out was not a regular file unlinked `--out /dev/null`, or failed and
+ * hid the channel error (test: api.test.ts › heisenbench run without isolate: after a line on
+ * fd 3, an out that is not a regular file is left as it was, and the channel error is what is
+ * told). Between the child's write and the put back, `out` holds the child's report: a reader in
+ * that window sees it.
+ */
+function keep_out(out: string, kept: string): () => void {
+	let st: Stats;
+	try {
+		st = lstatSync(out);
+	} catch (e) {
+		// nothing there before: what is there now is the child's report
+		if ((e as NodeJS.ErrnoException).code === 'ENOENT') return () => rmSync(out, { force: true });
+		return () => {};
+	}
+	let file = out;
+	if (st.isSymbolicLink()) {
+		let real: string;
+		try {
+			real = realpathSync(out);
+		} catch {
+			const link = readlinkSync(out);
+			return () => replace_whole(out, (temp) => symlinkSync(link, temp));
+		}
+		if (!statSync(real).isFile()) return () => {};
+		file = real;
+	} else if (!st.isFile()) return () => {};
+	copyFileSync(file, kept, constants.COPYFILE_FICLONE);
+	return () => replace_whole(file, (temp) => copyFileSync(kept, temp));
+}
+
+/** Put `target` in place whole or not at all: made beside it by `make`, then renamed over it. */
+function replace_whole(target: string, make: (temp: string) => void): void {
+	const temp = join(dirname(target), `.${basename(target)}.${process.pid}.restore.tmp`);
+	try {
+		make(temp);
+		renameSync(temp, target);
+	} catch (e) {
+		rmSync(temp, { force: true });
+		throw e;
+	}
+}
+
 function told_bad_channel(
 	end: Extract<ChildEnd, { outcome: 'bad_channel' }>,
 	say: (s: 'stdout' | 'stderr', l: string) => void
@@ -494,7 +544,8 @@ async function isolated(
 	call: Call,
 	common: Omit<Parameters<typeof start_child>[0], 'args'>,
 	mode: CallMode,
-	say: (s: 'stdout' | 'stderr', l: string) => void
+	say: (s: 'stdout' | 'stderr', l: string) => void,
+	scratch: string
 ): Promise<RunOutcome> {
 	const { read_report } = await import('../report-file.ts');
 	const { existing_report_text } = await import('../sections.ts');
@@ -514,7 +565,8 @@ async function isolated(
 		let limited = 0;
 		// the first line a file wrote on the channel that is not a message: the API's FAILED
 		let bad_line: string | undefined;
-		const kept = join(dir, 'before.json');
+		// in the call's scratch, never in `dir`, where the report is named as `out` is
+		const kept = join(scratch, 'isolate-before.json');
 		for (const file of call.files) {
 			// the report before this file, put back if the file writes on the channel
 			let before: string | null = null;
@@ -542,7 +594,7 @@ async function isolated(
 			// a load error, as a file stopped at its limit: what it wrote is undone, the rest go on
 			if (end.outcome === 'bad_channel') {
 				if (before === null) rmSync(merged, { force: true });
-				else renameSync(before, merged);
+				else copyFileSync(before, merged);
 				const told = bad_channel(end.line).message;
 				say('stderr', told);
 				stop(told.slice('heisenbench run: '.length));
