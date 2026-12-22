@@ -419,6 +419,18 @@ function prepare(options: GateCommandOptions): Call {
 			'INVALID_OPTIONS',
 			'heisenbench gate: which sources? (no unmeasured.sources in the config or the options)'
 		);
+	const seen = new Set<string>();
+	for (const e of unmeasured.exempt ?? []) {
+		// @why gate_of refuses it too, but only after every step has run, and as a plain Error (test:
+		// gate-api.test.ts › gate: two exemptions with the same id are refused as a config or option
+		// error before any step starts)
+		if (seen.has(e.id))
+			throw new HeisenbenchError(
+				inline.unmeasured !== undefined ? 'INVALID_OPTIONS' : 'INVALID_CONFIG',
+				`heisenbench gate: ${where}: two exemptions name ${JSON.stringify(e.id)}; keep one, with one reason`
+			);
+		seen.add(e.id);
+	}
 	const dir = inline.unmeasured !== undefined ? root : found!.dir;
 	const sources = guard(
 		() => glob_benches(unmeasured.sources, dir, where, 'unmeasured.sources'),
