@@ -397,6 +397,41 @@ test('gate: refusals are HeisenbenchErrors with their code', async () => {
 	await rejects(gate({ root: dir, signal: ctrl.signal }), 'ABORTED');
 });
 
+test('gate: two exemptions with the same id are refused as a config or option error before any step starts', async () => {
+	const twice = `[{ id: 'src/lib.ts > sum', reason: 'r1' }, { id: 'src/lib.ts > sum', reason: 'r2' }]`;
+	const dir = project(
+		`{ benches: ['*.bench.ts'], unmeasured: { sources: ['src/**/*.ts'], exempt: ${twice} } }`
+	);
+	const steps: string[] = [];
+	const e = await rejects(
+		gate({ root: dir, base: 'HEAD', onEvent: (ev) => steps.push(ev.type) }),
+		'INVALID_CONFIG'
+	);
+	assert.match(e.message, /two exemptions name "src\/lib\.ts > sum"/);
+	assert.deepEqual(steps, [], 'no step started');
+	await rejects(
+		gate({
+			root: dir,
+			base: 'HEAD',
+			unmeasured: {
+				sources: ['src/**/*.ts'],
+				exempt: [
+					{ id: 'src/lib.ts > sum', reason: 'r1' },
+					{ id: 'src/lib.ts > sum', reason: 'r2' }
+				]
+			}
+		}),
+		'INVALID_OPTIONS'
+	);
+	const r = spawnSync(process.execPath, [CLI, 'gate', '--base', 'HEAD'], {
+		cwd: dir,
+		encoding: 'utf8',
+		timeout: 120_000
+	});
+	assert.equal(r.status, 2, r.stderr);
+	assert.match(r.stderr, /two exemptions name/);
+});
+
 test('heisenbench gate: prints each step and the Markdown, writes the JSON and Markdown, exits 1 when it fails', () => {
 	const dir = project(BASIC);
 	write_files(dir, { 'src/lib.ts': LIB + 'export function new_one(): number {\n\treturn 2;\n}\n' });
