@@ -1,7 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	lstatSync,
+	readFileSync,
+	readdirSync,
+	readlinkSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HeisenbenchError, diff, run } from '../src/index.ts';
@@ -676,6 +686,168 @@ test('run: a bench that writes on fd 3 writes on the channel and rejects with FA
 			`isolate ${isolate}`
 		);
 	}
+});
+
+/** A bench file with one case, `c`, that writes a line on fd 3 when it loads. */
+const FD3_CASE = FD3 + bench_file({ c: 3 });
+
+/** The report at `file`: its case names and its load errors. */
+function on_disk(file: string): { cases: string[]; load_errors: Report['load_errors'] } {
+	const r = JSON.parse(readFileSync(file, 'utf8')) as Report;
+	return { cases: r.cases.map((c) => c.name), load_errors: r.load_errors };
+}
+
+const FD3_LOAD_ERROR = {
+	file: 'fd3.bench.ts',
+	error: `its process wrote something that is not a message on its channel (fd ${CHANNEL_FD}): "junk"`
+};
+
+test('heisenbench run without isolate: after a line on fd 3, out is left as it was before the run, never a report that looks clean', async () => {
+	const dir = temp_dir('heisenbench-cli-fd3-whole-disk-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }), 'fd3.bench.ts': FD3_CASE });
+	// no report there before: none after
+	const r1 = cli(['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', '--out', 'r.json'], dir);
+	assert.equal(r1.code, 1, r1.err);
+	assert.match(r1.err, /heisenbench run: its process wrote something that is not a message/);
+	assert.match(r1.err, /heisenbench run: r\.json is left as it was before this run/);
+	assert.equal(existsSync(join(dir, 'r.json')), false);
+	// a report there before, appended to: the same bytes after
+	assert.equal(cli(['run', 'a.bench.ts', '--sha', 'f', '--out', 'r.json'], dir).code, 0);
+	const before = readFileSync(join(dir, 'r.json'), 'utf8');
+	const r2 = cli(['run', 'fd3.bench.ts', '--sha', 'f', '--out', 'r.json', '--append'], dir);
+	assert.equal(r2.code, 1, r2.err);
+	assert.match(r2.err, /heisenbench run: r\.json is left as it was before this run/);
+	assert.equal(readFileSync(join(dir, 'r.json'), 'utf8'), before);
+});
+
+test(
+	'heisenbench run without isolate: after a line on fd 3, an out that is not a regular file is left as it was, and the channel error is what is told',
+	{ skip: !POSIX },
+	async () => {
+		const dir = temp_dir('heisenbench-cli-fd3-odd-out-');
+		write_files(dir, {
+			'sum.ts': SUM,
+			'a.bench.ts': bench_file({ a: 3 }),
+			'fd3.bench.ts': FD3_CASE
+		});
+		symlinkSync('missing.json', join(dir, 'dangling.json'));
+		const outs = ['dangling.json'];
+		// as root, the code this guards against would unlink /dev/null
+		symlinkSync('/dev/null', join(dir, 'null-link.json'));
+		if (process.getuid?.() !== 0) outs.push('/dev/null', 'null-link.json');
+		for (const out of outs) {
+			const r = cli(['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', '--out', out], dir);
+			assert.equal(r.code, 1, `${out}: ${r.err}`);
+			assert.match(
+				r.err,
+				/heisenbench run: its process wrote something that is not a message/,
+				out
+			);
+			assert.doesNotMatch(r.err, /EACCES|EISDIR|ERR_FS|EPERM/, out);
+		}
+		assert.ok(lstatSync(join(dir, 'dangling.json')).isSymbolicLink(), 'the link is still a link');
+		assert.equal(readlinkSync(join(dir, 'dangling.json')), 'missing.json');
+		assert.equal(existsSync(join(dir, 'missing.json')), false, 'nothing made where it points');
+		assert.ok(statSync('/dev/null').isCharacterDevice(), '/dev/null is still there');
+		assert.equal(readlinkSync(join(dir, 'null-link.json')), '/dev/null');
+		// a link to a report, appended to: the link stays, and the report it names is as it was
+		assert.equal(cli(['run', 'a.bench.ts', '--sha', 'f', '--out', 'real.json'], dir).code, 0);
+		symlinkSync('real.json', join(dir, 'link.json'));
+		const before = readFileSync(join(dir, 'real.json'), 'utf8');
+		const r = cli(['run', 'fd3.bench.ts', '--sha', 'f', '--out', 'link.json', '--append'], dir);
+		assert.equal(r.code, 1, r.err);
+		assert.ok(lstatSync(join(dir, 'link.json')).isSymbolicLink());
+		assert.equal(readFileSync(join(dir, 'real.json'), 'utf8'), before);
+	}
+);
+
+test('run without isolate: after a line on fd 3 it rejects with FAILED and out is left as it was before the call', async () => {
+	const dir = temp_dir('heisenbench-api-fd3-whole-disk-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'fd3.bench.ts': FD3_CASE,
+		'old.json': 'not touched\n'
+	});
+	await rejects(
+		run({ root: dir, files: ['a.bench.ts', 'fd3.bench.ts'], sha: 'f', out: 'r.json' }),
+		'FAILED'
+	);
+	assert.equal(existsSync(join(dir, 'r.json')), false);
+	// out held something before (not a report): the same bytes after
+	await rejects(
+		run({ root: dir, files: ['a.bench.ts', 'fd3.bench.ts'], sha: 'f', out: 'old.json' }),
+		'FAILED'
+	);
+	assert.equal(readFileSync(join(dir, 'old.json'), 'utf8'), 'not touched\n');
+});
+
+test('heisenbench run with isolate: a file that writes on fd 3 is a load error, and the files before and after it are kept', async () => {
+	const dir = temp_dir('heisenbench-cli-fd3-isolate-disk-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'fd3.bench.ts': FD3_CASE,
+		'b.bench.ts': bench_file({ b: 3 }),
+		[CONFIG_FILE]: config(`{ isolate: 'file' }`)
+	});
+	// first: nothing written before it; in the middle: the report before it is put back, whatever
+	// out is called (the copy kept of it must never be the report itself)
+	const first = ['fd3.bench.ts', 'a.bench.ts', 'b.bench.ts'];
+	const middle = ['a.bench.ts', 'fd3.bench.ts', 'b.bench.ts'];
+	for (const [order, out] of [
+		[first, 'r.json'],
+		[middle, 'r.json'],
+		[middle, 'before.json'],
+		[middle, 'after.json'],
+		[middle, 'report.json']
+	] as const) {
+		const r = cli(['run', ...order, '--sha', 'f', '--out', out], dir);
+		assert.equal(r.code, 1, r.err);
+		assert.match(r.err, /heisenbench run: its process wrote something that is not a message/);
+		assert.deepEqual(
+			on_disk(join(dir, out)),
+			{ cases: ['a', 'b'], load_errors: [FD3_LOAD_ERROR] },
+			`${order.join(' ')} --out ${out}`
+		);
+	}
+});
+
+test('run with isolate: a file that writes on fd 3 rejects with FAILED, its out keeps the other files and names it as a load error', async () => {
+	const dir = temp_dir('heisenbench-api-fd3-isolate-disk-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'fd3.bench.ts': FD3_CASE,
+		'b.bench.ts': bench_file({ b: 3 })
+	});
+	const files: string[] = [];
+	const e = await rejects(
+		run({
+			root: dir,
+			files: ['a.bench.ts', 'fd3.bench.ts', 'b.bench.ts'],
+			sha: 'f',
+			isolate: 'file',
+			out: 'r.json',
+			onEvent: (ev) => {
+				if (ev.type === 'file') files.push(`${ev.file} ${ev.status}`);
+			}
+		}),
+		'FAILED'
+	);
+	assert.match(e.message, /not a message on its channel \(fd 3\): "junk"/);
+	assert.deepEqual(files, ['a.bench.ts loaded', 'fd3.bench.ts stopped', 'b.bench.ts loaded']);
+	assert.deepEqual(on_disk(join(dir, 'r.json')), {
+		cases: ['a', 'b'],
+		load_errors: [FD3_LOAD_ERROR]
+	});
+	// the only file: no report at all, and still FAILED
+	const only = await rejects(
+		run({ root: dir, files: ['fd3.bench.ts'], sha: 'f', isolate: 'file', out: 'only.json' }),
+		'FAILED'
+	);
+	assert.match(only.message, /not a message on its channel \(fd 3\): "junk"/);
+	assert.equal(existsSync(join(dir, 'only.json')), false);
 });
 
 test('heisenbench run: a line on the channel that is not a message is told and fails the command, with and without isolate', async () => {
