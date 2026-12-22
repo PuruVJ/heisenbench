@@ -153,7 +153,8 @@
 		"@jridgewell/trace-mapping": "0.3.31",
 		"magic-string": "1.4.5",
 		"oxc-parser": "0.157.0",
-		"tinybench": "6.2.3"
+		"tinybench": "6.2.3",
+		"yaml": "2.9.1"
 	},
 	"devDependencies": {
 		"@changesets/changelog-github": "^1.0.1",

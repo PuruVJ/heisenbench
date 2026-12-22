@@ -23,6 +23,7 @@ import { HeisenbenchError, code_of, is_usage } from './api/errors.ts';
 import { run_command } from './api/run.ts';
 import type { RunOutcome } from './api/run.ts';
 import { diff_command } from './api/diff.ts';
+import { affected_command } from './api/affected.ts';
 import type { Layer } from './measure/index.ts';
 import { find_config } from './config.ts';
 import { set_build } from './transform/env.ts';
@@ -42,8 +43,9 @@ import {
 
 /*
  * The CLI's entry. It loads what reads the command line and the config, and the programmatic
- * API's `run` and `diff`, which `heisenbench run` and `heisenbench diff` are; every other command
- * (and a child of `run` or `diff`) loads cli-main.ts once the config is read. Start cost: a plain
+ * API's `run`, `diff` and `affected`, which `heisenbench run`, `diff` and `affected` are; every
+ * other command (and a child of `run` or `diff`) loads cli-main.ts once the config is read (a
+ * child of `affected` loads only affected/). Start cost: a plain
  * `heisenbench run` loads the commands once, in its child.
  */
 
@@ -96,6 +98,11 @@ async function main(argv: string[]): Promise<number> {
 	// `run` and `diff` from the command line: the programmatic API, its child printing here
 	if (!CHANNEL && command === 'run') return cli_run(positional, flags);
 	if (!CHANNEL && command === 'diff') return cli_diff(positional, flags);
+	if (command === 'affected') {
+		if (!CHANNEL) return cli_affected(flags);
+		const { affected_main } = await import('./affected/cli.ts');
+		return affected_main(flags, config);
+	}
 	if (command === 'gate') return cli_gate(flags);
 	if (command === 'pr') return cli_pr(flags, config);
 	if (config !== null && SUPERVISED === undefined && !CHANNEL) {
@@ -167,6 +174,16 @@ async function cli_diff(files: string[], flags: Map<string, string>): Promise<nu
 	if (json) writeFileSync(json, r.json_text!);
 	return 0;
 }
+/** `heisenbench affected`: {@link affected_command}, its child printing here. */
+async function cli_affected(flags: Map<string, string>): Promise<number> {
+	const r = await affected_command(
+		{ root: flags.get('root'), base: flags.get('base'), head: flags.get('head') },
+		{ cli: true },
+		{ json: flags.has('json'), out: flags.get('out') }
+	);
+	return exit_code(r);
+}
+
 /** What `heisenbench gate` prints when each step starts. */
 const GATE_STEPS = {
 	run: 'counting the bench files',
