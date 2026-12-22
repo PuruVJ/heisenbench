@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { HeisenbenchError, pr } from '../src/index.ts';
 import type { HeisenbenchErrorCode, PrEvent, PrOutput } from '../src/index.ts';
 import { CONFIG_FILE } from '../src/config.ts';
@@ -17,9 +17,13 @@ import { temp_dir, write_files } from './helpers.ts';
  */
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-const BENCH_API = JSON.stringify(
-	pathToFileURL(fileURLToPath(new URL('../src/bench.ts', import.meta.url))).href
-);
+/** This package: each test repository links it as `node_modules/heisenbench`, a committed link. */
+const PACKAGE = fileURLToPath(new URL('../', import.meta.url));
+/** Imported by name, so `affected` sees it as a package (a path outside the repository is blind). */
+const BENCH_API = `'heisenbench/bench'`;
+/** The package.json of a test repository: it names heisenbench, as `affected` needs. */
+const MANIFEST = (more = ''): string =>
+	`{ "type": "module",${more} "devDependencies": { "heisenbench": "*" } }\n`;
 
 const lib = (times: number): string => `export function sum(xs: number[]): number {
 	let s = 0;
@@ -55,7 +59,7 @@ const commit = (dir: string, m: string): void => {
 function project(head: Record<string, string> = {}, base: Record<string, string> = {}): string {
 	const dir = temp_dir('heisenbench-pr-api-');
 	write_files(dir, {
-		'package.json': '{ "type": "module" }\n',
+		'package.json': MANIFEST(),
 		'.gitignore': 'heisenbench-pr/\n',
 		[CONFIG_FILE]: `export default { benches: ['*.bench.ts'] };\n`,
 		'src/lib.ts': lib(1),
@@ -64,6 +68,8 @@ function project(head: Record<string, string> = {}, base: Record<string, string>
 		'd.bench.ts': bench('d sum'),
 		...base
 	});
+	mkdirSync(join(dir, 'node_modules'), { recursive: true });
+	symlinkSync(PACKAGE, join(dir, 'node_modules', 'heisenbench'), 'dir');
 	git(dir, 'init', '-q', '-b', 'main');
 	commit(dir, 'base');
 	git(dir, 'checkout', '-q', '-b', 'feature');
@@ -154,7 +160,13 @@ test('pr: counts both sides of a change, a file per side once with its status, a
 		'head d.bench.ts missing'
 	]);
 	assert.deepEqual(r.layers, [{ layer: 'counts', status: 'done' }]);
+	assert.deepEqual(
+		[r.selection.mode, r.selection.complete, r.selection.run, r.selection.skipped],
+		['affected', true, ['a.bench.ts', 'b.bench.ts', 'c.bench.ts', 'd.bench.ts'], []]
+	);
 	assert.deepEqual(steps, [
+		'affected start',
+		'affected done',
 		'base-tree start',
 		'base-tree done',
 		'counts start',
@@ -190,6 +202,132 @@ test('pr: counts both sides of a change, a file per side once with its status, a
 	assert.deepEqual(scratch_dirs(), before, 'a tree pr wrote was left behind');
 	assert.equal(git(dir, 'worktree', 'list').trim().split('\n').length, 1, 'pr added a worktree');
 	assert.equal(git(dir, 'status', '--porcelain'), '', 'pr changed the repository');
+});
+
+/** A bench that imports nothing the change touches. */
+const ALONE = `import { bench } from ${BENCH_API};
+bench('alone', () => [1, 2, 3].length);
+`;
+
+test('pr: runs only the bench files the change reaches, and lists the others as unaffected', async () => {
+	const dir = project({}, { 'e.bench.ts': ALONE });
+	const r = await pr({ root: dir, base: 'main' });
+	assert.equal(r.selection.mode, 'affected', r.selection.why);
+	assert.deepEqual(r.selection.run, ['a.bench.ts', 'b.bench.ts', 'c.bench.ts', 'd.bench.ts']);
+	assert.deepEqual(r.selection.skipped, [
+		{
+			file: 'e.bench.ts',
+			state: 'unaffected',
+			reason: 'no change reaches it, and its whole graph was seen'
+		}
+	]);
+	assert.ok(!r.files.some((f) => f.file === 'e.bench.ts'), statuses(r).join('\n'));
+	assert.ok(r.markdown.includes('Ran 4 of 5 bench files'), r.markdown);
+});
+
+test('pr: a change that reaches no bench file writes no tree, installs nothing, and says so', async () => {
+	const marker = join(temp_dir('heisenbench-pr-marker-'), 'installed');
+	// the package's entry imports other.ts, and no bench does: affected sees the whole change, and
+	// it reaches no bench
+	const dir = project(
+		{},
+		{
+			'package.json': MANIFEST(' "name": "p", "exports": "./src/entry.ts",'),
+			'src/entry.ts': "export { o } from './other.ts';\n",
+			'src/other.ts': 'export const o = 1;\n'
+		}
+	);
+	git(dir, 'checkout', '-q', '-b', 'other-only');
+	write_files(dir, { 'src/other.ts': 'export const o = 2;\n' });
+	commit(dir, 'other');
+	const steps: string[] = [];
+	const r = await pr({
+		root: dir,
+		base: 'feature',
+		out: join(temp_dir('heisenbench-pr-outs-'), 'out'),
+		pr: { install: `node -e "require('fs').writeFileSync('${marker}', '')"` },
+		onEvent: (e) => {
+			if (e.type === 'step') steps.push(`${e.step} ${e.status}`);
+		}
+	});
+	assert.deepEqual(
+		[r.selection.mode, r.selection.why],
+		['affected', 'the others are unaffected: no change reaches it, and its whole graph was seen']
+	);
+	assert.deepEqual(steps, [
+		'affected start',
+		'affected done',
+		'counts start',
+		'counts done',
+		'merge start',
+		'merge done'
+	]);
+	assert.equal(r.base.tree, 'none');
+	assert.deepEqual(r.base.install, { command: null, status: 'skipped', exit_code: null });
+	assert.equal(existsSync(marker), false, 'the install ran');
+	assert.deepEqual([r.selection.mode, r.selection.run], ['affected', []]);
+	assert.deepEqual(
+		r.selection.skipped.map((f) => f.file),
+		['a.bench.ts', 'b.bench.ts', 'c.bench.ts']
+	);
+	assert.deepEqual(r.files, []);
+	assert.equal(r.diff, null);
+	assert.ok(r.markdown.includes('the change reaches no bench file'), r.markdown);
+	assert.ok(r.markdown.includes('Ran 0 of 3 bench files'), r.markdown);
+});
+
+test('pr: a head with changes not committed runs every bench file, since affected reads only commits', async () => {
+	const dir = project({}, { 'e.bench.ts': ALONE });
+	write_files(dir, { 'e.bench.ts': ALONE + '// edited\n' });
+	const steps: string[] = [];
+	const r = await pr({
+		root: dir,
+		base: 'main',
+		onEvent: (e) => {
+			if (e.type === 'step') steps.push(e.step);
+		}
+	});
+	assert.equal(r.head.dirty, true);
+	assert.ok(!steps.includes('affected'), steps.join(' '));
+	assert.deepEqual(
+		[r.selection.mode, r.selection.why],
+		['all', 'the working tree has changes not committed, and affected reads only commits']
+	);
+	assert.ok(r.selection.run.includes('e.bench.ts'));
+});
+
+test('pr: when affected fails, every bench file runs, and the result says why', async () => {
+	const dir = project({}, { 'e.bench.ts': ALONE });
+	const r = await pr({ root: dir, base: 'main', limits: { affected: { timeoutMs: 1 } } });
+	assert.equal(r.selection.mode, 'all');
+	assert.match(
+		r.selection.why,
+		/^affected failed: heisenbench affected: stopped at the limit of 1 ms/
+	);
+	assert.deepEqual(r.selection.run, [
+		'a.bench.ts',
+		'b.bench.ts',
+		'c.bench.ts',
+		'd.bench.ts',
+		'e.bench.ts'
+	]);
+	assert.ok(r.files.some((f) => f.file === 'e.bench.ts' && f.status === 'ok'));
+});
+
+test('pr: --all runs every bench file without asking affected', async () => {
+	const dir = project({}, { 'e.bench.ts': ALONE });
+	const steps: string[] = [];
+	const r = await pr({
+		root: dir,
+		base: 'main',
+		all: true,
+		onEvent: (e) => {
+			if (e.type === 'step') steps.push(e.step);
+		}
+	});
+	assert.ok(!steps.includes('affected'), steps.join(' '));
+	assert.deepEqual([r.selection.mode, r.selection.why], ['all', 'asked for every one (--all)']);
+	assert.equal(r.selection.run.length, 5);
 });
 
 test('heisenbench pr: the same out folder and stdout for jobs 1 and jobs 4, in fresh processes', () => {

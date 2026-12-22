@@ -13,8 +13,10 @@ import { run_pool } from '../pr/pool.ts';
 import { PR_SCHEMA, sorted_files, write_out } from '../pr/result.ts';
 import type { PrBase, PrHead, PrLayer, PrResult, PrSelection } from '../pr/result.ts';
 import { DEFAULT_MAX_CHARS, MIN_MAX_CHARS, render_section } from '../pr/section.ts';
-import { select_benches } from '../pr/select.ts';
+import { affected_files, select_benches } from '../pr/select.ts';
+import type { AffectedRun } from '../pr/select.ts';
 import { checkout_tree, dirty, git, pick_install } from '../pr/tree.ts';
+import { affected } from './affected.ts';
 import { diff } from './diff.ts';
 import type { DiffOutput } from './diff.ts';
 import { HeisenbenchError, code_of } from './errors.ts';
@@ -25,12 +27,15 @@ import { merge_inline, run_command } from './run.ts';
 /*
  * `pr`: a change counted in one call (formal/PrPool.tla, model 4). In order:
  *
+ *   affected  which bench files the change reaches, from the two commits (api/affected.ts); not
+ *             with `all`, or when the working tree has changes not committed
  *   trees     the head is the working tree when `head` is its commit, else a tree written from
  *             git (head-tree); the base is `merge-base(base, head)`, written from git (base-tree)
  *             or given (`baseDir`); a tree written from git is a throwaway repository that reads
  *             the real one's objects (pr/tree.ts)
  *   install   each written tree, with `pr.install` or the command its lockfile picks
- *   select    the bench files to run (pr/select.ts)
+ *   select    the bench files to run (pr/select.ts); when `affected` saw the whole change and it
+ *             reaches none, no tree is written and nothing installs
  *   counts    each bench file on each side is a job: `run` with that one file, in a child of its
  *             own, `limits.run.timeoutMs` (10 minutes when unset) as its limit; at most `jobs` at
  *             once (pr/pool.ts); `budgetMs` for all of them
@@ -44,7 +49,7 @@ import { merge_inline, run_command } from './run.ts';
  */
 
 /** The steps of {@link pr}, in order. A step with nothing to do sends no event. */
-export type PrStep = 'head-tree' | 'base-tree' | 'install' | 'affected' | 'counts' | 'merge';
+export type PrStep = 'affected' | 'head-tree' | 'base-tree' | 'install' | 'counts' | 'merge';
 
 /**
  * What `pr` reports while it works, through `onEvent`: each step's start and end; the events of
@@ -211,33 +216,76 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 		const prefix = call.prefix;
 		const in_tree = (dir: string): string => join(dir, ...(prefix === '' ? [] : prefix.split('/')));
 
-		// the head tree
+		// the head: the working tree when `head` is its commit
 		const working = git(top, ['rev-parse', 'HEAD']);
 		const head_working = working.ok && working.out.trim() === head_sha;
-		const head_top = head_working ? top : join(scratch, 'head');
-		if (!head_working)
-			await step('head-tree', () => tree_or_fail(checkout_tree(top, head_sha, head_top), 'head'));
-		const head: PrHead = {
-			ref: head_ref,
-			sha: head_sha,
-			tree: head_working ? 'working' : 'written',
-			dirty: head_working && dirty(top, call.out === null ? null : canonical_path_maybe(call.out))
-		};
-
-		// the base tree
-		let base_top: string;
+		const head_dirty =
+			head_working && dirty(top, call.out === null ? null : canonical_path_maybe(call.out));
 		if (options.baseDir !== undefined) {
-			base_top = resolve(call.root, options.baseDir);
-			const at = git(base_top, ['rev-parse', 'HEAD']);
+			const at = git(resolve(call.root, options.baseDir), ['rev-parse', 'HEAD']);
 			if (!at.ok || at.out.trim() !== merge_base)
 				throw new HeisenbenchError(
 					'INVALID_OPTIONS',
 					`heisenbench pr: --base-dir ${options.baseDir} is ${at.ok ? `at ${at.out.trim().slice(0, 12)}` : 'not a git checkout'}; the base to count is the merge base ${merge_base.slice(0, 12)}`
 				);
-		} else {
-			base_top = join(scratch, 'base');
-			await step('base-tree', () => tree_or_fail(checkout_tree(top, merge_base, base_top), 'base'));
 		}
+
+		// which bench files the change reaches, from the two commits
+		let reach: AffectedRun = null;
+		if (options.all !== true && !head_dirty)
+			reach = await step('affected', async () => {
+				try {
+					return {
+						result: await affected({
+							root: call.root,
+							base: merge_base,
+							head: head_sha,
+							signal: stop.signal,
+							...(call.inline.benches !== undefined && { benches: call.inline.benches }),
+							...(call.inline.alias !== undefined && { alias: call.inline.alias }),
+							...(call.inline.conditions !== undefined && { conditions: call.inline.conditions }),
+							...(call.inline.limits !== undefined && { limits: call.inline.limits })
+						})
+					};
+				} catch (e) {
+					// @why a stop is the call's; any other failure only widens the run to every file
+					// (test: pr-api.test.ts › pr: when affected fails, every bench file runs, and the result says why)
+					const s = stopped();
+					if (s) throw s;
+					return { error: hide_temp((e as Error).message, scratch) };
+				}
+			});
+		// @why affected saw the whole change and it reaches no bench file: no tree, no install
+		// (test: pr-api.test.ts › pr: a change that reaches no bench file writes no tree, installs nothing, and says so)
+		const needs_trees =
+			reach === null ||
+			'error' in reach ||
+			!reach.result.complete ||
+			reach.result.benches.some((b) => b.state !== 'unaffected');
+
+		// the head tree
+		const head_top = head_working ? top : join(scratch, 'head');
+		if (!head_working && needs_trees)
+			await step('head-tree', () => tree_or_fail(checkout_tree(top, head_sha, head_top), 'head'));
+		const head: PrHead = {
+			ref: head_ref,
+			sha: head_sha,
+			tree: head_working ? 'working' : needs_trees ? 'written' : 'none',
+			dirty: head_dirty
+		};
+
+		// the base tree
+		let base_top: string;
+		if (options.baseDir !== undefined) base_top = resolve(call.root, options.baseDir);
+		else {
+			base_top = join(scratch, 'base');
+			if (needs_trees)
+				await step('base-tree', () =>
+					tree_or_fail(checkout_tree(top, merge_base, base_top), 'base')
+				);
+		}
+		const written = (side: Side): boolean =>
+			needs_trees && (side === 'base' ? options.baseDir === undefined : !head_working);
 
 		// install each tree written from git
 		const installs: Record<Side, PrBase['install']> = {
@@ -246,8 +294,8 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 		};
 		const to_install = (
 			[
-				['base', options.baseDir === undefined ? base_top : null],
-				['head', head_working ? null : head_top]
+				['base', written('base') ? base_top : null],
+				['head', written('head') ? head_top : null]
 			] as const
 		).flatMap(([side, t]) => {
 			if (t === null) return [];
@@ -279,18 +327,27 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 				}
 			});
 
-		// the bench files of each side
+		// the bench files of each side: from each tree's own config, or (no tree) from affected
 		const roots: Record<Side, string> = { base: in_tree(base_top), head: in_tree(head_top) };
-		const sides = {
-			base: side_of(roots.base, call.inline, 'base', false),
-			head: side_of(roots.head, call.inline, 'head', true)
-		};
-		const every = [...new Set([...sides.base.files, ...sides.head.files])].sort(cmp);
+		const none: SideFiles = { files: [], limits: undefined, limit_ms: DEFAULT_FILE_LIMIT_MS };
+		const sides = needs_trees
+			? {
+					base: side_of(roots.base, call.inline, 'base', false),
+					head: side_of(roots.head, call.inline, 'head', true)
+				}
+			: { base: none, head: none };
+		const every =
+			needs_trees || reach === null || 'error' in reach
+				? [...new Set([...sides.base.files, ...sides.head.files])].sort(cmp)
+				: affected_files(reach.result, prefix);
 
 		// which ones run
-		const selection: PrSelection = await select_benches({
+		const selection: PrSelection = select_benches({
 			files: every,
-			all: options.all === true
+			all: options.all === true,
+			dirty: head_dirty,
+			affected: reach,
+			prefix
 		});
 
 		// counts: a job for each picked file on each side that has it and installed
@@ -383,9 +440,11 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 				}
 			} else
 				no_diff =
-					base_report === null && head_report === null
-						? 'no bench file was counted on either side'
-						: `the ${base_report === null ? 'base' : 'head'} side counted no bench file`;
+					selection.run.length === 0
+						? 'the change reaches no bench file'
+						: base_report === null && head_report === null
+							? 'no bench file was counted on either side'
+							: `the ${base_report === null ? 'base' : 'head'} side counted no bench file`;
 			const counted = files.every(
 				(f) => f.status === 'ok' || f.status === 'no-cases' || f.status === 'missing'
 			);
@@ -418,7 +477,7 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 					ref: options.base,
 					sha: base_sha,
 					merge_base,
-					tree: options.baseDir === undefined ? 'written' : 'given',
+					tree: options.baseDir !== undefined ? 'given' : needs_trees ? 'written' : 'none',
 					install: installs.base
 				},
 				head,

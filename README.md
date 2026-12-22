@@ -723,7 +723,12 @@ const r = await pr({ root: 'packages/app', base: 'origin/main', out: 'heisenbenc
   config's `outDir`, `<outDir>/heisenbench-pr`). `heisenbench pr` prints each step, then the
   section, and exits 0 when every picked file was counted on both sides, 1 when one was not (or
   the call failed), and 2 on bad options or config.
-- Until `affected` is in this build, every bench file runs (`selection.mode: 'all'`).
+- First, `affected` reads the two commits. When it saw the whole change (`complete`), only the
+  bench files the change reaches run (`selection.mode: 'affected'`), and the others are in
+  `selection.skipped` with why; a bench file it did not judge runs. When it reaches none, no tree
+  is written and nothing installs. Every bench file runs (`selection.mode: 'all'`, and `why`)
+  with `--all`, when the working tree has changes not committed (`affected` reads only commits),
+  when `affected` is not complete, and when it fails; only a stop fails the call.
 
 - At most `jobs` bench files run at once (default: the cores less one). Each file on each side is
   a job in a child of its own, with `limits.run.timeoutMs` as its own limit (10 minutes when the

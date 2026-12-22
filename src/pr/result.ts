@@ -29,8 +29,11 @@ export interface PrBase {
 	readonly sha: string;
 	/** `merge-base(ref, head)`: the commit the base side counts. */
 	readonly merge_base: string;
-	/** `written`: from git into a temp folder; `given`: `--base-dir`. */
-	readonly tree: 'written' | 'given';
+	/**
+	 * `written`: from git into a temp folder; `given`: `--base-dir`; `none`: not needed, since
+	 * `affected` saw the whole change and it reaches no bench file.
+	 */
+	readonly tree: 'written' | 'given' | 'none';
 	/** The install in the written tree: the command (null: none was needed), how it went. */
 	readonly install: {
 		readonly command: string | null;
@@ -43,8 +46,11 @@ export interface PrBase {
 export interface PrHead {
 	readonly ref: string;
 	readonly sha: string;
-	/** `working`: the working tree as it is; `written`: from git into a temp folder. */
-	readonly tree: 'working' | 'written';
+	/**
+	 * `working`: the working tree as it is; `written`: from git into a temp folder; `none`: not
+	 * needed (see {@link PrBase.tree}).
+	 */
+	readonly tree: 'working' | 'written' | 'none';
 	/** The working tree has changes not committed (always false for `written`). */
 	readonly dirty: boolean;
 }

@@ -221,10 +221,10 @@ async function cli_gate(flags: Map<string, string>): Promise<number> {
 
 /** What `heisenbench pr` prints when each step starts. */
 const PR_STEPS = {
+	affected: 'finding the bench files the change reaches',
 	'head-tree': 'writing the head tree from git',
 	'base-tree': 'writing the base tree from git',
 	install: 'installing the trees written from git',
-	affected: 'finding the bench files the change reaches',
 	counts: 'counting the bench files on both sides',
 	merge: 'merging and comparing'
 } as const;
