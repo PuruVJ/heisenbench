@@ -1996,3 +1996,15 @@ test('a bench that loads lib/b.cjs through a loader another file exports is neve
 	});
 	assert.deepEqual(wrong, []);
 });
+
+test('an exported declaration over several lines is unknown at the line of the declarator that binds the loader', () => {
+	const r = imports_of(
+		'x.mjs',
+		"import { createRequire } from 'node:module';\nexport const a = 1,\n\tb = 2,\n\treq = createRequire(import.meta.url);\n"
+	);
+	assert.deepEqual(
+		r.blind.map((b) => b.line),
+		[4],
+		JSON.stringify(r.blind)
+	);
+});
