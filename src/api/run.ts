@@ -1,4 +1,6 @@
 import {
+	constants,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -454,7 +456,13 @@ function read_result(out: string): Report {
  *
  * Under `limits.run`, each file has that long. A file stopped at its limit, or whose process ended
  * some other way before it wrote, is in the report as a load error that says so, never as a file
- * with no cases, and the run fails.
+ * with no cases, and the run fails. So is a file whose process wrote a line on the channel that is
+ * not a message: whatever it wrote to the report is undone, the files after it still count, and
+ * the API then rejects with FAILED, as without isolate.
+ *
+ * @why One file's bad channel line used to stop the call and drop every other file's report
+ * (test: api.test.ts › heisenbench run with isolate: a file that writes on fd 3 is a load error,
+ * and the files before and after it are kept).
  */
 async function isolated(
 	call: Call,
@@ -478,7 +486,16 @@ async function isolated(
 		// files whose process ended before writing: load errors, never files with no cases
 		const stopped: LoadError[] = [];
 		let limited = 0;
+		// the first line a file wrote on the channel that is not a message: the API's FAILED
+		let bad_line: string | undefined;
+		const kept = join(dir, 'before.json');
 		for (const file of call.files) {
+			// the report before this file, put back if the file writes on the channel
+			let before: string | null = null;
+			if (existsSync(merged)) {
+				copyFileSync(merged, kept, constants.COPYFILE_FICLONE);
+				before = kept;
+			}
 			const end = await start_child({
 				...common,
 				env: { ...common.env, [SUPERVISED_ENV]: 'file' },
@@ -496,10 +513,15 @@ async function isolated(
 				limited++;
 				continue;
 			}
-			// as the API: the call stops, and no report is written
+			// a load error, as a file stopped at its limit: what it wrote is undone, the rest go on
 			if (end.outcome === 'bad_channel') {
-				if (mode.cli) return told_bad_channel(end, say);
-				throw bad_channel(end.line);
+				if (before === null) rmSync(merged, { force: true });
+				else renameSync(before, merged);
+				const told = bad_channel(end.line).message;
+				say('stderr', told);
+				stop(told.slice('heisenbench run: '.length));
+				bad_line ??= end.line;
+				continue;
 			}
 			// as `run <file> --append` per file: by its exit code
 			const code = end.exit.code;
@@ -529,6 +551,7 @@ async function isolated(
 				say('stderr', line);
 				return { code: 1, report: null };
 			}
+			if (bad_line !== undefined) throw bad_channel(bad_line);
 			throw new HeisenbenchError(
 				limited === call.files.length ? 'LIMIT_EXCEEDED' : 'PROCESS_EXITED',
 				line
@@ -554,6 +577,7 @@ async function isolated(
 				'stderr',
 				'heisenbench run: no bench cases (no file calls bench(), or --filter matched none)'
 			);
+		if (bad_line !== undefined && !mode.cli) throw bad_channel(bad_line);
 		const bad =
 			report.cases.length === 0 ||
 			(report.load_errors ?? []).length > 0 ||

@@ -680,16 +680,20 @@ test('heisenbench run with isolate: a file that writes on fd 3 is a load error, 
 		'b.bench.ts': bench_file({ b: 3 }),
 		[CONFIG_FILE]: config(`{ isolate: 'file' }`)
 	});
-	const r = cli(
-		['run', 'a.bench.ts', 'fd3.bench.ts', 'b.bench.ts', '--sha', 'f', '--out', 'r.json'],
-		dir
-	);
-	assert.equal(r.code, 1, r.err);
-	assert.match(r.err, /heisenbench run: its process wrote something that is not a message/);
-	assert.deepEqual(on_disk(join(dir, 'r.json')), {
-		cases: ['a', 'b'],
-		load_errors: [FD3_LOAD_ERROR]
-	});
+	// first: nothing written before it; in the middle: the report before it is put back
+	for (const order of [
+		['fd3.bench.ts', 'a.bench.ts', 'b.bench.ts'],
+		['a.bench.ts', 'fd3.bench.ts', 'b.bench.ts']
+	]) {
+		const r = cli(['run', ...order, '--sha', 'f', '--out', 'r.json'], dir);
+		assert.equal(r.code, 1, r.err);
+		assert.match(r.err, /heisenbench run: its process wrote something that is not a message/);
+		assert.deepEqual(
+			on_disk(join(dir, 'r.json')),
+			{ cases: ['a', 'b'], load_errors: [FD3_LOAD_ERROR] },
+			order.join(' ')
+		);
+	}
 });
 
 test('run with isolate: a file that writes on fd 3 rejects with FAILED, its out keeps the other files and names it as a load error', async () => {
@@ -720,6 +724,13 @@ test('run with isolate: a file that writes on fd 3 rejects with FAILED, its out 
 		cases: ['a', 'b'],
 		load_errors: [FD3_LOAD_ERROR]
 	});
+	// the only file: no report at all, and still FAILED
+	const only = await rejects(
+		run({ root: dir, files: ['fd3.bench.ts'], sha: 'f', isolate: 'file', out: 'only.json' }),
+		'FAILED'
+	);
+	assert.match(only.message, /not a message on its channel \(fd 3\): "junk"/);
+	assert.equal(existsSync(join(dir, 'only.json')), false);
 });
 
 test('heisenbench run: a line on the channel that is not a message is told and fails the command, with and without isolate', async () => {
