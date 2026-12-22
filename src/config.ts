@@ -72,7 +72,8 @@ const COMMANDS: Readonly<Record<Command, true>> = {
 	verify: true,
 	mutate: true,
 	feel: true,
-	prove: true
+	prove: true,
+	affected: true
 };
 
 /** Each key, and the check that turns what the file wrote into the value. */

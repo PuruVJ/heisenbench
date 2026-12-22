@@ -61,6 +61,11 @@ Counting (the counting build)
       [--drop policy.json] [--dry-run] [--json gc.json]
   heisenbench dts <source files...> --out heisenbench-private.d.ts [--tsconfig tsconfig.json]
                                  types for the private functions bench files import as __heisenbench
+  heisenbench affected --base <rev> [--head HEAD]   the benches and workspace packages a change
+                                 reaches (from the merge base), each with its reasons, read from
+                                 the static import graph and the package.json and lockfile rules;
+                                 one it cannot see through is unknown (exit 0 whatever the states)
+      [--root dir] [--json] [--out affected.json]
 
 Release receipts
   heisenbench receipt <bench files...> --package <tarball | URL | name@version>   a release's counts:
@@ -450,6 +455,7 @@ export const SPECS: Record<Command, Spec> = {
 		files: true
 	},
 	feel: { values: ['data-version', 'seed', 'data', 'out', 'md'], args: [1, 1] },
+	affected: { values: ['root', 'base', 'head', 'out'], args: [0, 0], switches: ['json'] },
 	prove: {
 		values: [
 			'candidate',

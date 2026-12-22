@@ -41,7 +41,8 @@ export type Command =
 	| 'verify'
 	| 'mutate'
 	| 'feel'
-	| 'prove';
+	| 'prove'
+	| 'affected';
 
 /** How long one command may run. */
 export interface Limit {

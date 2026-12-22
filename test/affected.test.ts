@@ -1,0 +1,765 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { HeisenbenchError, affected } from '../src/index.ts';
+import type { AffectedBench, AffectedReason, AffectedResult } from '../src/index.ts';
+import { compute_affected } from '../src/affected/index.ts';
+import type { AffectedInput } from '../src/affected/index.ts';
+import { imports_of } from '../src/affected/parse.ts';
+import { temp_dir, write_files } from './helpers.ts';
+
+/*
+ * `heisenbench affected` (affected/): which benches and workspace packages a change between two
+ * commits reaches, and why. Each test builds a small repository, commits the base, commits the
+ * change, and reads the answer.
+ */
+
+const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+
+function git(dir: string, ...args: string[]): string {
+	return execFileSync('git', args, {
+		cwd: dir,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		env: {
+			...process.env,
+			GIT_AUTHOR_NAME: 't',
+			GIT_AUTHOR_EMAIL: 't@t',
+			GIT_COMMITTER_NAME: 't',
+			GIT_COMMITTER_EMAIL: 't@t'
+		}
+	}).trim();
+}
+
+function commit(dir: string, files: Record<string, string>, remove: string[] = []): string {
+	write_files(dir, files);
+	for (const f of remove) rmSync(join(dir, f), { recursive: true });
+	git(dir, 'add', '-A');
+	git(dir, 'commit', '-q', '--allow-empty', '-m', 'c');
+	return git(dir, 'rev-parse', 'HEAD');
+}
+
+/** A repository with `base` committed; `change` committed on top unless null. */
+function repo(
+	base: Record<string, string>,
+	change: Record<string, string> | null = null,
+	remove: string[] = []
+): string {
+	const dir = temp_dir('heisenbench-affected-');
+	git(dir, 'init', '-q', '-b', 'main');
+	commit(dir, base);
+	if (change !== null || remove.length > 0) commit(dir, change ?? {}, remove);
+	return dir;
+}
+
+function input(dir: string, o: Partial<AffectedInput> = {}): AffectedInput {
+	return {
+		dir,
+		base: 'HEAD~1',
+		head: 'HEAD',
+		benches: ['bench/*.bench.ts'],
+		benches_dir: dir,
+		alias: {},
+		conditions: [],
+		config_file: null,
+		preloads: [],
+		...o
+	};
+}
+
+function bench(r: AffectedResult, file: string): AffectedBench {
+	const b = r.benches.find((x) => x.file === file);
+	assert.ok(b, `no bench ${file} in ${JSON.stringify(r.benches.map((x) => x.file))}`);
+	return b;
+}
+
+function states(r: AffectedResult): Record<string, string> {
+	return Object.fromEntries(r.benches.map((b) => [b.file, b.state]));
+}
+
+const PKG = JSON.stringify({ name: 'app', type: 'module' });
+
+test('a changed file reaches the bench that imports it, with the shortest chain; a bench that does not stays unaffected', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/a.ts': 'export const a = 1;\n',
+			'src/b.ts': "import { a } from './a.ts';\nexport const b = a;\n",
+			'src/c.ts':
+				"import { b } from './b.ts';\nimport { a } from './a.ts';\nexport const c = a + b;\n",
+			'src/other.ts': 'export const o = 1;\n',
+			'bench/one.bench.ts': "import { c } from '../src/c.ts';\n",
+			'bench/two.bench.ts': "import { o } from '../src/other.ts';\n"
+		},
+		{ 'src/a.ts': 'export const a = 2;\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/one.bench.ts': 'affected',
+		'bench/two.bench.ts': 'unaffected'
+	});
+	assert.deepEqual(bench(r, 'bench/one.bench.ts').reasons, [
+		{
+			kind: 'imports',
+			chain: ['bench/one.bench.ts', 'src/c.ts', 'src/a.ts'],
+			file: 'src/a.ts',
+			status: 'modified',
+			side: 'head'
+		}
+	]);
+	assert.deepEqual(r.changes, [{ path: 'src/a.ts', status: 'modified' }]);
+	assert.equal(r.complete, true);
+	assert.equal(r.schema, 'heisenbench-affected/1');
+});
+
+test('a bench file that changed is affected by itself, with a chain of one', () => {
+	const dir = repo(
+		{ 'package.json': PKG, 'bench/one.bench.ts': 'export {};\n' },
+		{ 'bench/one.bench.ts': 'export const x = 1;\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(bench(r, 'bench/one.bench.ts').reasons, [
+		{
+			kind: 'changed',
+			chain: ['bench/one.bench.ts'],
+			file: 'bench/one.bench.ts',
+			status: 'modified',
+			side: 'head'
+		}
+	]);
+});
+
+test('a deleted file reaches the bench through the merge base graph', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/old.ts': 'export const o = 1;\n',
+			'src/a.ts': "export * from './old.ts';\n",
+			'bench/one.bench.ts': "import '../src/a.ts';\n"
+		},
+		null,
+		['src/old.ts']
+	);
+	const r = compute_affected(input(dir));
+	const b = bench(r, 'bench/one.bench.ts');
+	assert.equal(b.state, 'affected');
+	assert.deepEqual(b.reasons, [
+		{
+			kind: 'imports',
+			chain: ['bench/one.bench.ts', 'src/a.ts', 'src/old.ts'],
+			file: 'src/old.ts',
+			status: 'deleted',
+			side: 'base'
+		}
+	]);
+});
+
+test('a renamed file names where it came from, and a bench renamed is not removed', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/a.ts': 'export const a = 1;\n'.repeat(20),
+			'bench/one.bench.ts': "import '../src/a.ts';\n".repeat(5)
+		},
+		{
+			'src/z.ts': 'export const a = 1;\n'.repeat(20),
+			'bench/one.bench.ts': "import '../src/z.ts';\n".repeat(5)
+		},
+		['src/a.ts']
+	);
+	const r = compute_affected(input(dir));
+	assert.ok(
+		r.changes.some((c) => c.status === 'renamed' && c.from === 'src/a.ts' && c.path === 'src/z.ts')
+	);
+	const reasons = bench(r, 'bench/one.bench.ts').reasons;
+	assert.ok(
+		reasons.some(
+			(x) => x.kind === 'imports' && x.file === 'src/z.ts' && 'from' in x && x.from === 'src/a.ts'
+		)
+	);
+
+	const moved = repo(
+		{ 'package.json': PKG, 'bench/a.bench.ts': 'export const x = 1;\n'.repeat(20) },
+		{ 'bench/b.bench.ts': 'export const x = 1;\n'.repeat(20) },
+		['bench/a.bench.ts']
+	);
+	const m = compute_affected(input(moved));
+	assert.deepEqual(states(m), { 'bench/b.bench.ts': 'affected' });
+});
+
+test('a bench file the head deleted is removed', () => {
+	const dir = repo(
+		{ 'package.json': PKG, 'bench/a.bench.ts': 'export {};\n', 'bench/b.bench.ts': 'export {};\n' },
+		null,
+		['bench/a.bench.ts']
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(bench(r, 'bench/a.bench.ts'), {
+		file: 'bench/a.bench.ts',
+		state: 'removed',
+		reasons: [
+			{
+				kind: 'changed',
+				chain: ['bench/a.bench.ts'],
+				file: 'bench/a.bench.ts',
+				status: 'deleted',
+				side: 'base'
+			}
+		]
+	});
+	assert.equal(bench(r, 'bench/b.bench.ts').state, 'unaffected');
+});
+
+test('imports resolve as run resolves them: x.js names x.ts, no extension names x.ts or x/index.ts, and the config alias', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/js.ts': 'export {};\n',
+			'src/bare.ts': 'export {};\n',
+			'src/dir/index.ts': 'export {};\n',
+			'lib/aliased.ts': 'export {};\n',
+			'bench/js.bench.ts': "import '../src/js.js';\n",
+			'bench/bare.bench.ts': "import '../src/bare';\n",
+			'bench/dir.bench.ts': "import '../src/dir';\n",
+			'bench/alias.bench.ts': "import '@lib/aliased.ts';\n"
+		},
+		{
+			'src/js.ts': 'export const x = 1;\n',
+			'src/bare.ts': 'export const x = 1;\n',
+			'src/dir/index.ts': 'export const x = 1;\n',
+			'lib/aliased.ts': 'export const x = 1;\n'
+		}
+	);
+	const r = compute_affected(input(dir, { alias: { '@lib': join(dir, 'lib') } }));
+	assert.deepEqual(states(r), {
+		'bench/alias.bench.ts': 'affected',
+		'bench/bare.bench.ts': 'affected',
+		'bench/dir.bench.ts': 'affected',
+		'bench/js.bench.ts': 'affected'
+	});
+	assert.deepEqual(bench(r, 'bench/alias.bench.ts').reasons[0]!.chain, [
+		'bench/alias.bench.ts',
+		'lib/aliased.ts'
+	]);
+});
+
+test('an import type never reaches the bench; an import with a type specifier does', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/t.ts': 'export type T = number;\n',
+			'src/u.ts': 'export type U = number;\n',
+			'bench/type.bench.ts':
+				"import type { T } from '../src/t.ts';\nexport type { U } from '../src/u.ts';\n",
+			'bench/mixed.bench.ts': "import { type T } from '../src/t.ts';\n"
+		},
+		{ 'src/t.ts': 'export type T = string;\n', 'src/u.ts': 'export type U = string;\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/mixed.bench.ts': 'affected',
+		'bench/type.bench.ts': 'unaffected'
+	});
+});
+
+test('a computed import() or require() and an import of no file make a bench unknown, with the file and line; a change that reaches it wins', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/load.ts':
+				'export const f = (x: string) => import(x);\nexport const g = (x: string) => require(x);\n',
+			'src/gone.ts': "\n\nimport './missing.ts';\n",
+			'src/a.ts': 'export {};\n',
+			'bench/computed.bench.ts': "import '../src/load.ts';\n",
+			'bench/missing.bench.ts': "import '../src/gone.ts';\n",
+			'bench/both.bench.ts': "import '../src/load.ts';\nimport '../src/a.ts';\n"
+		},
+		{ 'src/a.ts': 'export const x = 1;\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/both.bench.ts': 'affected',
+		'bench/computed.bench.ts': 'unknown',
+		'bench/missing.bench.ts': 'unknown'
+	});
+	assert.deepEqual(bench(r, 'bench/computed.bench.ts').reasons, [
+		{
+			kind: 'unknown',
+			chain: ['bench/computed.bench.ts', 'src/load.ts'],
+			file: 'src/load.ts',
+			line: 1,
+			why: 'an import() of a computed path'
+		},
+		{
+			kind: 'unknown',
+			chain: ['bench/computed.bench.ts', 'src/load.ts'],
+			file: 'src/load.ts',
+			line: 2,
+			why: 'a require() of a computed path'
+		}
+	]);
+	const missing = bench(r, 'bench/missing.bench.ts').reasons[0] as Extract<
+		AffectedReason,
+		{ kind: 'unknown' }
+	>;
+	assert.equal(missing.file, 'src/gone.ts');
+	assert.equal(missing.line, 3);
+	assert.match(missing.why, /names no file/);
+	assert.equal(r.complete, false);
+});
+
+test('a changed file no import reaches is unreached, makes the answer incomplete, and changes no bench', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/a.ts': 'export {};\n',
+			'bench/one.bench.ts': "import '../src/a.ts';\n",
+			'fixtures/data.txt': 'one\n'
+		},
+		{ 'README.md': '# hi\n', 'fixtures/data.txt': 'two\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), { 'bench/one.bench.ts': 'unaffected' });
+	assert.deepEqual(r.unreached, [
+		{ path: 'README.md', why: 'no static import reaches it; a runtime file read is not seen' },
+		{
+			path: 'fixtures/data.txt',
+			why: 'no static import reaches it; a runtime file read is not seen'
+		}
+	]);
+	assert.equal(r.complete, false);
+	assert.deepEqual(
+		r.packages.map((p) => p.state),
+		['unaffected']
+	);
+});
+
+test('workspace packages: an import of a package reaches its source through exports, a built entry reaches the whole package, and each package says whether it is reached', () => {
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({ name: 'root', private: true }),
+			'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
+			'packages/lib/package.json': JSON.stringify({
+				name: '@w/lib',
+				exports: { '.': './src/index.ts' }
+			}),
+			'packages/lib/src/index.ts': "export * from './x.ts';\n",
+			'packages/lib/src/x.ts': 'export const x = 1;\n',
+			'packages/built/package.json': JSON.stringify({
+				name: '@w/built',
+				exports: { '.': { import: './dist/index.js' } }
+			}),
+			'packages/built/src/y.ts': 'export const y = 1;\n',
+			'packages/other/package.json': JSON.stringify({ name: '@w/other' }),
+			'packages/other/index.js': 'export {};\n',
+			'bench/lib.bench.ts': "import '@w/lib';\n",
+			'bench/built.bench.ts': "import '@w/built';\n"
+		},
+		{
+			'packages/lib/src/x.ts': 'export const x = 2;\n',
+			'packages/built/src/y.ts': 'export const y = 2;\n'
+		}
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(bench(r, 'bench/lib.bench.ts').reasons, [
+		{
+			kind: 'imports',
+			chain: ['bench/lib.bench.ts', 'packages/lib/src/index.ts', 'packages/lib/src/x.ts'],
+			file: 'packages/lib/src/x.ts',
+			status: 'modified',
+			side: 'head'
+		}
+	]);
+	assert.deepEqual(bench(r, 'bench/built.bench.ts').reasons[0]!.chain, [
+		'bench/built.bench.ts',
+		'packages/built/',
+		'packages/built/src/y.ts'
+	]);
+	assert.deepEqual(
+		r.packages.map((p) => [p.name, p.dir, p.state]),
+		[
+			['root', '', 'affected'],
+			['@w/built', 'packages/built', 'affected'],
+			['@w/lib', 'packages/lib', 'affected'],
+			['@w/other', 'packages/other', 'unaffected']
+		]
+	);
+});
+
+test('package.json: a dependency version reaches the files that import it, a script change reaches nothing and is not unreached', () => {
+	const pkg = (lodash: string, scripts: string) =>
+		JSON.stringify({
+			name: 'app',
+			dependencies: { lodash, other: '1.0.0' },
+			scripts: { t: scripts }
+		});
+	const dir = repo(
+		{
+			'package.json': pkg('1.0.0', 'a'),
+			'bench/lodash.bench.ts': "import 'lodash';\n",
+			'bench/other.bench.ts': "import 'other';\n"
+		},
+		{ 'package.json': pkg('2.0.0', 'b') }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/lodash.bench.ts': 'affected',
+		'bench/other.bench.ts': 'unaffected'
+	});
+	assert.deepEqual(bench(r, 'bench/lodash.bench.ts').reasons, [
+		{
+			kind: 'manifest',
+			chain: ['bench/lodash.bench.ts'],
+			manifest: 'package.json',
+			fields: ['dependencies.lodash']
+		}
+	]);
+	assert.deepEqual(r.unreached, []);
+	assert.equal(r.complete, true);
+});
+
+test('package.json: a changed exports field reaches every file under it, and an import it sends elsewhere names both targets', () => {
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+			'packages/lib/package.json': JSON.stringify({ name: '@w/lib', exports: './src/a.ts' }),
+			'packages/lib/src/a.ts': 'export {};\n',
+			'packages/lib/src/b.ts': 'export {};\n',
+			'bench/lib.bench.ts': "import '@w/lib';\n"
+		},
+		{ 'packages/lib/package.json': JSON.stringify({ name: '@w/lib', exports: './src/b.ts' }) }
+	);
+	const r = compute_affected(input(dir));
+	const reasons = bench(r, 'bench/lib.bench.ts').reasons;
+	assert.ok(
+		reasons.some(
+			(x) =>
+				x.kind === 'resolution' &&
+				x.file === 'bench/lib.bench.ts' &&
+				x.base === 'packages/lib/src/a.ts' &&
+				x.head === 'packages/lib/src/b.ts'
+		),
+		JSON.stringify(reasons)
+	);
+	assert.ok(
+		reasons.some(
+			(x) =>
+				x.kind === 'manifest' &&
+				x.manifest === 'packages/lib/package.json' &&
+				x.fields.includes('exports')
+		),
+		JSON.stringify(reasons)
+	);
+});
+
+test('package.json: a changed spec for a workspace package reaches the files that import it from another package', () => {
+	const root = (spec: string) =>
+		JSON.stringify({
+			name: 'root',
+			private: true,
+			workspaces: ['packages/*'],
+			dependencies: { '@w/lib': spec }
+		});
+	const dir = repo(
+		{
+			'package.json': root('workspace:*'),
+			'packages/lib/package.json': JSON.stringify({ name: '@w/lib', exports: './src/a.ts' }),
+			'packages/lib/src/a.ts': 'export {};\n',
+			'bench/lib.bench.ts': "import '@w/lib';\n",
+			'bench/none.bench.ts': 'export {};\n'
+		},
+		{ 'package.json': root('2.0.0') }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/lib.bench.ts': 'affected',
+		'bench/none.bench.ts': 'unaffected'
+	});
+	assert.deepEqual(bench(r, 'bench/lib.bench.ts').reasons, [
+		{
+			kind: 'manifest',
+			chain: ['bench/lib.bench.ts'],
+			manifest: 'package.json',
+			fields: ['dependencies.@w/lib']
+		}
+	]);
+});
+
+test('an import of a file that changed itself gets no resolution reason on top of its changed reason', () => {
+	const pkg = (to: string) => JSON.stringify({ name: '@w/lib', exports: to });
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+			'packages/lib/package.json': pkg('./src/a.ts'),
+			'packages/lib/src/a.ts': 'export {};\n',
+			'packages/lib/src/b.ts': 'export {};\n',
+			'bench/lib.bench.ts': "import '@w/lib';\n"
+		},
+		{
+			'packages/lib/package.json': pkg('./src/b.ts'),
+			'bench/lib.bench.ts': "import '@w/lib';\nexport {};\n"
+		}
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(
+		bench(r, 'bench/lib.bench.ts').reasons.map((x) => x.kind),
+		['changed', 'manifest']
+	);
+});
+
+test('a changed lockfile reaches every bench that imports a registry package (coarse), and no other', () => {
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({ name: 'app', dependencies: { lodash: '1' } }),
+			'pnpm-lock.yaml': 'a: 1\n',
+			'src/own.ts': 'export {};\n',
+			'bench/reg.bench.ts': "import '../src/uses.ts';\n",
+			'src/uses.ts': "import 'lodash';\nimport 'node:fs';\n",
+			'bench/own.bench.ts': "import '../src/own.ts';\nimport 'node:path';\n"
+		},
+		{ 'pnpm-lock.yaml': 'a: 2\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/own.bench.ts': 'unaffected',
+		'bench/reg.bench.ts': 'affected'
+	});
+	assert.deepEqual(bench(r, 'bench/reg.bench.ts').reasons, [
+		{
+			kind: 'lockfile',
+			chain: ['bench/reg.bench.ts', 'src/uses.ts'],
+			lockfile: 'pnpm-lock.yaml',
+			package: 'lodash',
+			rule: 'coarse'
+		}
+	]);
+	assert.deepEqual(r.unreached, []);
+});
+
+test('the config file or a preload it names changed: every bench is affected', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'heisenbench.config.ts': 'export default { benches: [] };\n',
+			'setup.ts': 'export {};\n',
+			'bench/a.bench.ts': 'export {};\n'
+		},
+		{
+			'heisenbench.config.ts': 'export default { benches: ["bench/*.bench.ts"] };\n',
+			'setup.ts': 'export const x = 1;\n'
+		}
+	);
+	const r = compute_affected(
+		input(dir, {
+			config_file: join(dir, 'heisenbench.config.ts'),
+			preloads: [join(dir, 'setup.ts')]
+		})
+	);
+	assert.deepEqual(bench(r, 'bench/a.bench.ts').reasons, [
+		{
+			kind: 'imports',
+			chain: ['bench/a.bench.ts', 'setup.ts'],
+			file: 'setup.ts',
+			status: 'modified',
+			side: 'head'
+		},
+		{ kind: 'config', chain: ['bench/a.bench.ts'], file: 'heisenbench.config.ts' }
+	]);
+	assert.deepEqual(r.unreached, []);
+});
+
+test('the change is from the merge base: what the base branch did since is not in it', () => {
+	const dir = repo({
+		'package.json': PKG,
+		'src/a.ts': 'export {};\n',
+		'src/b.ts': 'export {};\n',
+		'bench/a.bench.ts': "import '../src/a.ts';\n",
+		'bench/b.bench.ts': "import '../src/b.ts';\n"
+	});
+	git(dir, 'checkout', '-q', '-b', 'feature');
+	commit(dir, { 'src/a.ts': 'export const a = 1;\n' });
+	git(dir, 'checkout', '-q', 'main');
+	commit(dir, { 'src/b.ts': 'export const b = 1;\n' });
+	const r = compute_affected(input(dir, { base: 'main', head: 'feature' }));
+	assert.deepEqual(states(r), { 'bench/a.bench.ts': 'affected', 'bench/b.bench.ts': 'unaffected' });
+	assert.equal(r.mergeBase, git(dir, 'merge-base', 'main', 'feature'));
+	assert.equal(r.base.sha, git(dir, 'rev-parse', 'main'));
+});
+
+test('reads Svelte script blocks, require() and export-from, each with its line', () => {
+	const svelte = imports_of(
+		'c.svelte',
+		'<div></div>\n<script lang="ts">\n  import a from "./a.ts";\n  import type B from "./b.ts";\n</script>\n<script context="module">\nimport("./c.js");\n</script>\n'
+	);
+	assert.deepEqual(svelte, {
+		imports: [
+			{ specifier: './a.ts', line: 3, kind: 'import' },
+			{ specifier: './c.js', line: 7, kind: 'import' }
+		],
+		blind: []
+	});
+	const js = imports_of('x.cjs', "const a = require('./a');\nmodule.exports = require(`./b`);\n");
+	assert.deepEqual(js.imports, [
+		{ specifier: './a', line: 1, kind: 'require' },
+		{ specifier: './b', line: 2, kind: 'require' }
+	]);
+	const re = imports_of(
+		'x.ts',
+		"export * from './a.ts';\nexport { b } from './b.ts';\nconst u = new URL('./w.ts', import.meta.url);\n"
+	);
+	assert.deepEqual(
+		re.imports.map((i) => [i.specifier, i.line]),
+		[
+			['./a.ts', 1],
+			['./b.ts', 2],
+			['./w.ts', 3]
+		]
+	);
+	assert.deepEqual(imports_of('x.ts', 'const m = import.meta.glob("./*.ts");\n').blind, [
+		{ line: 1, why: 'an import.meta.glob() of many files' }
+	]);
+	assert.match(imports_of('x.ts', 'export const = ;\n').blind[0]!.why, /does not parse/);
+});
+
+test('a bare import no package.json declares is unknown', () => {
+	const dir = repo(
+		{ 'package.json': PKG, 'bench/a.bench.ts': "import 'undeclared';\n" },
+		{ 'other.ts': 'export {};\n' }
+	);
+	const r = compute_affected(input(dir));
+	const b = bench(r, 'bench/a.bench.ts');
+	assert.equal(b.state, 'unknown');
+	assert.match(
+		(b.reasons[0] as Extract<AffectedReason, { kind: 'unknown' }>).why,
+		/undeclared is declared in no package\.json/
+	);
+});
+
+function cli(args: string[], cwd: string) {
+	const r = spawnSync(process.execPath, [CLI, ...args], {
+		cwd,
+		encoding: 'utf8',
+		timeout: 120_000
+	});
+	return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+const CONFIG = "export default { benches: ['bench/*.bench.ts'] };\n";
+
+test('heisenbench affected: exit 0 with an unknown bench; --json and --out are the same JSON, byte for byte across fresh processes, and affected() resolves with it', async () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'heisenbench.config.ts': CONFIG,
+			'src/a.ts': 'export {};\n',
+			'bench/a.bench.ts': "import '../src/a.ts';\n",
+			'bench/b.bench.ts': 'import(globalThis.x);\n'
+		},
+		{ 'src/a.ts': 'export const a = 1;\n' }
+	);
+	const one = cli(['affected', '--base', 'HEAD~1', '--json', '--out', 'one.json'], dir);
+	assert.equal(one.code, 0, one.err);
+	const two = cli(['affected', '--base', 'HEAD~1', '--json', '--out', 'two.json'], dir);
+	assert.equal(two.code, 0, two.err);
+	const file = readFileSync(join(dir, 'one.json'), 'utf8');
+	assert.equal(readFileSync(join(dir, 'two.json'), 'utf8'), file);
+	assert.equal(one.out, file);
+	assert.equal(two.out, file);
+	const api = await affected({ root: dir, base: 'HEAD~1' });
+	assert.deepEqual(api, JSON.parse(file));
+	assert.deepEqual(states(api), { 'bench/a.bench.ts': 'affected', 'bench/b.bench.ts': 'unknown' });
+
+	const text = cli(['affected', '--base', 'HEAD~1'], dir);
+	assert.equal(text.code, 0, text.err);
+	assert.match(
+		text.out,
+		/^affected {3}bench\/a\.bench\.ts {2}src\/a\.ts modified, through bench\/a\.bench\.ts > src\/a\.ts$/m
+	);
+	assert.match(
+		text.out,
+		/^unknown {4}bench\/b\.bench\.ts {2}bench\/b\.bench\.ts:1: an import\(\) of a computed path$/m
+	);
+	assert.match(text.out, /1 of 2 benches affected, 1 unknown; .* not complete/);
+});
+
+test('affected(): inline benches and alias replace the config, from root', async () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'heisenbench.config.ts': CONFIG,
+			'lib/x.ts': 'export {};\n',
+			'other/c.bench.ts': "import '@x/x.ts';\n",
+			'bench/a.bench.ts': 'export {};\n'
+		},
+		{ 'lib/x.ts': 'export const x = 1;\n' }
+	);
+	const r = await affected({
+		root: dir,
+		base: 'HEAD~1',
+		benches: ['other/*.bench.ts'],
+		alias: { '@x': './lib' }
+	});
+	assert.deepEqual(states(r), { 'other/c.bench.ts': 'affected' });
+});
+
+test('affected(): every refusal is a HeisenbenchError with its code', async () => {
+	const code = async (p: Promise<unknown>): Promise<string> => {
+		try {
+			await p;
+		} catch (e) {
+			assert.ok(e instanceof HeisenbenchError, String(e));
+			return `${e.code}: ${e.message}`;
+		}
+		assert.fail('resolved');
+	};
+	const dir = repo({ 'package.json': PKG, 'bench/a.bench.ts': 'export {};\n' }, { 'x.ts': '' });
+	assert.match(
+		await code(affected({ root: dir } as never)),
+		/^INVALID_OPTIONS: .*base is required/
+	);
+	assert.match(
+		await code(affected({ root: dir, base: 'HEAD~1', nope: 1 } as never)),
+		/^INVALID_OPTIONS: .*unknown option nope/
+	);
+	assert.match(
+		await code(affected({ root: dir, base: 'no-such-rev' })),
+		/^INVALID_OPTIONS: .*--base no-such-rev: no such commit/
+	);
+	assert.match(
+		await code(affected({ root: dir, base: '--output=x' })),
+		/^INVALID_OPTIONS: .*not a git revision/
+	);
+	assert.match(
+		await code(affected({ root: dir, base: 'HEAD~1', limits: { affected: { timeoutMs: 1 } } })),
+		/^LIMIT_EXCEEDED: .*limits\.affected\.timeoutMs in affected options/
+	);
+	const ctrl = new AbortController();
+	ctrl.abort();
+	assert.match(
+		await code(affected({ root: dir, base: 'HEAD~1', signal: ctrl.signal })),
+		/^ABORTED/
+	);
+	const plain = temp_dir('heisenbench-affected-nogit-');
+	assert.match(
+		await code(affected({ root: plain, base: 'HEAD' })),
+		/^INVALID_OPTIONS: .*needs a git repository/
+	);
+
+	const missing = cli(['affected'], dir);
+	assert.equal(missing.code, 2);
+	assert.match(missing.err, /heisenbench affected: --base <rev> is required/);
+});
+
+test('a shallow clone without the merge base says to fetch more history', () => {
+	const src = repo({ 'package.json': PKG, 'a.ts': '1' }, { 'a.ts': '2' });
+	commit(src, { 'a.ts': '3' });
+	const clone = temp_dir('heisenbench-affected-shallow-');
+	execFileSync('git', ['clone', '-q', '--depth', '1', `file://${src}`, clone], { stdio: 'ignore' });
+	assert.throws(
+		() => compute_affected(input(clone, { base: 'HEAD~2' })),
+		/shallow clone: fetch more history/
+	);
+});
