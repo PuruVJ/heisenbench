@@ -189,39 +189,40 @@ exactly as well with any price, so growth says nothing about it.
 
 **The rule.** A round blames a kind when the steps model misses time by 15% or more (RMS of the
 relative errors over the sizes), the kind's model leaves at most 10% of that squared error and at
-most half of what the constant and engine models leave, and the kind's factor is beyond 4x either
-way. Several kinds can explain one round: when the rest of a case grows like time, any single
+most half the smaller of the constant's and the engine's error, and the kind's factor is beyond 4x
+either way. Several kinds can explain one round: when the rest of a case grows like time, any single
 kind of the rest explains it too, by making every other kind free. So the explanation is the one
 that changes the case's steps the least (a price of 0 on a kind with 90% of the steps changes 90%
 of them; a 1000x factor on a kind with 0.1% changes them 100 times over), and factors that make
 everything else free are not explanations at all. It is a finding only when every round blames
 the same kind, the time layer's no-overlap idea: one noisy round cannot make it.
 
-One kind of round has no say: a round no price explains. The steps miss its time, and no kind
-or missing term is an explanation: none removes most of the miss, or none leaves at most half the
-error the per-call constant or the engine leaves. That is what one size timed slow by a burst of
-other work looks like: a 1x read 3x slow makes the constant fit the round better than any price.
-It abstains instead of clearing the case; the rounds left must still be most of them, at least
-two, and all blame the same kind. A round that blames another kind, whose best kind is less than
-4x off, or that the steps fit still clears it (`test/audit.test.ts`: a planted price is found
-with one round bent 1.9x at 10x, 5x at 1x, or bent so its time grows as steps^1.2; two bent
-rounds out of three, three fair rounds each bent at a different size, or one round blaming
-another kind find nothing).
+One kind of round has no say: a round no price explains. The steps miss its time, and no kind or
+missing term is an explanation: none removes most of the miss, or none leaves at most half the
+smaller of the per-call constant's and the engine's error. That is what one size timed slow by a
+burst of other work looks like: a 1x read 3x slow makes the constant fit the round better than any
+price. It abstains instead of clearing the case; the rounds left must still be most of them, at
+least two, and all blame the same kind. A round that blames another kind, whose best kind is less
+than 4x off, or that the steps fit still clears it (`test/audit.test.ts`: a planted price is found
+with one round bent 1.9x at 10x, 5x at 1x, or bent so its time grows as steps^1.2; two bent rounds
+out of three, three fair rounds each bent at a different size, or one round blaming another kind
+find nothing).
 
 When the constant or the engine explains the case as a whole, there is no finding, whatever the
-rounds that vote say: the median over the rounds of the better of the two models leaves at most
-10% of the steps model's error. Without this, an engine that slows a little per step plus noisy
-timing could leave one round the engine explains (it abstains) and two noisy rounds that blame a
-right price (`test/audit.test.ts`: a price at 6.8x from rounds of time ~ steps^1.08 with 9%
-noise).
+rounds that vote say: the median over the rounds of the better of the two models leaves at most 10%
+of the steps model's error. The case's `explained_by` then names the constant or the engine,
+whichever leaves less over the rounds, so a finding this check drops always says why. Without this,
+an engine that slows a little per step plus noisy timing could leave one round the engine explains
+(it abstains) and two noisy rounds that blame a right price (`test/audit.test.ts`: a price at 6.8x
+from rounds of time ~ steps^1.08 with 9% noise).
 
-**The trade.** Letting such rounds abstain keeps more real findings on a busy machine. On the
-Linux box above (24 busy processes and other work, load average 18 to 41), the same measured
-rounds judged both ways missed the planted join price in 13 of 40 runs instead of 20 (3 rounds)
-and 6 of 30 instead of 20 (5 rounds); the case-wide check above cost none of them. It costs a few false findings when the engine slows per step
-and timing is noisy. On 400 right-price cases (time ~ steps^1.05 to steps^1.25, 9% noise), the
-rule before rounds could abstain this way, this rule, and this rule without the case-wide check
-named a price in:
+**The trade.** Letting such rounds abstain keeps more real findings on a busy machine. On the Linux
+box above (24 busy processes and other work, load average 18 to 41), the same measured rounds judged
+both ways missed the planted join price in 13 of 40 runs instead of 20 (3 rounds) and 6 of 30
+instead of 20 (5 rounds); the case-wide check above cost none of them. It costs a few false findings
+when the engine slows per step and timing is noisy. On 400 right-price cases (time ~ steps^1.05 to
+steps^1.25, 9% noise), the rule before rounds could abstain this way, this rule, and this rule
+without the case-wide check named a price in:
 
 | Rounds | Bends                         | Before | This rule | Without the case-wide check |
 | ------ | ----------------------------- | ------ | --------- | --------------------------- |

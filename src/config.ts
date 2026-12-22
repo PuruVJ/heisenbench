@@ -8,7 +8,8 @@ import type {
 	EnvValue,
 	HeisenbenchConfig,
 	ImportMetaEnv,
-	Limit
+	Limit,
+	UnmeasuredExemption
 } from './define-config.ts';
 
 /*
@@ -40,13 +41,14 @@ import type {
 /** The file a package keeps its settings in, beside its package.json. */
 export const CONFIG_FILE = 'heisenbench.config.ts';
 
-export type { Command, EnvValue, HeisenbenchConfig, ImportMetaEnv, Limit };
+export type { Command, EnvValue, HeisenbenchConfig, ImportMetaEnv, Limit, UnmeasuredExemption };
 export { defineConfig as define_config } from './define-config.ts';
 
 /** Every command, for the keys of `limits` (a Record, so a command added to the type is added here). */
 const COMMANDS: Readonly<Record<Command, true>> = {
 	run: true,
 	diff: true,
+	gate: true,
 	blame: true,
 	upgrade: true,
 	upstream: true,
@@ -99,7 +101,17 @@ const CHECKS: {
 		if (v !== 'file') throw new ConfigError(`heisenbench: ${where}: isolate takes 'file'`);
 		return v;
 	},
-	limits: (v, where) => check_limits(v, where)
+	limits: (v, where) => check_limits(v, where),
+	tests: (v, where) => {
+		if (!is_object(v)) throw new ConfigError(`heisenbench: ${where}: tests must be an object`);
+		for (const k of Object.keys(v))
+			if (k !== 'command')
+				throw new ConfigError(`heisenbench: ${where}: tests: unknown key ${k} (known: command)`);
+		if (typeof v.command !== 'string' || v.command.trim() === '')
+			throw new ConfigError(`heisenbench: ${where}: tests.command must be a command line`);
+		return { command: v.command };
+	},
+	unmeasured: (v, where) => check_unmeasured(v, where)
 };
 
 const KEYS: readonly string[] = Object.keys(CHECKS).sort();
@@ -201,6 +213,42 @@ function path_string(value: unknown, where: string, key: string): string {
 	return value;
 }
 
+function check_unmeasured(v: unknown, where: string): HeisenbenchConfig['unmeasured'] {
+	if (!is_object(v)) throw new ConfigError(`heisenbench: ${where}: unmeasured must be an object`);
+	for (const k of Object.keys(v))
+		if (k !== 'sources' && k !== 'exempt')
+			throw new ConfigError(
+				`heisenbench: ${where}: unmeasured: unknown key ${k} (known: exempt, sources)`
+			);
+	const sources = strings(v.sources, where, 'unmeasured.sources');
+	if (sources.length === 0)
+		throw new ConfigError(`heisenbench: ${where}: unmeasured.sources needs at least one glob`);
+	if (v.exempt === undefined) return { sources };
+	if (!Array.isArray(v.exempt))
+		throw new ConfigError(`heisenbench: ${where}: unmeasured.exempt must be an array`);
+	const exempt: UnmeasuredExemption[] = v.exempt.map((e: unknown, i: number) => {
+		const at = `unmeasured.exempt[${i}]`;
+		if (!is_object(e)) throw new ConfigError(`heisenbench: ${where}: ${at} must be an object`);
+		for (const k of Object.keys(e))
+			if (k !== 'id' && k !== 'reason' && k !== 'nested')
+				throw new ConfigError(
+					`heisenbench: ${where}: ${at}: unknown key ${k} (known: id, nested, reason)`
+				);
+		if (typeof e.id !== 'string' || e.id.trim() === '')
+			throw new ConfigError(`heisenbench: ${where}: ${at}.id must be a function id`);
+		if (typeof e.reason !== 'string' || e.reason.trim() === '')
+			throw new ConfigError(`heisenbench: ${where}: ${at} needs a reason`);
+		if (e.nested !== undefined && typeof e.nested !== 'boolean')
+			throw new ConfigError(`heisenbench: ${where}: ${at}.nested is true or false`);
+		return {
+			id: e.id,
+			reason: e.reason,
+			...(e.nested !== undefined && { nested: e.nested as boolean })
+		};
+	});
+	return { sources, exempt };
+}
+
 function is_object(v: unknown): v is Record<string, unknown> {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
@@ -252,7 +300,12 @@ export function is_config_key(key: string): key is keyof HeisenbenchConfig {
  * its path from `dir`, so every machine counts them in one order. Absolute paths. A glob that
  * matches nothing is an error naming `where`.
  */
-export function glob_benches(patterns: readonly string[], dir: string, where: string): string[] {
+export function glob_benches(
+	patterns: readonly string[],
+	dir: string,
+	where: string,
+	glob_key = 'benches'
+): string[] {
 	const found = new Set<string>();
 	for (const pattern of patterns) {
 		const hits = globSync(pattern, {
@@ -261,7 +314,8 @@ export function glob_benches(patterns: readonly string[], dir: string, where: st
 		})
 			.map((p) => resolve(dir, p))
 			.filter((p) => statSync(p).isFile());
-		if (hits.length === 0) throw new ConfigError(`benches: no file matches ${pattern} (${where})`);
+		if (hits.length === 0)
+			throw new ConfigError(`${glob_key}: no file matches ${pattern} (${where})`);
 		for (const h of hits) found.add(h);
 	}
 	const key = (p: string): string => relative(dir, p).split(sep).join('/');
@@ -288,6 +342,9 @@ export interface FoundConfig {
 	readonly outDir?: string;
 	readonly isolate?: 'file';
 	readonly limits?: Readonly<Partial<Record<Command, Limit>>>;
+	readonly tests?: HeisenbenchConfig['tests'];
+	/** `sources` as written, relative to `dir`. */
+	readonly unmeasured?: HeisenbenchConfig['unmeasured'];
 }
 
 /** Whether an alias value names a path (resolved from the config's directory), not a package. */
@@ -357,7 +414,9 @@ function found(c: HeisenbenchConfig, dir: string): FoundConfig {
 		...(c.cache !== undefined && { cache: abs(c.cache) }),
 		...(c.outDir !== undefined && { outDir: abs(c.outDir) }),
 		...(c.isolate !== undefined && { isolate: c.isolate }),
-		...(c.limits !== undefined && { limits: c.limits })
+		...(c.limits !== undefined && { limits: c.limits }),
+		...(c.tests !== undefined && { tests: c.tests }),
+		...(c.unmeasured !== undefined && { unmeasured: c.unmeasured })
 	};
 }
 
