@@ -1864,3 +1864,135 @@ test('the round 4 forms reach lib/b.cjs and are never unaffected: a CommonJS top
 	});
 	assert.deepEqual(wrong, []);
 });
+
+test('an exported declaration of a loader is unknown like export { name }: a createRequire result, process or node:module bound by require or import(), a createRequire pattern, and a function or class named for a loader', () => {
+	const head = [
+		"import { createRequire } from 'node:module';",
+		'const require = createRequire(import.meta.url);'
+	];
+	const quiet = [
+		'export const x = 1;',
+		'export const { env } = process;',
+		'export declare const window: unknown;',
+		'export type T = typeof require;',
+		'export function f() {}'
+	];
+	const blind_forms = [
+		'export const req = createRequire(import.meta.url);',
+		'export let other = 1, req2 = createRequire(import.meta.url);',
+		"export var p = require('process');",
+		"export const p2 = await import('node:process');",
+		"export const M = require('module');",
+		"export const M2 = await import('node:module');",
+		"export const { createRequire: cr } = await import('node:module');",
+		'export function module() {}',
+		'export class process {}',
+		'export default req;'
+	];
+	const r = imports_of('x.ts', [...head, ...quiet, ...blind_forms].join('\n') + '\n');
+	const first = head.length + quiet.length + 1;
+	assert.deepEqual(
+		r.blind.map((b) => b.line),
+		blind_forms.map((_, i) => first + i),
+		JSON.stringify(r.blind)
+	);
+});
+
+test('a TypeScript export = of a loader is unknown, with its line', () => {
+	const cts = imports_of(
+		'x.cts',
+		"const { createRequire } = require('node:module');\nconst req = createRequire(__filename);\nexport = req;\n"
+	);
+	assert.deepEqual(
+		cts.blind.map((b) => b.line),
+		[3],
+		JSON.stringify(cts.blind)
+	);
+	const ts = imports_of('x.ts', 'const x = 1;\nexport = process;\n');
+	assert.deepEqual(
+		ts.blind.map((b) => b.line),
+		[2],
+		JSON.stringify(ts.blind)
+	);
+});
+
+/**
+ * Pairs of files: `lib/e*` exports a loader, `lib/u*` imports it and loads lib/b.cjs through it.
+ * Each `u*` bench must be unknown at the line of the export in `e*`, never unaffected.
+ */
+const EXPORT_PROBES: Record<string, { exporter: string; user: string; line: number }> = {
+	'1.mjs': {
+		exporter:
+			"import { createRequire } from 'node:module';\nexport const req = createRequire(import.meta.url);\n",
+		user: "import { req } from './e1.mjs';\nreq('./b.cjs');\n",
+		line: 2
+	},
+	'2.ts': {
+		exporter:
+			"import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nexport const p = require('process');\n",
+		user: "import { p } from './e2.ts';\nconst { createRequire: cr } = p.getBuiltinModule('module');\ncr(import.meta.url)('./b.cjs');\n",
+		line: 3
+	},
+	'3.mjs': {
+		exporter: "export const p = await import('node:process');\n",
+		user: "import { p } from './e3.mjs';\nconst { createRequire: cr } = p.default.getBuiltinModule('module');\ncr(import.meta.url)('./b.cjs');\n",
+		line: 1
+	},
+	'4.ts': {
+		exporter:
+			"import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nexport const M = require('module');\n",
+		user: "import { M } from './e4.ts';\nconst { createRequire: cr } = M;\ncr(import.meta.url)('./b.cjs');\n",
+		line: 3
+	},
+	'5.mjs': {
+		exporter: "export const { createRequire: cr } = await import('node:module');\n",
+		user: "import { cr } from './e5.mjs';\ncr(import.meta.url)('./b.cjs');\n",
+		line: 1
+	},
+	'6.mjs': {
+		exporter:
+			"import { createRequire } from 'node:module';\nexport default createRequire(import.meta.url);\n",
+		user: "import req from './e6.mjs';\nreq('./b.cjs');\n",
+		line: 2
+	},
+	'7.cts': {
+		exporter:
+			"const { createRequire } = require('node:module');\nconst req = createRequire(__filename);\nexport = req;\n",
+		user: "const req = require('./e7.cts');\nreq('./b.cjs');\n",
+		line: 3
+	},
+	'8.cts': {
+		exporter: 'const x = 1;\nexport = process;\n',
+		user: "const p = require('./e8.cts');\nconst { createRequire: cr } = p.getBuiltinModule('module');\ncr(__filename)('./b.cjs');\n",
+		line: 2
+	}
+};
+
+test('a bench that loads lib/b.cjs through a loader another file exports is never unaffected: each export form is unknown at its line', () => {
+	const base: Record<string, string> = {
+		'package.json': PKG,
+		'lib/b.cjs': 'module.exports = 1;\n',
+		// imports b.cjs itself, so the change is reached and nothing is unreached
+		'bench/direct.bench.ts': "import '../lib/b.cjs';\n"
+	};
+	for (const [k, p] of Object.entries(EXPORT_PROBES)) {
+		base[`lib/e${k}`] = p.exporter;
+		base[`lib/u${k}`] = p.user;
+		base[`bench/u${k}.bench.ts`] = `import '../lib/u${k}';\n`;
+	}
+	const dir = repo(base, { 'lib/b.cjs': 'module.exports = 2;\n' });
+	const c = compute_affected(input(dir));
+	assert.equal(bench(c, 'bench/direct.bench.ts').state, 'affected');
+	assert.deepEqual(c.unreached, []);
+	const wrong = Object.entries(EXPORT_PROBES).flatMap(([k, p]) => {
+		const b = bench(c, `bench/u${k}.bench.ts`);
+		const why = b.reasons[0];
+		const ok =
+			b.state === 'unknown' &&
+			why?.kind === 'unknown' &&
+			why.file === `lib/e${k}` &&
+			why.line === p.line;
+		return ok ? [] : [`${k}: ${b.state} ${JSON.stringify(b.reasons)}`];
+	});
+	assert.deepEqual(wrong, []);
+});
