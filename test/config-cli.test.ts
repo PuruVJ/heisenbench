@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Report } from '../src/report.ts';
 import { CONFIG_FILE } from '../src/config.ts';
-import { temp_dir, write_files } from './helpers.ts';
+import { temp_dir, with_growing_limit, write_files } from './helpers.ts';
 
 /*
  * heisenbench.config.ts as every command reads it: one test per key, each with the flag that wins
@@ -574,14 +574,16 @@ function alive(pid: number): boolean {
 	return stat !== '' && !stat.startsWith('Z');
 }
 
-/** A bench file that starts two processes (one in a process group of its own), writes their pids, and blocks forever. */
+/** A bench file that starts two processes (one in a process group of its own), writes their pids (whole, by a rename), and blocks forever. */
 const HANG = (pids: string): string =>
-	`import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
+	`import { spawn } from 'node:child_process';\nimport { renameSync, writeFileSync } from 'node:fs';\nimport { bench } from ${BENCH_API};\n` +
 	`const keep = ['-e', 'setInterval(() => {}, 1000)'];\n` +
 	`const a = spawn(process.execPath, keep, { stdio: 'ignore' });\n` +
 	// like Heisenbench's own layer children: detached, out of the command's process group
 	`const b = spawn(process.execPath, keep, { stdio: 'ignore', detached: true });\n` +
-	`writeFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, a.pid, b.pid]));\n` +
+	// whole or not at all: a limit may kill it at any point
+	`writeFileSync(${JSON.stringify(pids + '.part')}, JSON.stringify([process.pid, a.pid, b.pid]));\n` +
+	`renameSync(${JSON.stringify(pids + '.part')}, ${JSON.stringify(pids)});\n` +
 	`bench('never', () => 1);\n` +
 	// blocks the thread: no timer of the process runs again, so nothing in it can exit on its own
 	`Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n`;
@@ -598,25 +600,33 @@ async function gone(pids: number[]): Promise<number[]> {
 
 test(
 	'config limits: a command past its limit fails, and no process it started survives, in any process group',
-	{ skip: process.platform === 'win32' },
+	{ skip: process.platform === 'win32', timeout: 600_000 },
 	async () => {
 		const dir = temp_dir('heisenbench-config-limits-');
 		const pids = join(dir, 'pids.json');
-		write_files(dir, {
-			'hang.bench.ts': HANG(pids),
-			[CONFIG_FILE]: config(`{ limits: { run: { timeoutMs: 2000 } } }`)
+		write_files(dir, { 'hang.bench.ts': HANG(pids) });
+		await with_growing_limit(2000, async (ms) => {
+			write_files(dir, { [CONFIG_FILE]: config(`{ limits: { run: { timeoutMs: ${ms} } } }`) });
+			const t0 = performance.now();
+			const r = heisenbench(['run', 'hang.bench.ts'], dir, ms + 120_000);
+			const took = performance.now() - t0;
+			assert.equal(r.code, 1, r.err);
+			assert.match(
+				r.err,
+				new RegExp(
+					`heisenbench run: stopped at the limit of ${ms} ms \\(limits\\.run\\.timeoutMs in .*heisenbench\\.config\\.ts\\), with every process it started`
+				)
+			);
+			assert.ok(took >= ms, `stopped at ${Math.round(took)} ms, before its limit`);
+			// stopped before the bench started: nothing of it to look for
+			if (!existsSync(pids)) return false;
+			// the bench started within the limit, so what is left (the kill, the exit) is quick
+			assert.ok(took < 2 * ms + 30_000, `stopped near its limit, not ${Math.round(took)} ms`);
+			const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
+			assert.equal(started.length, 3);
+			assert.deepEqual(await gone(started), [], 'every process it started is gone');
+			return true;
 		});
-		const t0 = performance.now();
-		const r = heisenbench(['run', 'hang.bench.ts'], dir, 60_000);
-		assert.equal(r.code, 1);
-		assert.match(
-			r.err,
-			/heisenbench run: stopped at the limit of 2000 ms \(limits\.run\.timeoutMs in .*heisenbench\.config\.ts\), with every process it started/
-		);
-		assert.ok(performance.now() - t0 < 30_000, 'stopped near its limit');
-		const started = JSON.parse(readFileSync(pids, 'utf8')) as number[];
-		assert.equal(started.length, 3);
-		assert.deepEqual(await gone(started), [], 'every process it started is gone');
 		// a limit on another command leaves run alone
 		write_files(dir, {
 			'ok.bench.ts': `import { bench } from ${BENCH_API};\nbench('ok', () => 1);\n`,
@@ -628,7 +638,7 @@ test(
 
 test(
 	'config limits with isolate: a file past its limit is a load error naming the limit, its processes are gone, the other files count',
-	{ skip: process.platform === 'win32' },
+	{ skip: process.platform === 'win32', timeout: 600_000 },
 	async () => {
 		const dir = temp_dir('heisenbench-config-limits-isolate-');
 		const pids = join(dir, 'pids.json');
@@ -636,23 +646,48 @@ test(
 			'src/sum.ts': SUM,
 			'a.bench.ts': bench_file({ a: 3 }),
 			'b-hang.bench.ts': HANG(pids),
-			'c.bench.ts': bench_file({ c: 4 }),
-			[CONFIG_FILE]: config(
-				`{ benches: ['*.bench.ts'], isolate: 'file', limits: { run: { timeoutMs: 3000 } } }`
-			)
+			'c.bench.ts': bench_file({ c: 4 })
 		});
-		const r = heisenbench(['run', '--out', 'r.json'], dir, 90_000);
-		assert.equal(r.code, 1);
-		assert.match(r.err, /heisenbench run: b-hang\.bench\.ts: stopped at the limit of 3000 ms/);
-		const rep = report(join(dir, 'r.json'));
-		assert.deepEqual(
-			rep.cases.map((c) => c.name),
-			['a', 'c']
-		);
-		assert.deepEqual(rep.load_errors, [
-			{ file: 'b-hang.bench.ts', error: 'stopped at the limit of 3000 ms (limits.run.timeoutMs)' }
-		]);
-		assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+		await with_growing_limit(3000, async (ms) => {
+			write_files(dir, {
+				[CONFIG_FILE]: config(
+					`{ benches: ['*.bench.ts'], isolate: 'file', limits: { run: { timeoutMs: ${ms} } } }`
+				)
+			});
+			const r = heisenbench(['run', '--out', 'r.json'], dir, 3 * ms + 120_000);
+			assert.equal(r.code, 1, r.err);
+			assert.ok(
+				r.err.includes(
+					`heisenbench run: b-hang.bench.ts: stopped at the limit of ${ms} ms (limits.run.timeoutMs in `
+				),
+				r.err
+			);
+			const started = existsSync(pids);
+			if (started) {
+				assert.deepEqual(await gone(JSON.parse(readFileSync(pids, 'utf8')) as number[]), []);
+				rmSync(pids);
+			}
+			// every file ran past the limit (each has it from its own start): no report
+			if (!existsSync(join(dir, 'r.json'))) {
+				assert.match(r.err, /heisenbench run: no file wrote a report/);
+				return false;
+			}
+			const rep = report(join(dir, 'r.json'));
+			rmSync(join(dir, 'r.json'));
+			// a or c stopped too, or b before it started: the next limit is longer
+			if (rep.load_errors!.length !== 1 || !started) return false;
+			assert.deepEqual(
+				rep.cases.map((c) => c.name),
+				['a', 'c']
+			);
+			assert.deepEqual(rep.load_errors, [
+				{
+					file: 'b-hang.bench.ts',
+					error: `stopped at the limit of ${ms} ms (limits.run.timeoutMs)`
+				}
+			]);
+			return true;
+		});
 	}
 );
 
