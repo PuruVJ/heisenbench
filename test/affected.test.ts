@@ -1766,7 +1766,8 @@ test('an import from node:process or process follows the rules of the global pro
 		"export { getBuiltinModule as gbm } from 'node:process';",
 		"export * from 'process';",
 		'export { p2 };',
-		'const p5 = p3.mainModule;'
+		'const p5 = p3.mainModule;',
+		"let p6; p6 = require('process');"
 	];
 	const r = imports_of('x.ts', [...quiet, ...blind_forms].join('\n') + '\n');
 	const first = quiet.length + 1;

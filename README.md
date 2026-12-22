@@ -741,7 +741,7 @@ affected   package app  src/rank.ts modified
   call on any object, `eval`, `Function`, `x.constructor` called or kept, `arguments` outside a
   function, and an import of `node:vm`, `node:inspector` or `node:repl`. A local variable of the
   same name (`for (const module of list)`) is not the global. In a file that may run as
-  CommonJS (any file but `.mjs` and `.mts`), a top-level `var` or function named `require`,
+  CommonJS (any file but `.mjs`, `.mts` and a Svelte `<script>`), a top-level `var` or function named `require`,
   `module`, `exports`, `__filename` or `__dirname` is the module's own name, not a local.
 - Code that hides how it loads files on purpose is not seen. A reader that does not run the code
   cannot follow reflection (`Reflect.get(f, 'constr' + 'uctor')`, a destructured
