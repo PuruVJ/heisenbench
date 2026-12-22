@@ -92,8 +92,11 @@ interface SideConfig {
 	readonly conditions: readonly string[];
 	/** The `import` preloads, from the top. */
 	readonly preloads: readonly string[];
-	/** Preloads Heisenbench cannot see: outside the repository, or no file in the commit. */
-	readonly blind_preloads: readonly string[];
+	/**
+	 * Preloads Heisenbench cannot see, each with why: outside the repository (named from the top,
+	 * `../x.ts`, or as the config wrote it when absolute), or no file in the commit.
+	 */
+	readonly blind_preloads: ReadonlyMap<string, string>;
 }
 
 const LOCKFILES: ReadonlySet<string> = new Set([
@@ -209,10 +212,7 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 		const side = sides[s];
 		const benches = bench_list[s];
 		const is_bench = new Set(benches);
-		const preloads = new Set([...configs[s].preloads, ...configs[s].blind_preloads]);
-		const blind_preload: readonly Blind[] = [
-			{ line: 1, why: 'a preload the config names, which is no file in this commit' }
-		];
+		const preloads = new Set([...configs[s].preloads, ...configs[s].blind_preloads.keys()]);
 		return {
 			side,
 			importers: (n: string): readonly string[] => {
@@ -225,8 +225,10 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 					? [...new Set([...l, ...preloads])].sort(cmp)
 					: l;
 			},
-			blind: (n: string): readonly Blind[] | undefined =>
-				configs[s].blind_preloads.includes(n) ? blind_preload : side.blind.get(n)
+			blind: (n: string): readonly Blind[] | undefined => {
+				const why = configs[s].blind_preloads.get(n);
+				return why === undefined ? side.blind.get(n) : [{ line: 1, why }];
+			}
 		};
 	};
 	const graphs = { base: graph('base'), head: graph('head') };
@@ -479,14 +481,19 @@ function side_config(
 			Object.entries(c.alias ?? {}).map(([k, v]) => [k, alias_is_path(v) ? abs(v) : v])
 		);
 	const preloads: string[] = [];
-	const blind_preloads: string[] = [];
+	const blind_preloads = new Map<string, string>();
 	for (const p of c.import ?? []) {
-		const at = posix.isAbsolute(p)
+		const absolute = posix.isAbsolute(p);
+		const at = absolute
 			? posix.relative(top.split(sep).join('/'), p)
 			: posix.normalize(posix.join(dir, p));
-		if (posix.isAbsolute(at) || at === '..' || at.startsWith('../')) blind_preloads.push(abs(p));
+		// @why a preload outside the repository is named without this machine's paths: from the
+		// top (`../x.ts`), or as the config wrote it when absolute (test: affected.test.ts › a
+		// preload outside the repository is unknown under a path the same on every machine)
+		if (posix.isAbsolute(at) || at === '..' || at.startsWith('../'))
+			blind_preloads.set(absolute ? p : at, 'a preload the config names, outside the repository');
 		else if (files.has(at)) preloads.push(at);
-		else blind_preloads.push(at);
+		else blind_preloads.set(at, 'a preload the config names, which is no file in this commit');
 	}
 	return {
 		file,
@@ -495,7 +502,7 @@ function side_config(
 		alias,
 		conditions: inline.conditions ?? c.conditions ?? [],
 		preloads: preloads.sort(cmp),
-		blind_preloads: blind_preloads.sort(cmp)
+		blind_preloads: new Map([...blind_preloads].sort((a, b) => cmp(a[0], b[0])))
 	};
 }
 

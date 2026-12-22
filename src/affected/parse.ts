@@ -155,87 +155,114 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 		else imports.push({ specifier: s, line: line(offset + at.start), kind });
 	};
 	const program = parsed.program as unknown as Node;
+	const at_line = (n: Node): number => line(offset + n.start);
+	const names = module_names(program);
 	// functions that require: the global `require`, and the names a createRequire() result is
 	// bound to (`own`: made from this file's URL, so it resolves from here; `foreign`: not)
-	const makers = create_require_names(program);
 	const requires = new Map<string, 'own' | 'foreign'>([['require', 'own']]);
-	walk(program, (n) => {
+	const parent = new Map<Node, { node: Node; key: string }>();
+	const visits: Array<{ n: Node; up: Node | null; key: string }> = [];
+	walk(program, (n, up, key) => {
+		if (up !== null && !parent.has(n)) parent.set(n, { node: up, key });
+		visits.push({ n, up, key });
 		if (n.type !== 'VariableDeclarator') return;
 		const id = n.id as Node & { name?: string };
 		const init = unwrap(n.init as Node | null);
-		if (id.type === 'Identifier' && init !== null && is_maker_call(init, makers))
+		if (id.type === 'Identifier' && init !== null && is_maker_call(init, names.makers))
 			requires.set(id.name!, from_own_url(init) ? 'own' : 'foreign');
 	});
-	/** Whether `n` is a function that requires: a require name, or a createRequire() call. */
-	const is_require_fn = (n: Node | null | undefined): boolean => {
-		const u = unwrap(n ?? null);
-		if (u === null) return false;
-		if (u.type === 'Identifier') return requires.has((u as Node & { name: string }).name);
-		return is_maker_call(u, makers);
+	/** `n`'s parent past parentheses and TypeScript wrappers, and the key `n` (so wrapped) is at. */
+	const context = (n: Node): { node: Node | null; key: string; inner: Node } => {
+		let at = n;
+		for (;;) {
+			const p = parent.get(at);
+			if (p === undefined) return { node: null, key: '', inner: at };
+			if (!WRAPPERS.has(p.node.type)) return { node: p.node, key: p.key, inner: at };
+			at = p.node;
+		}
 	};
-	/** Nodes already accounted for: a callee, or a createRequire() call bound to a name. */
-	const used = new Set<Node>();
-	const value_use = (v: Node | null | undefined): void => {
-		const u = unwrap(v ?? null);
-		if (u === null || used.has(u) || !is_require_fn(u)) return;
-		used.add(u);
-		blind.push({
-			line: line(offset + u.start),
-			why: 'a require function used as a value: what it loads is not seen'
-		});
+	const blind_at = (n: Node, why: string): void => {
+		blind.push({ line: at_line(n), why });
 	};
-	walk(program, (n) => {
+	/**
+	 * A require function `r` (`own` or from another module) where it is used: a direct call
+	 * reads its literal; `typeof`, a comparison, `.resolve` and `.cache` load nothing; any other
+	 * use (`.call`, `.bind`, a value passed or stored) is blind.
+	 */
+	const require_use = (r: Node, own: boolean): void => {
+		const c = context(r);
+		const up = c.node;
+		if (up?.type === 'CallExpression' && c.key === 'callee') {
+			if (!own) blind_at(up, 'a require() that resolves from another module');
+			else if ((up.arguments as Node[]).length >= 1)
+				add((up.arguments as Node[])[0], up, 'require');
+			return;
+		}
+		if (up?.type === 'UnaryExpression' && up.operator === 'typeof') return;
+		if (up?.type === 'BinaryExpression' && COMPARISONS.has(up.operator as string)) return;
+		if (up?.type === 'MemberExpression' && c.key === 'object') {
+			const prop = prop_name(up);
+			if (prop === 'resolve' || prop === 'cache' || prop === 'main') return;
+		}
+		if (
+			up?.type === 'VariableDeclarator' &&
+			c.key === 'init' &&
+			(up.id as Node).type === 'Identifier' &&
+			is_maker_call(r, names.makers)
+		)
+			return; // bound to a name: read where that name is called
+		blind_at(r, 'a require function used as a value: what it loads is not seen');
+	};
+	for (const { n, up, key } of visits) {
 		switch (n.type) {
 			case 'ImportDeclaration':
 				if (n.importKind !== 'type') add(n.source as Node, n, 'import');
-				return;
+				break;
 			case 'ExportNamedDeclaration':
 			case 'ExportAllDeclaration':
 				if (n.source && n.exportKind !== 'type') add(n.source as Node, n, 'import');
-				return;
+				break;
 			case 'TSImportEqualsDeclaration': {
 				const ref = n.moduleReference as Node;
 				if (n.importKind !== 'type' && ref.type === 'TSExternalModuleReference')
 					add(ref.expression as Node, n, 'require');
-				return;
+				break;
 			}
 			case 'ImportExpression':
 				add(n.source as Node, n, 'import');
-				return;
-			case 'VariableDeclarator': {
-				const init = unwrap(n.init as Node | null);
-				if ((n.id as Node).type === 'Identifier' && init !== null && is_maker_call(init, makers))
-					used.add(init);
-				else value_use(n.init as Node | null);
-				return;
+				break;
+			case 'Identifier': {
+				if (!is_reference(n, up, key, parent)) break;
+				const name = (n as Node & { name: string }).name;
+				const kind = requires.get(name);
+				if (kind !== undefined) require_use(n, kind === 'own');
+				else if (names.makers.has(name)) maker_use(n);
+				break;
 			}
-			case 'CallExpression': {
-				const callee = unwrap(n.callee as Node)!;
-				const args = n.arguments as Node[];
-				if (is_require_fn(callee)) {
-					used.add(callee);
-					const own =
-						callee.type === 'Identifier'
-							? requires.get((callee as Node & { name: string }).name) === 'own'
-							: from_own_url(callee);
-					if (!own)
-						blind.push({
-							line: line(offset + n.start),
-							why: 'a require() of a createRequire() from another path'
-						});
-					else if (args.length >= 1) add(args[0], n, 'require');
-				} else if (is_module_require(callee) && args.length >= 1) add(args[0], n, 'require');
-				else if (is_meta_glob(callee))
-					blind.push({ line: line(offset + n.start), why: 'an import.meta.glob() of many files' });
-				else if (callee.type === 'MemberExpression') used.add(unwrap(callee.object as Node)!);
-				for (const a of args) value_use(a);
-				if (is_maker_call(n, makers) && !used.has(n)) value_use(n);
-				return;
+			case 'MemberExpression': {
+				const prop = prop_name(n);
+				const object = unwrap(n.object as Node)!;
+				if (prop === null) {
+					// a computed key on the module namespace (`m[k]`) may be createRequire
+					if (object.type === 'Identifier' && names.spaces.has(ident(object)))
+						blind_at(n, 'a computed member of node:module: what it loads is not seen');
+				} else if (prop === 'require' && is_module_object(object, names.spaces) !== null)
+					require_use(n, is_module_object(object, names.spaces) === 'own');
+				else if (prop === 'createRequire') maker_use(n);
+				else if (prop === '_load' && is_module_class(object, names.spaces)) require_use(n, false);
+				break;
 			}
+			case 'CallExpression':
+				if (is_meta_glob(unwrap(n.callee as Node)!))
+					blind_at(n, 'an import.meta.glob() of many files');
+				else if (is_maker_call(n, names.makers)) {
+					const own = from_own_url(n);
+					require_use(n, own);
+				}
+				break;
 			case 'NewExpression': {
 				const callee = n.callee as Node;
 				const args = n.arguments as Node[];
-				for (const a of args) value_use(a);
 				if (
 					callee.type === 'Identifier' &&
 					callee.name === 'URL' &&
@@ -244,37 +271,20 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 				) {
 					const s = literal(args[0]);
 					if (s !== null && (s.startsWith('./') || s.startsWith('../')))
-						imports.push({ specifier: s, line: line(offset + n.start), kind: 'import' });
+						imports.push({ specifier: s, line: at_line(n), kind: 'import' });
 				}
-				return;
+				break;
 			}
-			case 'AssignmentExpression':
-				value_use(n.right as Node);
-				return;
-			case 'Property':
-				value_use(n.value as Node);
-				return;
-			case 'ArrayExpression':
-				for (const e of n.elements as Array<Node | null>) value_use(e);
-				return;
-			case 'ReturnStatement':
-			case 'SpreadElement':
-			case 'ExportDefaultDeclaration':
-				value_use((n.argument ?? n.declaration) as Node | null);
-				return;
-			case 'LogicalExpression':
-				value_use(n.left as Node);
-				value_use(n.right as Node);
-				return;
-			case 'ConditionalExpression':
-				value_use(n.consequent as Node);
-				value_use(n.alternate as Node);
-				return;
-			case 'SequenceExpression':
-				for (const e of n.expressions as Node[]) value_use(e);
-				return;
 		}
-	});
+	}
+	/** `createRequire` itself (`n`, a name or `x.createRequire`): called, it is read; else blind. */
+	function maker_use(n: Node): void {
+		const c = context(n);
+		if (c.node?.type === 'CallExpression' && c.key === 'callee') return; // the call is read
+		if (c.node?.type === 'UnaryExpression' && c.node.operator === 'typeof') return;
+		blind_at(n, 'createRequire used as a value: what its require loads is not seen');
+	}
+	blind.sort((a, b) => a.line - b.line);
 	return { imports, blind };
 }
 
@@ -302,23 +312,154 @@ function unwrap(n: Node | null): Node | null {
 	return n;
 }
 
+/** Wrappers an expression can sit in without changing what it is. */
+const WRAPPERS: ReadonlySet<string> = new Set([
+	'ParenthesizedExpression',
+	'TSAsExpression',
+	'TSSatisfiesExpression',
+	'TSNonNullExpression',
+	'ChainExpression'
+]);
+
+const COMPARISONS: ReadonlySet<string> = new Set(['===', '!==', '==', '!=']);
+
+function ident(n: Node): string {
+	return (n as Node & { name: string }).name;
+}
+
 /**
- * The names `createRequire` goes by in a file: its own name, and what an import of it from
- * `module` or `node:module` calls it.
+ * The names a file gives `createRequire` (`makers`: its own name, an import of it from `module`
+ * or `node:module` under any name, and any name destructured from a `createRequire` key, as in
+ * `const { createRequire: cr } = await import('node:module')`), and the names it gives the
+ * `node:module` namespace itself (`spaces`: a default or namespace import, or a binding of
+ * `require('module')` or `await import('module')`).
  */
-function create_require_names(program: Node): Set<string> {
-	const names = new Set(['createRequire']);
-	for (const s of program.body as Node[]) {
-		if (s.type !== 'ImportDeclaration') continue;
-		const from = (s.source as Node & { value?: unknown }).value;
-		if (from !== 'module' && from !== 'node:module') continue;
-		for (const sp of s.specifiers as Node[]) {
-			const imported = sp.imported as (Node & { name?: string; value?: string }) | undefined;
-			if (sp.type === 'ImportSpecifier' && (imported?.name ?? imported?.value) === 'createRequire')
-				names.add((sp.local as Node & { name: string }).name);
+function module_names(program: Node): { makers: Set<string>; spaces: Set<string> } {
+	const makers = new Set(['createRequire']);
+	const spaces = new Set<string>();
+	const is_module = (v: unknown): boolean => v === 'module' || v === 'node:module';
+	walk(program, (n) => {
+		if (n.type === 'ImportDeclaration') {
+			if (!is_module((n.source as Node).value)) return;
+			for (const sp of n.specifiers as Node[]) {
+				const local = ident(sp.local as Node);
+				if (sp.type === 'ImportSpecifier') {
+					const imported = sp.imported as Node & { name?: string; value?: string };
+					if ((imported.name ?? imported.value) === 'createRequire') makers.add(local);
+				} else spaces.add(local);
+			}
+		} else if (n.type === 'ObjectPattern') {
+			for (const p of n.properties as Node[]) {
+				if (p.type !== 'Property' || p_key(p) !== 'createRequire') continue;
+				let v = p.value as Node;
+				if (v.type === 'AssignmentPattern') v = v.left as Node;
+				if (v.type === 'Identifier') makers.add(ident(v));
+			}
+		} else if (n.type === 'VariableDeclarator' && (n.id as Node).type === 'Identifier') {
+			let init = unwrap(n.init as Node | null);
+			if (init?.type === 'AwaitExpression') init = unwrap(init.argument as Node);
+			if (init === null) return;
+			const spec =
+				init.type === 'ImportExpression'
+					? literal(init.source as Node)
+					: init.type === 'CallExpression' &&
+						  (init.callee as Node).type === 'Identifier' &&
+						  ident(init.callee as Node) === 'require'
+						? literal((init.arguments as Node[])[0])
+						: null;
+			if (is_module(spec)) spaces.add(ident(n.id as Node));
 		}
+	});
+	return { makers, spaces };
+}
+
+/** A non-computed key's name, or a string literal key. */
+function p_key(p: Node): string | null {
+	const k = p.key as Node & { name?: string };
+	if (!p.computed && k.type === 'Identifier') return k.name!;
+	return literal(k);
+}
+
+/** A member's property name: `a.b` and `a['b']` are `b`; any other computed key is null. */
+function prop_name(m: Node): string | null {
+	const p = m.property as Node & { name?: string };
+	if (!m.computed) return p.name ?? null;
+	return literal(p);
+}
+
+/**
+ * Whether the Identifier `n`, at `key` of `up`, is a reference to a value: not a declared name,
+ * a property key, a member's property, an assignment target or a name in a type.
+ */
+function is_reference(
+	n: Node,
+	up: Node | null,
+	key: string,
+	parent: ReadonlyMap<Node, { node: Node; key: string }>
+): boolean {
+	if (up === null) return true;
+	if (up.type.startsWith('TS') && !WRAPPERS.has(up.type)) return false;
+	switch (up.type) {
+		case 'MemberExpression':
+			return key !== 'property' || up.computed === true;
+		case 'Property':
+			if (key === 'key' && up.computed !== true) return false;
+			return parent.get(up)?.node.type !== 'ObjectPattern';
+		case 'MethodDefinition':
+		case 'PropertyDefinition':
+			return key !== 'key' || up.computed === true;
+		case 'AssignmentPattern':
+		case 'AssignmentExpression':
+			return key !== 'left';
+		case 'ArrayPattern':
+		case 'RestElement':
+		case 'UpdateExpression':
+		case 'LabeledStatement':
+		case 'BreakStatement':
+		case 'ContinueStatement':
+		case 'ImportSpecifier':
+		case 'ImportDefaultSpecifier':
+		case 'ImportNamespaceSpecifier':
+		case 'ExportSpecifier':
+			return false;
 	}
-	return names;
+	return key !== 'id' && key !== 'params';
+}
+
+/**
+ * Whether `n` is a module object whose `.require` loads: `module` (`own`: it resolves from this
+ * file), or `require.main`, `module.parent`, `process.mainModule` and a `node:module`
+ * `.prototype` (`foreign`: they resolve from another module). Null for anything else.
+ */
+function is_module_object(n: Node, spaces: ReadonlySet<string>): 'own' | 'foreign' | null {
+	if (n.type === 'Identifier') return ident(n) === 'module' ? 'own' : null;
+	if (n.type !== 'MemberExpression') return null;
+	const o = unwrap(n.object as Node)!;
+	const p = prop_name(n);
+	if (o.type !== 'Identifier') {
+		return p === 'prototype' && is_module_class(o, spaces) ? 'foreign' : null;
+	}
+	const name = ident(o);
+	if (
+		(name === 'require' && p === 'main') ||
+		(name === 'module' && p === 'parent') ||
+		(name === 'process' && p === 'mainModule') ||
+		(p === 'prototype' && spaces.has(name))
+	)
+		return 'foreign';
+	return null;
+}
+
+/** `Module` itself: a `node:module` namespace name, or `module.constructor`. */
+function is_module_class(n: Node, spaces: ReadonlySet<string>): boolean {
+	if (n.type === 'Identifier') return spaces.has(ident(n));
+	const o = unwrap((n.object as Node | undefined) ?? null);
+	return (
+		n.type === 'MemberExpression' &&
+		o?.type === 'Identifier' &&
+		ident(o) === 'module' &&
+		prop_name(n) === 'constructor'
+	);
 }
 
 /** A call of `createRequire`: by one of its `names`, or as `<anything>.createRequire(...)`. */
@@ -326,8 +467,7 @@ function is_maker_call(n: Node, names: ReadonlySet<string>): boolean {
 	if (n.type !== 'CallExpression') return false;
 	const c = unwrap(n.callee as Node)!;
 	if (c.type === 'Identifier') return names.has((c as Node & { name: string }).name);
-	const p = c.property as (Node & { name?: string }) | undefined;
-	return c.type === 'MemberExpression' && !c.computed && p?.name === 'createRequire';
+	return c.type === 'MemberExpression' && prop_name(c) === 'createRequire';
 }
 
 /**
@@ -343,19 +483,6 @@ function from_own_url(call: Node): boolean {
 		a.type === 'MemberExpression' &&
 		is_import_meta(a.object as Node) &&
 		(p?.name === 'url' || p?.name === 'filename')
-	);
-}
-
-/** `module.require`. */
-function is_module_require(n: Node): boolean {
-	const o = n.object as (Node & { name?: string }) | undefined;
-	const p = n.property as (Node & { name?: string }) | undefined;
-	return (
-		n.type === 'MemberExpression' &&
-		!n.computed &&
-		o?.type === 'Identifier' &&
-		o.name === 'module' &&
-		p?.name === 'require'
 	);
 }
 
@@ -379,24 +506,31 @@ function is_meta_url(n: Node): boolean {
 	return n.type === 'MemberExpression' && is_import_meta(n.object as Node) && p?.name === 'url';
 }
 
-/** Every node under `root`, in source order. */
-function walk(root: Node, visit: (n: Node) => void): void {
-	const stack: unknown[] = [root];
+/**
+ * Every node under `root`, in source order, with the node it sits in and the key it sits at (an
+ * array element is at its array's key).
+ */
+function walk(root: Node, visit: (n: Node, up: Node | null, key: string) => void): void {
+	const stack: Array<{ v: unknown; up: Node | null; key: string }> = [
+		{ v: root, up: null, key: '' }
+	];
 	while (stack.length > 0) {
-		const v = stack.pop();
+		const { v, up, key } = stack.pop()!;
 		if (Array.isArray(v)) {
-			for (let i = v.length - 1; i >= 0; i--) stack.push(v[i]);
+			for (let i = v.length - 1; i >= 0; i--) stack.push({ v: v[i], up, key });
 			continue;
 		}
 		if (v === null || typeof v !== 'object') continue;
 		const n = v as Node;
-		if (typeof n.type === 'string') visit(n);
+		const is_node = typeof n.type === 'string';
+		if (is_node) visit(n, up, key);
 		const keys = Object.keys(n);
 		for (let i = keys.length - 1; i >= 0; i--) {
 			const k = keys[i]!;
 			if (k === 'type' || k === 'start' || k === 'end') continue;
 			const c = n[k];
-			if (c !== null && typeof c === 'object') stack.push(c);
+			if (c !== null && typeof c === 'object')
+				stack.push({ v: c, up: is_node ? n : up, key: is_node ? k : key });
 		}
 	}
 }

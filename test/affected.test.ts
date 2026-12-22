@@ -1420,3 +1420,31 @@ test('a config file that is a symbolic link is read from the file it names in th
 			/is a symbolic link to config\/real\.ts, which is no file/.test(e.message)
 	);
 });
+
+test('node:module bound by require or import() is the module namespace: Module._load, a computed key and Module.prototype.require are unknown; a comparison, typeof createRequire and a name in a type load nothing', () => {
+	const quiet = [
+		'if (require !== undefined) {}',
+		"if (typeof createRequire === 'function') {}",
+		'type R = typeof require;',
+		'let q: typeof module.require;'
+	];
+	const blind_forms = [
+		"M._load('./a.cjs');",
+		"N._load('./a.cjs');",
+		'N[k];',
+		"Mod.prototype.require.call(module, './a.cjs');",
+		"module.constructor._load('./a.cjs');"
+	];
+	const head = [
+		"const M = require('node:module');",
+		"const N = await import('module');",
+		"import * as Mod from 'node:module';"
+	];
+	const r = imports_of('x.ts', [...head, ...quiet, ...blind_forms].join('\n') + '\n');
+	const first = head.length + quiet.length + 1;
+	assert.deepEqual(
+		r.blind.map((b) => b.line),
+		blind_forms.map((_, i) => first + i),
+		JSON.stringify(r.blind)
+	);
+});
