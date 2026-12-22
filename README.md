@@ -646,12 +646,18 @@ if (!g.pass) console.log(g.markdown); // g.failures, g.new_unmeasured, ... as th
   run `tests.command` with the recorder on for the functions no bench ran, replay what it
   recorded (inputs that give the same output again measure the function), and take stock of the
   base commit's sources. A step with nothing to do (no `benches`, no `tests`, nothing to record
-  or replay) is skipped.
+  or replay, no source outside a submodule) is skipped.
 - The base is `base` (`--base`), else the merge base of HEAD and `origin/HEAD`. Each tree is
   read with its own config. The base's files are chosen with the same globs, from the same
   folder, as the tree's, outside the root too, whatever the current folder. A file git moved
-  (`git mv`, staged or committed) keeps its functions old. A submodule is left out of the base:
-  its functions read as new. A base that cannot be read (no git, a ref that names no commit, a
+  (`git mv`, staged or committed) keeps its functions old. Files inside a git submodule are left
+  out of both trees (a submodule nested in it too), and `skipped_submodules` names each submodule
+  that held a source file, as a path from the repository's top, sorted (the Markdown names them
+  only when there is one). Which folders are submodules comes from the tree's git index: a
+  submodule on the base that is plain files on HEAD reads as new and is not named, and a folder
+  that becomes a submodule on HEAD drops out of both. When git cannot read the index, nothing is
+  left out, so a submodule's functions read as new and the gate fails. A git repository inside
+  the tree that is not a submodule is read like any folder. A base that cannot be read (no git, a ref that names no commit, a
   commit a shallow clone lacks, a file a partial clone lacks, a config that does not read) is
   `unknown` with the reason: unmeasured functions are then `unknown_base`, never old, and the
   gate fails. With nothing unmeasured, it passes.
