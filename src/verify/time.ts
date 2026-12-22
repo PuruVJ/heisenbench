@@ -110,9 +110,8 @@ export function time_checks(): Check[] {
 						// @why wall time may miss a planted change on a loaded machine (a wider spread says
 						// same), but load lands on both sides alike (they take turns, the order flipping), so
 						// `same` is still checked on p50. This catches a rule that calls noise a change only
-						// when an unchanged case drifts past the floor; the rule itself is pinned by
-						// compare-noise.test.ts › overlapping repeats are noise, however far the medians are,
-						// and › apart but within the wider spread is noise
+						// when an unchanged case drifts past the floor; the rule's spread clause is pinned by
+						// compare-noise.test.ts › apart but within the wider spread is noise
 						const backwards =
 							(want === 'slower' && wall === 'faster') ||
 							(want === 'faster' && wall === 'slower') ||
