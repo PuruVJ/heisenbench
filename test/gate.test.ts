@@ -324,6 +324,20 @@ test('the gate lists an exemption in a file it could not read as unknown, not as
 		md
 	);
 	assert.deepEqual(listed_under(md, UNMATCHED), [`- ${code('p/lib.ts > typo')}`], md);
+	// a caller that passes only `unreadable`, as before `inventory_errors` existed, gets the same answer
+	const old = gate(
+		measured,
+		ids,
+		[{ id: 'p/bad.ts > broken', reason: 'in a file nothing reads' }],
+		{
+			unreadable: inv.errors
+		}
+	);
+	assert.deepEqual(
+		old.exemptions.unknown.map((e) => [e.id, e.file]),
+		[['p/bad.ts > broken', 'p/bad.ts']]
+	);
+	assert.deepEqual(old.exemptions.unmatched, []);
 });
 
 test('heisenbench unmeasured tells the gate about a file that was unreadable on the base too', async () => {
