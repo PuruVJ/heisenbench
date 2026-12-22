@@ -89,3 +89,29 @@ export function counts_by_line(f: FunctionReport): Record<number, number> {
 	for (const b of f.blocks) out[b.line] = (out[b.line] ?? 0) + b.count;
 	return out;
 }
+
+/**
+ * Run a limit test with the limit `first`, then twice that, and so on (5 tries), until `attempt`
+ * says the run was conclusive: the bench had started before the limit stopped it. Returns the
+ * limit of that run; fails when no try was conclusive.
+ *
+ * @why A limit is a clock from the start of the command, and how fast a bench starts is the
+ * machine's, not Heisenbench's: on a loaded machine a 3 s limit stopped the bench before it wrote
+ * its pids (issue #89). A run stopped before its bench started checks nothing about the kill, so it
+ * is inconclusive, never a pass: `attempt` still checks all it can (the error and its words), and
+ * the next try gives the bench longer (test: api.test.ts › past limits.run.timeoutMs the tree is
+ * killed).
+ */
+export async function with_growing_limit(
+	first: number,
+	attempt: (limit_ms: number) => Promise<boolean>
+): Promise<number> {
+	const tried: number[] = [];
+	for (let i = 0, ms = first; i < 5; i++, ms *= 2) {
+		tried.push(ms);
+		if (await attempt(ms)) return ms;
+	}
+	throw new Error(
+		`the limit stopped the bench before it started at every limit tried (${tried.join(', ')} ms)`
+	);
+}
