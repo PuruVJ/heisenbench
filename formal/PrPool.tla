@@ -205,9 +205,11 @@ Remove ==
 \* how the promise settles: an abort first, then the limit, then the result.
 \* Bug budget_wins: a call whose budget ran out resolves with its result, even if it was
 \* aborted after.
+\* Bug budget_beats_limit: a call whose budget ran out resolves with its result, even if
+\* limits.pr passed after.
 Outcome ==
     IF aborted /\ ~(Bug("budget_wins") /\ budget) THEN "aborted"
-    ELSE IF limited THEN "limit"
+    ELSE IF limited /\ ~(Bug("budget_beats_limit") /\ budget) THEN "limit"
     ELSE "result"
 
 Settle ==

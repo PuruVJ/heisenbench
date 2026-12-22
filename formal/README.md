@@ -562,16 +562,17 @@ A job is one bench file on one side. The design, as the model runs it:
 
 ### Planted bugs
 
-| Bug                  | The broken design                                                          | Fails               |
-| -------------------- | -------------------------------------------------------------------------- | ------------------- |
-| `no_stop_check`      | no stop check before a job starts (the pool's and start_child's)           | `NoLateStart`       |
-| `record_on_timer`    | a file's limit writes `stopped` and frees its slot before its tree is gone | `AtMostJobsP`       |
-| `settle_on_stop`     | the pool resolves at once on a stop, with jobs still running               | `RemovedAfterGoneP` |
-| `merge_early`        | the pool resolves once every job has started                               | `MergeAfterEndP`    |
-| `timeout_reads_sent` | a report sent by a job its limit killed is `ok`                            | `OkInTime`          |
-| `drop_unstarted`     | jobs the budget kept from starting are left out of the result              | `EveryJobEndedP`    |
-| `no_finally`         | the base tree is removed only after a merge                                | `Gone`              |
-| `budget_wins`        | a call whose budget ran out resolves with its result even if aborted after | `AbortRejectsP`     |
+| Bug                  | The broken design                                                                     | Fails               |
+| -------------------- | ------------------------------------------------------------------------------------- | ------------------- |
+| `no_stop_check`      | no stop check before a job starts (the pool's and start_child's)                      | `NoLateStart`       |
+| `record_on_timer`    | a file's limit writes `stopped` and frees its slot before its tree is gone            | `AtMostJobsP`       |
+| `settle_on_stop`     | the pool resolves at once on a stop, with jobs still running                          | `RemovedAfterGoneP` |
+| `merge_early`        | the pool resolves once every job has started                                          | `MergeAfterEndP`    |
+| `timeout_reads_sent` | a report sent by a job its limit killed is `ok`                                       | `OkInTime`          |
+| `drop_unstarted`     | jobs the budget kept from starting are left out of the result                         | `EveryJobEndedP`    |
+| `no_finally`         | the base tree is removed only after a merge                                           | `Gone`              |
+| `budget_wins`        | a call whose budget ran out resolves with its result even if aborted after            | `AbortRejectsP`     |
+| `budget_beats_limit` | a call whose budget ran out resolves with its result even if `limits.pr` passed after | `LimitRejectsP`     |
 
 `no_stop_check` is planted twice: once with the budget, once with an `onEvent` that throws on a
 job's `start` event.

@@ -1314,6 +1314,13 @@ CHECKS.push(
 		['budget', 'abort'],
 		'AbortRejectsP',
 		'an abort before the promise settles resolves it'
+	),
+	pool_bug(
+		'a call whose budget ran out resolves even if limits.pr passed after',
+		'budget_beats_limit',
+		['budget', 'limit'],
+		'LimitRejectsP',
+		'limits.pr passed before the promise settled, and it resolved'
 	)
 );
 
