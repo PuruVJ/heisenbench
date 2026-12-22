@@ -29,7 +29,9 @@ import { parseSync } from 'oxc-parser';
  * (`export { req }`, `export const req = ...`, `export default req`, `export = req`, or a
  * function or class of a loader's name) is blind where it is exported. So are a computed
  * `import(x)` or `require(x)`, `import.meta.glob(...)`, a markup `import(` it cannot read, and a
- * file that does not parse.
+ * file that does not parse. A name under a TypeScript node is a value unless the node holds only
+ * types (TYPE_ONLY), so `<T>req`, `import x = M.createRequire` and `enum E { A = req }` follow
+ * the rules above.
  */
 
 /** One import a file names. */
@@ -496,25 +498,24 @@ function literal(n: Node | null | undefined): string | null {
 	return null;
 }
 
-/** `n` without parentheses and TypeScript's `as`, `satisfies` and `!` around it. */
+/** `n` without the WRAPPERS around it. */
 function unwrap(n: Node | null): Node | null {
-	while (
-		n !== null &&
-		(n.type === 'ParenthesizedExpression' ||
-			n.type === 'TSAsExpression' ||
-			n.type === 'TSSatisfiesExpression' ||
-			n.type === 'TSNonNullExpression')
-	)
-		n = n.expression as Node;
+	while (n !== null && WRAPPERS.has(n.type)) n = n.expression as Node;
 	return n;
 }
 
-/** Wrappers an expression can sit in without changing what it is. */
+// @why one list for `unwrap` (what a binding holds) and `context` (where a use sits): when they
+// differed, `const req = createRequire?.(url)` was quiet where bound and never learned as a
+// require (test: affected.test.ts › a file that loads lib/b.cjs through a TypeScript wrapper, an
+// import = or an optional createRequire call is never unaffected)
+/** Wrappers an expression can sit in without changing what it is; each keeps it at `expression`. */
 const WRAPPERS: ReadonlySet<string> = new Set([
 	'ParenthesizedExpression',
 	'TSAsExpression',
 	'TSSatisfiesExpression',
 	'TSNonNullExpression',
+	'TSTypeAssertion',
+	'TSInstantiationExpression',
 	'ChainExpression'
 ]);
 
@@ -702,15 +703,19 @@ function nearest(n: Node, types: ReadonlySet<string>, parent: Parents): Node | n
 
 /**
  * The names an exported declaration binds, each with the node that binds it: the declarator of a
- * `var`, `let` or `const` (every name in its pattern), and a function or class with its name. A
- * type, enum or namespace binds no loader.
+ * `var`, `let` or `const` (every name in its pattern), and a function, a class or an `import x =`
+ * with its name. A type, enum or namespace binds no loader.
  */
 function declared_names(d: Node): Array<{ name: string; at: Node }> {
 	if (d.type === 'VariableDeclaration')
 		return (d.declarations as Node[]).flatMap((x) =>
 			bound_names(x.id as Node).map((name) => ({ name, at: x }))
 		);
-	if (d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration')
+	if (
+		d.type === 'FunctionDeclaration' ||
+		d.type === 'ClassDeclaration' ||
+		d.type === 'TSImportEqualsDeclaration'
+	)
 		return bound_names(d.id as Node | null).map((name) => ({ name, at: d }));
 	return [];
 }
@@ -947,11 +952,16 @@ function is_reference(
 	parent: ReadonlyMap<Node, { node: Node; key: string }>
 ): boolean {
 	if (up === null) return true;
-	// @why `export = x` exports the value of `x`, so `x` is a reference (test: affected.test.ts › a
-	// TypeScript export = of a loader is unknown, with its line)
-	if (up.type === 'TSExportAssignment') return true;
-	if (up.type.startsWith('TS') && !WRAPPERS.has(up.type)) return false;
+	// @why an allow list, like the reader: only a TypeScript node TYPE_ONLY names holds no value.
+	// Any other one (`export = x`, `<T>x`, `x<T>`, an enum member's value, `import a = x`, one a
+	// later TypeScript adds) holds `x` as a value (test: affected.test.ts › a loader under a
+	// TypeScript value node is unknown, one line each)
+	if (TYPE_ONLY.has(up.type)) return false;
 	switch (up.type) {
+		case 'TSQualifiedName':
+			return qualified_value(up, key, parent);
+		case 'TSParameterProperty':
+			return key !== 'parameter';
 		case 'MemberExpression':
 			return key !== 'property' || up.computed === true;
 		case 'Property':
@@ -959,6 +969,10 @@ function is_reference(
 			return parent.get(up)?.node.type !== 'ObjectPattern';
 		case 'MethodDefinition':
 		case 'PropertyDefinition':
+		case 'AccessorProperty':
+		case 'TSAbstractMethodDefinition':
+		case 'TSAbstractPropertyDefinition':
+		case 'TSAbstractAccessorProperty':
 			return key !== 'key' || up.computed === true;
 		case 'AssignmentPattern':
 		case 'AssignmentExpression':
@@ -976,6 +990,39 @@ function is_reference(
 			return false;
 	}
 	return key !== 'id' && key !== 'params';
+}
+
+/**
+ * TypeScript nodes whose Identifier children are names in a type, a type's keys or parameters:
+ * never a value. Every other TypeScript node is read as holding a value (`is_reference`).
+ * Declarations' own names (`id`, `params`) are not references by the general rule, so
+ * `TSTypeAliasDeclaration`, `TSEnumDeclaration`, `TSFunctionType` and the like need no entry.
+ */
+const TYPE_ONLY: ReadonlySet<string> = new Set([
+	'TSClassImplements',
+	'TSImportType',
+	'TSIndexSignature',
+	'TSInterfaceHeritage',
+	'TSMappedType',
+	'TSMethodSignature',
+	'TSNamedTupleMember',
+	'TSPropertySignature',
+	'TSTypeParameter',
+	'TSTypePredicate',
+	'TSTypeQuery',
+	'TSTypeReference'
+]);
+
+/**
+ * Whether the Identifier at `key` of the qualified name `q` (`a.b.c`) is a value: only the first
+ * name, and only in `import x = a.b.c`, which reads `a` and its members. In a type or a namespace
+ * name it is not.
+ */
+function qualified_value(q: Node, key: string, parent: Parents): boolean {
+	if (key !== 'left') return false;
+	let top = q;
+	while (parent.get(top)?.node.type === 'TSQualifiedName') top = parent.get(top)!.node;
+	return parent.get(top)?.node.type === 'TSImportEqualsDeclaration';
 }
 
 /**
