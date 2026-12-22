@@ -671,6 +671,44 @@ const FD3_LOAD_ERROR = {
 	error: `its process wrote something that is not a message on its channel (fd ${CHANNEL_FD}): "junk"`
 };
 
+test('heisenbench run without isolate: after a line on fd 3, out is left as it was before the run, never a report that looks clean', async () => {
+	const dir = temp_dir('heisenbench-cli-fd3-whole-disk-');
+	write_files(dir, { 'sum.ts': SUM, 'a.bench.ts': bench_file({ a: 3 }), 'fd3.bench.ts': FD3_CASE });
+	// no report there before: none after
+	const r1 = cli(['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', '--out', 'r.json'], dir);
+	assert.equal(r1.code, 1, r1.err);
+	assert.match(r1.err, /heisenbench run: its process wrote something that is not a message/);
+	assert.match(r1.err, /heisenbench run: r\.json is left as it was before this run/);
+	assert.equal(existsSync(join(dir, 'r.json')), false);
+	// a report there before, appended to: the same bytes after
+	assert.equal(cli(['run', 'a.bench.ts', '--sha', 'f', '--out', 'r.json'], dir).code, 0);
+	const before = readFileSync(join(dir, 'r.json'), 'utf8');
+	const r2 = cli(['run', 'fd3.bench.ts', '--sha', 'f', '--out', 'r.json', '--append'], dir);
+	assert.equal(r2.code, 1, r2.err);
+	assert.equal(readFileSync(join(dir, 'r.json'), 'utf8'), before);
+});
+
+test('run without isolate: after a line on fd 3 it rejects with FAILED and out is left as it was before the call', async () => {
+	const dir = temp_dir('heisenbench-api-fd3-whole-disk-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'fd3.bench.ts': FD3_CASE,
+		'old.json': 'not touched\n'
+	});
+	await rejects(
+		run({ root: dir, files: ['a.bench.ts', 'fd3.bench.ts'], sha: 'f', out: 'r.json' }),
+		'FAILED'
+	);
+	assert.equal(existsSync(join(dir, 'r.json')), false);
+	// out held something before (not a report): the same bytes after
+	await rejects(
+		run({ root: dir, files: ['a.bench.ts', 'fd3.bench.ts'], sha: 'f', out: 'old.json' }),
+		'FAILED'
+	);
+	assert.equal(readFileSync(join(dir, 'old.json'), 'utf8'), 'not touched\n');
+});
+
 test('heisenbench run with isolate: a file that writes on fd 3 is a load error, and the files before and after it are kept', async () => {
 	const dir = temp_dir('heisenbench-cli-fd3-isolate-disk-');
 	write_files(dir, {
