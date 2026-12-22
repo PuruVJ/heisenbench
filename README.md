@@ -732,23 +732,29 @@ affected   package app  src/rank.ts modified
   `createRequire(import.meta.url)` result with a literal. Quiet, because they load nothing:
   `typeof require`, `require.resolve()`, `require.main` or `require.cache` only tested
   (`require.main === module`), `module.exports` and `exports`, the plain data and methods of
-  `process` (`process.env`, `process.on(...)` as a statement), and `globalThis.<name>` for a
-  name that holds no loader. Everything else that could load code is unknown, with its file and
-  line, even a form no one thought of: any other use of `require`, `module`, `process` or
-  `globalThis` (kept as a value, passed, destructured, a computed key), `process.mainModule`,
-  `process.getBuiltinModule`, any use of `node:module` but `createRequire`, a `.require()` or
-  `._load()` call on any object, `eval`, `Function`, `x.constructor` called or kept, `arguments`
-  outside a function, and an import of `node:vm`, `node:inspector` or `node:repl`. A local
-  variable of the same name (`for (const module of list)`) is not the global. A reader that
-  does not run the code cannot see code made through reflection (a computed key that reaches a
-  function's `constructor`).
+  `process` (`process.env`, `process.on(...)` as a statement, also on `process` imported from
+  `node:process` under any name), and `globalThis.<name>` for a name that holds no loader.
+  Everything else that could load code is unknown, with its file and line: any other use of
+  `require`, `module`, `process` or `globalThis` (kept as a value, passed, destructured, a
+  computed key), `process.mainModule`, `process.getBuiltinModule` (also imported from
+  `node:process`), any use of `node:module` but `createRequire`, a `.require()` or `._load()`
+  call on any object, `eval`, `Function`, `x.constructor` called or kept, `arguments` outside a
+  function, and an import of `node:vm`, `node:inspector` or `node:repl`. A local variable of the
+  same name (`for (const module of list)`) is not the global. In a file that may run as
+  CommonJS (any file but `.mjs` and `.mts`), a top-level `var` or function named `require`,
+  `module`, `exports`, `__filename` or `__dirname` is the module's own name, not a local.
+- Code that hides how it loads files on purpose is not seen. A reader that does not run the code
+  cannot follow reflection (`Reflect.get(f, 'constr' + 'uctor')`, a destructured
+  `constructor`), `f.caller`, a Worker given source text (`eval: true`), tricks with where a
+  `var` is scoped, and the like. Such a bench can read as `unaffected`
+  ([#112](https://github.com/PuruVJ/heisenbench/issues/112)).
 - What it cannot see is told, never taken as "not affected". A bench or package that no change
   reaches, but whose graph has an import it cannot follow (a computed `import(x)`, a form the
   `require` allow list does not read, an import of no file in the commit, a preload outside the
   repository, a package no package.json declares, a file that does not parse, a symbolic link out of the repository, a
   `.vue` file), is `unknown`, with the file and line. A changed file no bench and no package was
   seen to reach (a fixture read with `fs`, a README), or a code file nothing imports (a Worker
-  started by path), is listed in `unreached`. Either sets `complete` to false. One miss remains:
+  started by path), is listed in `unreached`. Either sets `complete` to false. Besides code that hides its loads (above), one miss remains:
   a file some module imports that a bench also loads by path at runtime (a Worker, `fs`) is
   counted only through its imports.
 - `unknown` is worked out on the head graph only. That is enough: for an import it cannot see to
