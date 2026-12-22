@@ -1483,9 +1483,10 @@ test('a preload a config in a subdirectory names outside the repository is named
 });
 
 /**
- * Bench bodies that really load lib/a.cjs (which requires lib/b.cjs) in a form the require
- * reader does not read. Each must make its bench unknown: the round 3 review's cases, then other
- * ways to reach the module loader or run code made from a string.
+ * Bench bodies that reach lib/a.cjs (which requires lib/b.cjs) in a form the require reader does
+ * not read (some only in CommonJS, some only in an ES module). Each must make its bench unknown:
+ * the round 3 review's cases, then other ways to reach the module loader or run code made from a
+ * string.
  */
 const HIDDEN_LOADS: Record<string, string> = {
 	'module-import-load': "import { Module } from 'node:module';\nModule._load('../lib/a.cjs');\n",
@@ -1523,6 +1524,37 @@ const HIDDEN_LOADS: Record<string, string> = {
 	'loose-maker': "const k = { createRequire };\nk.createRequire(import.meta.url)('../lib/a.cjs');\n"
 };
 
+/** The line of each HIDDEN_LOADS body the bench's unknown reason names. */
+const HIDDEN_LINES: Record<string, number> = {
+	'module-import-load': 1,
+	'module-require-load': 1,
+	'module-require-class-load': 1,
+	'builtin-load': 1,
+	'import-default-load': 2,
+	'named-load': 1,
+	'prototype-require': 1,
+	'builtin-key': 2,
+	'require-key': 2,
+	'pattern-key': 2,
+	'main-value': 1,
+	'cache-value': 1,
+	'module-alias': 1,
+	'module-pattern': 1,
+	'process-pattern': 1,
+	'global-process': 1,
+	'eval-code': 1,
+	'eval-value': 1,
+	'indirect-eval': 1,
+	'new-function': 1,
+	'constructor-chain': 1,
+	'process-chain': 1,
+	'global-key': 2,
+	vm: 1,
+	arguments: 1,
+	'module-reexport': 1,
+	'loose-maker': 1
+};
+
 test('the require reader is an allow list: every form it does not read as require, or know loads nothing, makes the bench unknown with the file and line', () => {
 	const base: Record<string, string> = {
 		'package.json': PKG,
@@ -1530,14 +1562,24 @@ test('the require reader is an allow list: every form it does not read as requir
 		'lib/b.cjs': 'module.exports = 1;\n'
 	};
 	for (const [k, v] of Object.entries(HIDDEN_LOADS)) base[`bench/${k}.bench.ts`] = v;
+	// a bench that imports lib/a.cjs, so the change is reached and only the unknowns make the
+	// answer incomplete
+	base['bench/direct.bench.ts'] = "import '../lib/a.cjs';\n";
 	const dir = repo(base, { 'lib/b.cjs': 'module.exports = 2;\n' });
 	const c = compute_affected(input(dir));
 	const wrong = Object.keys(HIDDEN_LOADS).filter((k) => {
 		const b = bench(c, `bench/${k}.bench.ts`);
 		const why = b.reasons[0];
-		return !(b.state === 'unknown' && why?.kind === 'unknown' && why.file === b.file);
+		return !(
+			b.state === 'unknown' &&
+			why?.kind === 'unknown' &&
+			why.file === b.file &&
+			why.line === HIDDEN_LINES[k]
+		);
 	});
 	assert.deepEqual(wrong, []);
+	assert.equal(bench(c, 'bench/direct.bench.ts').state, 'affected');
+	assert.deepEqual(c.unreached, []);
 	assert.equal(c.complete, false);
 	// each one names the line of the load it cannot read
 	for (const [k, v] of Object.entries(HIDDEN_LOADS)) {
@@ -1634,7 +1676,10 @@ test('the require reader makes unknown each use of the loader roots it does not 
 		"import('node:module').then((m) => m.Module._load('./a.cjs'));",
 		"const M2 = req('module');",
 		"const mk2 = require('module').createRequire;",
-		'const { mainModule: mm2 } = process;'
+		'const { mainModule: mm2 } = process;',
+		"const gp = globalThis.process.getBuiltinModule('vm');",
+		"(() => arguments[1])()('x');",
+		"let F; F = fn.constructor; F('1');"
 	];
 	const r = imports_of('x.ts', [...head, ...blind_forms].join('\n') + '\n');
 	const first = head.length + 1;
@@ -1649,4 +1694,152 @@ test('the require reader makes unknown each use of the loader roots it does not 
 		[],
 		JSON.stringify(r.imports)
 	);
+});
+
+test('in CommonJS a top-level var or function named require, module, exports, __filename or __dirname is the module wrapper binding, not a local; in an ES module it is a local', () => {
+	const text = [
+		'var require;',
+		"require('./a.cjs');",
+		'if (false) { var module; }',
+		'const mm = module;',
+		'function exports() {}',
+		'var __filename, __dirname;'
+	].join('\n');
+	for (const file of ['x.cjs', 'x.cts', 'x.js', 'x.ts']) {
+		const r = imports_of(file, text + '\n');
+		assert.deepEqual(
+			r.imports.map((i) => i.specifier),
+			['./a.cjs'],
+			`${file}: ${JSON.stringify(r)}`
+		);
+		assert.deepEqual(
+			r.blind.map((b) => b.line),
+			[4],
+			`${file}: ${JSON.stringify(r)}`
+		);
+	}
+	for (const file of ['x.mjs', 'x.mts']) {
+		const r = imports_of(file, text + '\n');
+		assert.deepEqual(r, { imports: [], blind: [] }, file);
+	}
+});
+
+test('an import from node:process or process follows the rules of the global process: its data members are quiet, anything else is unknown, one line each', () => {
+	const quiet = [
+		"import process from 'node:process';",
+		"import { env, argv } from 'node:process';",
+		"import * as proc from 'process';",
+		"const p2 = require('node:process');",
+		"const { cwd } = require('process');",
+		"const p3 = await import('node:process');",
+		'const h = process.env.HOME ?? env.HOME; proc.exitCode = 1; p2.stdout.write(argv[0] + cwd());',
+		"if (typeof p3 === 'object') {}"
+	];
+	const blind_forms = [
+		"import { getBuiltinModule } from 'node:process';",
+		"import { mainModule as mm } from 'process';",
+		"process.getBuiltinModule('vm');",
+		"proc.getBuiltinModule('vm');",
+		'const q = p2;',
+		"const { getBuiltinModule: g } = require('process');",
+		"const p4 = (await import('node:process')).default;",
+		"export { getBuiltinModule as gbm } from 'node:process';",
+		"export * from 'process';",
+		'export { p2 };',
+		'const p5 = p3.mainModule;'
+	];
+	const r = imports_of('x.ts', [...quiet, ...blind_forms].join('\n') + '\n');
+	const first = quiet.length + 1;
+	assert.deepEqual(
+		r.blind.map((b) => b.line),
+		blind_forms.map((_, i) => first + i),
+		JSON.stringify(r.blind)
+	);
+});
+
+/**
+ * Files that reach lib/b.cjs in a form the round 4 review found read as nothing. Each one's
+ * bench must be affected (the require is read) or unknown at the line given, never unaffected.
+ */
+const ROUND4_PROBES: Record<
+	string,
+	{ body: string; state: 'affected' | 'unknown'; line?: number }
+> = {
+	'v1.cjs': { body: "var require;\nrequire('./b.cjs');\n", state: 'affected' },
+	'v2.cjs': {
+		body: "if (false) { var module; }\nconst mm = module; const r = mm.require; r('./b.cjs');\n",
+		state: 'unknown',
+		line: 2
+	},
+	'v4.mjs': {
+		body: "import { getBuiltinModule } from 'node:process';\nconst { createRequire: cr } = getBuiltinModule('node:module');\ncr(import.meta.url)('./b.cjs');\n",
+		state: 'unknown',
+		line: 1
+	},
+	'v5.mjs': {
+		body: "import p from 'node:process';\np.getBuiltinModule('vm').runInThisContext(\"process.mainModule.require('./b.cjs')\");\n",
+		state: 'unknown',
+		line: 2
+	},
+	'v6.mjs': {
+		body: "import * as p from 'process';\nconst { createRequire: cr } = p.getBuiltinModule('node:module');\ncr(import.meta.url)('./b.cjs');\n",
+		state: 'unknown',
+		line: 2
+	},
+	'v7.cjs': {
+		body: "const p = require('node:process');\nconst { createRequire: cr } = p.getBuiltinModule('module');\ncr(__filename)('./b.cjs');\n",
+		state: 'unknown',
+		line: 2
+	},
+	'v8.cjs': {
+		body: "const { getBuiltinModule: g } = require('process');\nconst { createRequire: cr } = g('module');\ncr(__filename)('./b.cjs');\n",
+		state: 'unknown',
+		line: 1
+	},
+	'v9.mjs': {
+		body: "const p = (await import('node:process')).default;\nconst { createRequire: cr } = p.getBuiltinModule('module');\ncr(import.meta.url)('./b.cjs');\n",
+		state: 'unknown',
+		line: 1
+	},
+	'g1.cjs': {
+		body: "globalThis.process.getBuiltinModule('vm').runInThisContext(\"require('./b.cjs')\");\n",
+		state: 'unknown',
+		line: 1
+	},
+	'g2.cjs': { body: "(() => arguments[1])()('./b.cjs');\n", state: 'unknown', line: 1 },
+	'g3.cjs': {
+		body: 'let F;\nF = (() => 0).constructor;\nF("return this.process.mainModule.require(\'./b.cjs\')")();\n',
+		state: 'unknown',
+		line: 2
+	}
+};
+
+test('the round 4 forms reach lib/b.cjs and are never unaffected: a CommonJS top-level var require or module, node:process imports, globalThis.process, an arrow arguments and a constructor assigned', () => {
+	const base: Record<string, string> = {
+		'package.json': PKG,
+		'lib/b.cjs': 'module.exports = 1;\n',
+		// imports b.cjs itself, so the change is reached and nothing is unreached
+		'bench/direct.bench.ts': "import '../lib/b.cjs';\n"
+	};
+	for (const [k, p] of Object.entries(ROUND4_PROBES)) {
+		base[`lib/${k}`] = p.body;
+		base[`bench/${k}.bench.ts`] = `import '../lib/${k}';\n`;
+	}
+	const dir = repo(base, { 'lib/b.cjs': 'module.exports = 2;\n' });
+	const c = compute_affected(input(dir));
+	assert.equal(bench(c, 'bench/direct.bench.ts').state, 'affected');
+	assert.deepEqual(c.unreached, []);
+	const wrong = Object.entries(ROUND4_PROBES).flatMap(([k, p]) => {
+		const b = bench(c, `bench/${k}.bench.ts`);
+		const why = b.reasons[0];
+		const ok =
+			p.state === 'affected'
+				? b.state === 'affected'
+				: b.state === 'unknown' &&
+					why?.kind === 'unknown' &&
+					why.file === `lib/${k}` &&
+					why.line === p.line;
+		return ok ? [] : [`${k}: ${b.state} ${JSON.stringify(b.reasons)}`];
+	});
+	assert.deepEqual(wrong, []);
 });
