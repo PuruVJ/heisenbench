@@ -1034,3 +1034,224 @@ test('affected(): a config that cannot be read at a commit is INVALID_CONFIG, na
 			/unknown key nope/.test(e.message)
 	);
 });
+
+test('package.json: overrides, resolutions and pnpm.overrides reach the files that import a registry package, and no other', () => {
+	const pkg = (v: string) =>
+		JSON.stringify({
+			name: 'app',
+			dependencies: { lodash: '1' },
+			overrides: { lodash: v },
+			resolutions: { lodash: v },
+			pnpm: { overrides: { lodash: v } }
+		});
+	const dir = repo(
+		{
+			'package.json': pkg('1.0.0'),
+			'bench/reg.bench.ts': "import 'lodash';\n",
+			'bench/own.bench.ts': 'export {};\n'
+		},
+		{ 'package.json': pkg('1.0.1') }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/own.bench.ts': 'unaffected',
+		'bench/reg.bench.ts': 'affected'
+	});
+	assert.deepEqual(bench(r, 'bench/reg.bench.ts').reasons, [
+		{
+			kind: 'manifest',
+			chain: ['bench/reg.bench.ts'],
+			manifest: 'package.json',
+			fields: ['overrides', 'resolutions', 'pnpm.overrides']
+		}
+	]);
+});
+
+test('pnpm-workspace.yaml: a key other than packages (a catalog) reaches the files that import a registry package, and no other', () => {
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({
+				name: 'root',
+				private: true,
+				dependencies: { lodash: '1' }
+			}),
+			'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\ncatalog:\n  lodash: 1.0.0\n",
+			'bench/reg.bench.ts': "import 'lodash';\n",
+			'bench/own.bench.ts': 'export {};\n'
+		},
+		{ 'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\ncatalog:\n  lodash: 2.0.0\n" }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), {
+		'bench/own.bench.ts': 'unaffected',
+		'bench/reg.bench.ts': 'affected'
+	});
+	assert.deepEqual(bench(r, 'bench/reg.bench.ts').reasons, [
+		{
+			kind: 'manifest',
+			chain: ['bench/reg.bench.ts'],
+			manifest: 'pnpm-workspace.yaml',
+			fields: ['catalog']
+		}
+	]);
+	assert.deepEqual(r.unreached, []);
+});
+
+test('a .vue file a bench imports makes it unknown: its imports are not read', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'src/C.vue': '<script setup>import "./x.ts";</script>\n',
+			'bench/v.bench.ts': "import '../src/C.vue';\n"
+		},
+		{ 'other.ts': 'export {};\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(bench(r, 'bench/v.bench.ts'), {
+		file: 'bench/v.bench.ts',
+		state: 'unknown',
+		reasons: [
+			{
+				kind: 'unknown',
+				chain: ['bench/v.bench.ts', 'src/C.vue'],
+				file: 'src/C.vue',
+				line: 1,
+				why: 'the imports of a .vue file are not read'
+			}
+		]
+	});
+});
+
+test('a shallow clone with both commits but not their merge base says to fetch more history', () => {
+	const src = repo({ 'package.json': PKG, 'a.ts': '1' });
+	git(src, 'checkout', '-q', '-b', 'feature');
+	commit(src, { 'a.ts': '2' });
+	commit(src, { 'a.ts': '3' });
+	git(src, 'checkout', '-q', 'main');
+	commit(src, { 'b.ts': '1' });
+	commit(src, { 'b.ts': '2' });
+	const clone = temp_dir('heisenbench-affected-shallow-');
+	execFileSync(
+		'git',
+		['clone', '-q', '--depth', '1', '--branch', 'feature', `file://${src}`, clone],
+		{ stdio: 'ignore' }
+	);
+	execFileSync('git', ['fetch', '-q', '--depth', '1', 'origin', 'main:main'], {
+		cwd: clone,
+		stdio: 'ignore'
+	});
+	assert.throws(
+		() => compute_affected(input(clone, { base: 'main', head: 'feature' })),
+		/no merge base in the history fetched \(this is a shallow clone: fetch more history/
+	);
+});
+
+test('complete is false when only a package is unknown, every bench seen', () => {
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+			'packages/lib/package.json': JSON.stringify({ name: '@w/lib', exports: './src/x.ts' }),
+			'packages/lib/src/x.ts': 'export const x = 1;\n',
+			'packages/dyn/package.json': JSON.stringify({ name: '@w/dyn' }),
+			'packages/dyn/index.js': 'import(globalThis.x);\n',
+			'bench/lib.bench.ts': "import '@w/lib';\n"
+		},
+		{ 'packages/lib/src/x.ts': 'export const x = 2;\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), { 'bench/lib.bench.ts': 'affected' });
+	assert.equal(r.packages.find((p) => p.dir === 'packages/dyn')!.state, 'unknown');
+	assert.deepEqual(r.unreached, []);
+	assert.equal(r.complete, false);
+});
+
+test('a changed lockfile does not count a workspace package imported by name as a registry package', () => {
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+			'pnpm-lock.yaml': 'a: 1\n',
+			'packages/lib/package.json': JSON.stringify({ name: '@w/lib', exports: './src/x.ts' }),
+			'packages/lib/src/x.ts': 'export {};\n',
+			'bench/lib.bench.ts': "import '@w/lib';\n"
+		},
+		{ 'pnpm-lock.yaml': 'a: 2\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(states(r), { 'bench/lib.bench.ts': 'unaffected' });
+	assert.deepEqual(r.unreached, []);
+	assert.equal(r.complete, true);
+});
+
+test('unreached says why: a code file outside every package nothing imports, and a file read at runtime', () => {
+	const dir = repo(
+		{ 'bench/a.bench.ts': 'export {};\n', 'tools/x.ts': 'export {};\n', 'data.txt': '1\n' },
+		{ 'tools/x.ts': 'export const x = 1;\n', 'data.txt': '2\n' }
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(r.unreached, [
+		{ path: 'data.txt', why: 'no static import reaches it; a runtime file read is not seen' },
+		{ path: 'tools/x.ts', why: 'no bench and no package imports it' }
+	]);
+	assert.equal(r.complete, false);
+});
+
+test('a workspace package the head no longer has is removed, with its package.json deletion', () => {
+	const dir = repo(
+		{
+			'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+			'packages/old/package.json': JSON.stringify({ name: '@w/old' }),
+			'packages/old/index.js': 'export {};\n',
+			'bench/a.bench.ts': 'export {};\n'
+		},
+		null,
+		['packages/old']
+	);
+	const r = compute_affected(input(dir));
+	assert.deepEqual(
+		r.packages.find((p) => p.dir === 'packages/old'),
+		{
+			name: '@w/old',
+			dir: 'packages/old',
+			state: 'removed',
+			reasons: [
+				{
+					kind: 'changed',
+					chain: ['packages/old/package.json'],
+					file: 'packages/old/package.json',
+					status: 'deleted',
+					side: 'base'
+				}
+			]
+		}
+	);
+	assert.deepEqual(
+		r.packages.map((p) => p.dir),
+		['', 'packages/old']
+	);
+});
+
+test('a preload the commit config names that is no file in the commit makes every bench unknown', () => {
+	const dir = repo(
+		{
+			'package.json': PKG,
+			'heisenbench.config.ts': CONFIG,
+			'bench/a.bench.ts': 'export {};\n'
+		},
+		{
+			'heisenbench.config.ts':
+				"export default { benches: ['bench/*.bench.ts'], import: ['./missing.ts'] };\n"
+		}
+	);
+	commit(dir, { 'bench/b.bench.ts': 'export {};\n' });
+	const r = compute_affected({ dir, base: 'HEAD~1', head: 'HEAD' });
+	assert.deepEqual(states(r), { 'bench/a.bench.ts': 'unknown', 'bench/b.bench.ts': 'affected' });
+	assert.deepEqual(bench(r, 'bench/a.bench.ts').reasons, [
+		{
+			kind: 'unknown',
+			chain: ['bench/a.bench.ts', 'missing.ts'],
+			file: 'missing.ts',
+			line: 1,
+			why: 'a preload the config names, which is no file in this commit'
+		}
+	]);
+});
