@@ -33,16 +33,17 @@ import type { RangeValue } from '../ranges/text.ts';
  *
  * A candidate (a kind, or a missing term) is a suspect in a case when, in every round that votes:
  * the steps model misses time (RMS relative error of MISFIT or more); the candidate's model
- * removes most of that miss (EXPLAINED) and leaves at most half the error the constant and
- * engine models leave (BEATS); and of all candidates that do, the one that changes the case's
- * steps the least is still far off (its price off by more than FACTOR either way). Every round must agree on its
- * own, like the time layer's no-overlap rule: one noisy round cannot make a finding. A kind whose
- * steps grow like the rest of the case's cannot be told apart from them by growth and is not
- * tested (MIN_DRIFT).
+ * removes most of that miss (EXPLAINED) and leaves at most half the smaller of the constant's and
+ * the engine's error (BEATS); and of all candidates that do, the one that changes the case's
+ * steps the least is still far off (its price off by more than FACTOR either way). Every round
+ * must agree on its own, like the time layer's no-overlap rule: one noisy round cannot make a
+ * finding. A kind whose steps grow like the rest of the case's cannot be told apart from them by
+ * growth and is not tested (MIN_DRIFT).
  * A round the steps miss but no candidate explains (only a constant or the engine does, or
  * nothing) does not vote; the rounds that vote must be most of them, at least two. When the
  * constant or the engine explains the case as a whole (the median over the rounds of the better
- * of the two leaves at most EXPLAINED of the steps model's error), there is no finding.
+ * of the two leaves at most EXPLAINED of the steps model's error), there is no finding, and the
+ * case says which of the two explains it.
  *
  * Findings group the cases by candidate, with each case's step and time exponents (between the
  * two largest sizes) and the factor the price would need.
@@ -54,7 +55,7 @@ export const AUDIT_SCHEMA = 'heisenbench-audit/1';
 export const MISFIT = 0.15;
 /** The candidate's model leaves at most this fraction of the steps model's squared error. */
 export const EXPLAINED = 0.1;
-/** ...and at most this fraction of the constant's and the engine's. */
+/** ...and at most this fraction of the smaller of the constant's and the engine's. */
 export const BEATS = 0.5;
 /** A price is far off when it should be more than FACTOR times, or less than 1/FACTOR of, itself. */
 export const FACTOR = 4;
@@ -381,11 +382,11 @@ function explanations(v: RoundVerdict): string[] {
 
 /**
  * A round no price explains: the steps miss its time, and no candidate is an explanation (none
- * removes most of the miss, or none leaves at most half the error a cost per call or a slower
- * engine leaves). That is a round a burst of other work bent (one size timed slow on a shared
- * machine), not a price: it
- * neither blames nor clears, and the other rounds decide. A round that blames another price, or
- * whose best price is near right (FACTOR), or that steps fit, still has a say.
+ * removes most of the miss, or none leaves at most half the smaller of the errors a cost per call
+ * and a slower engine leave). That is a round a burst of other work bent (one size timed slow on
+ * a shared machine), not a price: it neither blames nor clears, and the other rounds decide. A
+ * round that blames another price, or whose best price is near right (FACTOR), or that steps
+ * fit, still has a say.
  */
 function abstains(v: RoundVerdict): boolean {
 	// @why a constant or the engine explains a bent round as well as nothing does: on a busy
@@ -504,10 +505,14 @@ export function audit_case(
 	let explained_by: AuditCase['explained_by'] = null;
 	if (c && rivals.length > 0) {
 		explained_by = 'ambiguous';
-	} else if (!suspect && rounds.length > 0 && misfit >= MISFIT) {
+	} else if (!suspect && rounds.length > 0 && misfit >= MISFIT && plain_explains) {
+		// @why the same value as the case-wide check: each model's own median over the rounds can
+		// be above EXPLAINED while the median of the better of the two per round is not, and a
+		// finding that check drops would give no reason (test: audit.test.ts › a case the constant explains in one round and
+		// the engine in another says which, not null)
 		const c = median(verdicts.map((v) => v.rss_constant / v.rss0));
 		const e = median(verdicts.map((v) => v.rss_engine / v.rss0));
-		if (Math.min(c, e) <= EXPLAINED) explained_by = c <= e ? 'constant' : 'engine';
+		explained_by = c <= e ? 'constant' : 'engine';
 	}
 	return {
 		file: input.file,

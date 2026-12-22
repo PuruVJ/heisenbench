@@ -661,8 +661,8 @@ price model leaves out). A kind is a **price suspect** when, in every round that
 round no model explains abstains; most rounds, at least two, must be left):
 
 1. the steps miss the time by 15% or more (RMS over the sizes),
-2. freeing that kind's price removes 90% of the miss, and at least half of what a per-call cost or
-   a slower engine would,
+2. freeing that kind's price removes 90% of the miss, and leaves at most half the smaller of the
+   errors a per-call cost and a slower engine leave,
 3. of all the kinds that explain the round, it is the one that changes the case's steps the least,
    no other kind explains it nearly as well, and even it needs its price off by more than 4x
    either way.
