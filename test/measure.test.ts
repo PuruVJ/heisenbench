@@ -206,6 +206,39 @@ bench('1 ms with a costly setup', () => {
 	assert.ok(!/0–380/.test(md), md);
 });
 
+test('CPU per call: cheap calls are read in batches, so reading the clock is not charged to a call', async () => {
+	const dir = temp_dir('heisenbench-cpu-batch-');
+	write_files(dir, {
+		'lib.ts': LIB,
+		// @why Here the bench file's clock charges 100 µs of CPU each time it is read, after the
+		// read. A reading of one batch then costs the calls plus 100 µs: 1.1 ms a call when calls
+		// are read one at a time, and under 1.005 ms with the batch of twenty or more a mean wall
+		// time under 500 µs gives (see the test above). The calls add 1 ms each, as there.
+		'lib.bench.ts': bench_file(`${OWN_CPU_CLOCK}
+const read = process.cpuUsage;
+process.cpuUsage = () => {
+	const now = read();
+	clock.used_us! += 100;
+	return now;
+};
+bench('tiny', () => {
+	clock.used_us! += 1_000;
+});
+`)
+	});
+	const r = await run_child<Array<CaseResult<TimeStats>>>(
+		{
+			kind: 'time',
+			roots: [dir],
+			files: [['lib.bench.ts']],
+			options: { time_ms: 60, warmup_ms: 20 }
+		},
+		{ build: build_for(dir) }
+	);
+	const tiny = r[0].result!.cpu_ns;
+	assert.ok(tiny !== null && tiny >= 1e6 && tiny < 1.01e6, `tiny read as ${tiny} ns a call`);
+});
+
 test('time PR vs base: turns alternate, judged by the no-overlap rule', async () => {
 	const base = temp_dir('heisenbench-tab-');
 	const pr = temp_dir('heisenbench-tpr-');
