@@ -705,11 +705,13 @@ affected   package app  src/rank.ts modified
   (its `benches`, `alias`, `conditions` and `import`). A key given to `affected()` inline
   replaces that key on both sides. A config that does not read at a commit fails with
   `INVALID_CONFIG`, naming the file and the commit: without it, that commit's benches are not
-  known.
+  known. The one exception is `limits.affected`, how long the command may run: it is read from
+  the working tree's config (or `affected()`'s `limits`), so a working-tree config that does not
+  read stops the command with a clear error.
 - The import graph of each commit is read without running anything: static imports,
   `export ... from`, `import()` and `require()` of a literal string (also a `require` made by
-  `createRequire(import.meta.url)`, and `module.require`), `new URL('./x', import.meta.url)`,
-  and the `<script>` blocks and markup `import()` of `.svelte` files. `import type` and
+  `createRequire(import.meta.url)` under any name, and `module.require`),
+  `new URL('./x', import.meta.url)`, and the `<script>` blocks and markup `import()` of `.svelte` files. `import type` and
   `export type ... from` never load a module, so they are left out. Imports resolve the way
   `run` resolves them: the config's `alias` and `conditions`, package `exports` and `imports`,
   a workspace package by its name, and `./x.js` or `./x` for `x.ts`. A `require` follows Node's
@@ -728,11 +730,14 @@ affected   package app  src/rank.ts modified
   `import` preloads, reaches every bench.
 - What it cannot see is told, never taken as "not affected". A bench or package that no change
   reaches, but whose graph has an import it cannot follow (a computed `import(x)`, a `require`
-  function passed around as a value, an import of no file in the commit, a package no
-  package.json declares, a file that does not parse, a symbolic link out of the repository, a
+  used any other way than a direct call (`require.call`, `require.main.require`, a `require`
+  passed around as a value), an import of no file in the commit, a preload outside the
+  repository, a package no package.json declares, a file that does not parse, a symbolic link out of the repository, a
   `.vue` file), is `unknown`, with the file and line. A changed file no bench and no package was
   seen to reach (a fixture read with `fs`, a README), or a code file nothing imports (a Worker
-  started by path), is listed in `unreached`. Either sets `complete` to false.
+  started by path), is listed in `unreached`. Either sets `complete` to false. One miss remains:
+  a file some module imports that a bench also loads by path at runtime (a Worker, `fs`) is
+  counted only through its imports.
 - `unknown` is worked out on the head graph only. That is enough: for an import it cannot see to
   hide a path only the base graph has, a file on that path changed or one of its imports went
   elsewhere, and either already makes the bench `affected`.

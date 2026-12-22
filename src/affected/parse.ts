@@ -7,8 +7,10 @@ import { parseSync } from 'oxc-parser';
  *   import x from 'a'            static import, `import 'a'`, `import x = require('a')`
  *   export { x } from 'a'        re-exports, `export * from 'a'`
  *   import('a')                  a dynamic import with a literal string
- *   require('a')                 a call of the global `require`, of `module.require`, or of a
- *                                function `createRequire(import.meta.url)` made, with a literal
+ *   require('a')                 a direct call of the global `require`, of `module.require`, or
+ *                                of a function `createRequire(import.meta.url)` made, with a
+ *                                literal; createRequire under any name it is imported or
+ *                                destructured as, or as a member of the node:module namespace
  *   new URL('./a', import.meta.url)   a file the module reads by its own URL
  *   {#await import('a')}         in Svelte markup, an `import()` of a literal
  *
@@ -16,10 +18,13 @@ import { parseSync } from 'oxc-parser';
  * `import { type A } from 'a'` is not left out: Node's type stripping keeps the statement, and it
  * loads `a`.
  *
- * What it cannot read is told, never dropped: a computed `import(x)` or `require(x)`, a require
- * function passed around as a value (`const r = require`, `f(createRequire(...))`), a
- * `createRequire` from another path, `import.meta.glob(...)`, a markup `import(` it cannot read,
- * and a file that does not parse are `blind` sites with their line.
+ * What it cannot read is told, never dropped: a computed `import(x)` or `require(x)`, any use of
+ * a require function but a direct call, `typeof`, a comparison, `.resolve`, `.cache` or `.main`
+ * (`require.call(...)`, `const r = require`, `f(createRequire(...))`), a `createRequire` from
+ * another path or used as a value, a require that resolves from another module
+ * (`require.main.require`, `module.parent.require`, `process.mainModule.require`,
+ * `Module._load`), `import.meta.glob(...)`, a markup `import(` it cannot read, and a file that does
+ * not parse are `blind` sites with their line.
  */
 
 /** One import a file names. */
