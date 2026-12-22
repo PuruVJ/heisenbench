@@ -506,7 +506,8 @@ flag that turns a configured cache off for one run.
 The directory reports go to when no `--out` is given, made if it is missing: the report of `run`,
 `health`, `growth`, `search`, `audit` and `contracts` (`heisenbench-report.json`, so the layers
 still write into one report), `time` (`heisenbench-time.json`), `prove`
-(`heisenbench-prove.json`) and `receipt` (`heisenbench-receipt.json`). `--out` wins over it.
+(`heisenbench-prove.json`), `receipt` (`heisenbench-receipt.json`) and `gate`
+(`heisenbench-gate.json` and `heisenbench-gate.md`). `--out` (and `--md` for `gate`) wins over it.
 
 #### `isolate`
 
@@ -533,6 +534,32 @@ on while the tree is read, and a detached process it starts after the last read 
 can survive. On Windows, the tree is killed with `taskkill /T`. A process whose parent
 exited before the limit tripped no longer hangs from the tree, and is reached only through its
 process group.
+
+#### `tests`
+
+`{ command: 'pnpm vitest run' }`: the project's tests, for `gate`. The command runs through the
+shell from the root, with `HEISENBENCH_RECORD` (a JSON file of the functions no bench ran,
+`module -> [paths]`) and `HEISENBENCH_RECORD_OUT` (a directory for sample files) set. A test
+config that reads them records those functions' inputs and outputs (the
+`heisenbench/coverage` recorder plugin, `heisenbench_record_plugin`), one sample file per test
+process. Without the key, only benches measure.
+
+#### `unmeasured`
+
+The measurement-source gate (`gate`): `sources`, globs of the files whose every function needs a
+measurement source (relative to the config's directory, like `benches`; a glob that matches
+nothing is an error), and `exempt`, the functions it leaves alone, each with a reason:
+
+```ts
+unmeasured: {
+	sources: ['src/**/*.ts'],
+	exempt: [{ id: 'src/boot.ts > start', reason: 'runs once at startup' }]
+}
+```
+
+An exemption's `id` is a function as reports name it, or its place without the shape hash
+(`src/lib.ts > total > reduce:0`), which covers every function there. It covers the functions
+nested in it too, unless `nested: false`. A reason is required.
 
 ## From code
 
@@ -597,6 +624,53 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
   the same `cache` directory can race (issue #42), as two CLI runs can.
 - `runBenches` stays as the low-level API: it counts in the calling process.
 
+### `gate`
+
+`gate` is the measurement-source gate in one call, and `heisenbench gate` is the same from the
+command line. It needs `unmeasured.sources` in the config (or the options).
+
+```ts
+import { gate } from 'heisenbench';
+
+const g = await gate({ root: 'packages/app', strict: true, base: 'origin/main' });
+if (!g.pass) console.log(g.markdown); // g.failures, g.new_unmeasured, ... as the JSON report
+```
+
+- Its steps, one after another, each in a process of its own: count the benches (`run`, with the
+  config's `benches`, `isolate` and `limits.run`), take stock of every function of the sources,
+  run `tests.command` with the recorder on for the functions no bench ran, replay what it
+  recorded (inputs that give the same output again measure the function), and take stock of the
+  base commit's sources. A step with nothing to do (no `benches`, no `tests`, nothing to record
+  or replay) is skipped.
+- The base is `base` (`--base`), else the merge base of HEAD and `origin/HEAD`. Each tree is
+  read with its own config. The base's files are chosen with the same globs, from the same
+  folder, as the tree's, outside the root too, whatever the current folder. A file git moved
+  (`git mv`, staged or committed) keeps its functions old. A submodule is left out of the base:
+  its functions read as new. A base that cannot be read (no git, a ref that names no commit, a
+  commit a shallow clone lacks, a file a partial clone lacks, a config that does not read) is
+  `unknown` with the reason: unmeasured functions are then `unknown_base`, never old, and the
+  gate fails. With nothing unmeasured, it passes.
+- It fails on a new function with no measurement source and no exemption, on a function with a
+  complexity contract and none, on a new file it cannot read, and on an unknown base. With
+  `strict` (`--strict`) it also fails on functions unmeasured on the base already, on
+  exemptions that name no function, on bench cases that threw or counted differently on their
+  two runs (`stable: false`), on bench files that did not load, and on a test command that
+  failed or recorded nothing. An exemption whose function is measured now is listed (remove
+  it), never failed. So is an exemption in a file Heisenbench could not read
+  (`exemptions.unknown`): the gate cannot tell whether it is still needed.
+- It resolves with the report (schema `heisenbench-gate/1`) and its `markdown`, `pass: false`
+  included. `out` and `md` (`--out`, `--md`, else `heisenbench-gate.json` and `.md` in
+  `outDir`) get the report and the Markdown, each written whole or not at all.
+  `heisenbench gate` prints each step, then the Markdown, and exits 1 when the gate fails.
+- `onEvent` gets the `run` step's events, `output` from every step (the test command's too), and
+  `{ type: 'step', step, status: 'start' | 'done' }` around each step.
+- When the promise settles, every process the call started has ended, the test command's whole
+  tree among them. If `signal` aborts (or `limits.gate.timeoutMs` passes) between two steps, no
+  later step starts. If `signal` aborts before the promise settles, the running step's whole tree
+  is killed and the promise rejects with `ABORTED` (`LIMIT_EXCEEDED` for the limit, which counts
+  the whole call). Bound (formal/README.md, model 3): a process the test command starts detached
+  and leaves running when it exits by itself is not found.
+
 The CLI's `run` and `diff` are these functions: `heisenbench run` always counts in a child of its
 own, which writes to the terminal and reads stdin as before. That child takes every process it
 started with it when it ends, detached ones too, and ones its bench code starts in an `exit`
@@ -633,6 +707,7 @@ writes JSON; `diff` and a few others also write markdown.
 | `heisenbench audit <bench files>`                                                      | Times the cases at every growth size; names a price whose steps grow unlike the time.                                                          |
 | `heisenbench weights <app reports>` / `heisenbench coverage <app reports> --app <dir>` | Real-app weights per function; which functions the app scenarios reached.                                                                      |
 | `heisenbench weights import <profiles>`                                                | Weights of real traffic from production profiles; `diff --weights` then ranks findings by CPU time per day.                                    |
+| `heisenbench gate [--strict] [--base <ref>]`                                           | The measurement-source gate in one command: benches, sources, a recorded test run, replay, the base commit; exit 1 when it fails.              |
 | `heisenbench inventory`, `heisenbench replay`, `heisenbench unmeasured`                | The measurement-source gate: every function, what measures it, and a failure for new ones that nothing measures.                               |
 | `heisenbench calibrate prices\|points\|agree\|weights`                                 | Fit built-in prices and step-to-time weights on a quiet machine, and check that two calibrations agree.                                        |
 | `heisenbench verify`                                                                   | Run every planted case of every layer and check Heisenbench flags exactly the planted ones.                                                    |

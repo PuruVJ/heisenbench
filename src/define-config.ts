@@ -16,6 +16,7 @@ export type ImportMetaEnv = Readonly<Record<string, EnvValue>>;
 export type Command =
 	| 'run'
 	| 'diff'
+	| 'gate'
 	| 'blame'
 	| 'upgrade'
 	| 'upstream'
@@ -51,6 +52,19 @@ export interface Limit {
 	 * file of `run` has this long.
 	 */
 	readonly timeoutMs: number;
+}
+
+/** A function the measurement-source gate leaves alone, and why. */
+export interface UnmeasuredExemption {
+	/**
+	 * The function's id as a report names it (`src/lib.ts > total`), or its place without the
+	 * shape hash (`src/lib.ts > total > reduce:0`), which covers every function there.
+	 */
+	readonly id: string;
+	/** Why nothing measures it. Required, and not blank. */
+	readonly reason: string;
+	/** `false`: the function alone, not the functions nested in it. Default true. */
+	readonly nested?: boolean;
 }
 
 /**
@@ -91,6 +105,20 @@ export interface HeisenbenchConfig {
 	readonly isolate?: 'file';
 	/** Per command, how long it may run. */
 	readonly limits?: Readonly<Partial<Record<Command, Limit>>>;
+	/**
+	 * The project's tests, for `gate`: `command` runs through the shell from the root, with
+	 * `HEISENBENCH_RECORD` (a JSON file of the functions to record, `module -> [paths]`) and
+	 * `HEISENBENCH_RECORD_OUT` (the directory for the sample files) set.
+	 */
+	readonly tests?: { readonly command: string };
+	/**
+	 * The measurement-source gate (`gate`): `sources`, globs of the files whose every function
+	 * needs a measurement source; `exempt`, the functions it leaves alone, each with a reason.
+	 */
+	readonly unmeasured?: {
+		readonly sources: readonly string[];
+		readonly exempt?: readonly UnmeasuredExemption[];
+	};
 }
 
 /** Types a `heisenbench.config.ts` default export; hands back what it is given. */
