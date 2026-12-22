@@ -18,6 +18,8 @@ node formal/run.ts --trace       # every expected failure's trace, state by stat
 - `MeasuringWindow.tla`: the code's steps, and the promises applied to them.
 - `ProcessShutdownPromise.tla` and `ProcessShutdown.tla`: the same pair for how `run` and `diff`
   end their processes (model 2).
+- `GateStepsPromise.tla` and `GateSteps.tla`: the same pair for how `gate` runs its steps one
+  after another (model 3).
 - `Planted.tla`: `Bug("name")`, how a check plants a bug.
 - `run.ts`: every check and what it must give.
 
@@ -455,3 +457,56 @@ where a check names them: that outcome is reached, so what holds there is not va
 - The watch thread is one step after the caller goes. In the code it polls every 200 ms.
 - One call. Concurrent calls each own their child and do not share processes. Their shared
   files (`out`, `cache`) can race (issue #42); the model does not see files.
+
+## Model 3: how `gate` runs its steps
+
+The code: `src/api/gate.ts` (`gate`, its `step` helper) over `src/api/launch.ts` (`start_child`,
+which also starts the shell of `tests.command`).
+
+The design, as the model runs it:
+
+1. The steps run one after another (count the benches, take stock, the test command, replay,
+   take stock of the base). Each is one process: a child of the CLI, or the shell that runs
+   `tests.command`. Each is started detached, so it leads a process group of its own.
+2. Before a step starts, the call checks its stop signal: the caller's `signal`, or the limit's
+   timer, which aborts the same signal (`Begin`). Once it has stopped, no step starts.
+3. A stop kills the running step's whole tree, until the step's `exit` is seen (`Stop`).
+4. A CLI child kills every process below it when it ends by itself (model 2's `Final`). The test
+   command's shell does not (`End`).
+5. When the call sees a step's `exit`, it kills the step's group (`ExitSeen`): a test runner's
+   workers are in it.
+6. A step is over on `close`, after that group kill, never on `exit` (`Close`). Only then can
+   the next one start.
+7. The promise settles once no step runs: rejected after a stop, else with the report
+   (`Settle`).
+
+### Properties
+
+| Property       | Promise (quoted in `GateStepsPromise.tla`)                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `NoLateStep`   | README: "If `signal` aborts (or `limits.gate.timeoutMs` passes) between two steps, no later step starts."               |
+| `Gone`         | README: "When the promise settles, every process the call started has ended, the test command's whole tree among them." |
+| `StopRejectsP` | README: "If `signal` aborts before the promise settles ... the promise rejects with `ABORTED`."                         |
+
+`NeverResult` and `NeverAborted` must each fail: both outcomes are reached.
+
+### Planted bugs
+
+| Bug                | The broken design                                             | Fails        |
+| ------------------ | ------------------------------------------------------------- | ------------ |
+| `no_stop_check`    | the next step starts without checking the stop signal         | `NoLateStep` |
+| `kill_leader_only` | a stop kills the step's own process, not its tree             | `Gone`       |
+| `no_group_kill`    | the call does not kill a step's group when it sees its `exit` | `Gone`       |
+| `settle_on_exit`   | a step is over on `exit`, before its group is killed          | `Gone`       |
+
+### Bounds, and what they cannot see
+
+- A process the test command starts detached (a group of its own) and leaves running when it
+  exits by itself is in no tree and no group the call reaches, so it outlives the call (check
+  `gate steps bound`). A stop while the test command still runs does reach it: it is in the
+  tree.
+- One step's own end (exit listeners, a crash, the caller going away) is model 2, not repeated.
+  So are its bounds (#43).
+- The git commands that read the base run to their end in the calling process, between steps.
+  They start no process that outlives them and are not modelled.
+- Three steps, two kinds. More steps repeat the same rules.
