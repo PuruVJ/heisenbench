@@ -13,6 +13,15 @@ import type { Check } from './types.ts';
  * significant in their direction, everything else "same". The step counts must agree with the
  * verdicts (more steps where it got slower, none changed where nothing did).
  *
+ * The verdict checked is CPU per call, on a CPU clock the key's code owns: its bench file replaces
+ * `process.cpuUsage` with a counter that each loop turn adds a microsecond to. Every round then
+ * reads exactly what the code does, so the verdicts hang on the layer (turns, fresh copies,
+ * batching, the rule, confirming rounds), not on the machine's load. Wall-time p50 is not: on a
+ * loaded runner the rounds of one side spread wider than a fourfold gap, and the rule rightly says
+ * "same" (#104: `work same (p50 +309%)`). So p50 is shown and held to one thing a loaded machine
+ * cannot excuse: it never calls a planted change the other way. A CPU per call too small to read
+ * (unjudged) fails the case, never passes as "same".
+ *
  * Seven rounds: two sets of seven samples fall fully apart by chance with probability
  * 2 / C(14, 7) = 0.06%, before the rule also asks for a gap above the spread and the 3% floor.
  */
@@ -76,15 +85,30 @@ export function time_checks(): Check[] {
 					let pass = t.errors.length === 0;
 					for (const [c, want] of Object.entries(e.time)) {
 						const tc = t.cases.find((x) => x.name === c);
-						const v = tc?.verdicts.p50_ns;
-						const verdict: Verdict = v?.regressed ? 'slower' : v?.improved ? 'faster' : 'same';
+						const cpu = tc?.verdicts.cpu_ns;
+						const p50 = tc?.verdicts.p50_ns;
+						const of = (v: typeof cpu): Verdict | 'unjudged' =>
+							!v || v.unjudged
+								? 'unjudged'
+								: v.regressed
+									? 'slower'
+									: v.improved
+										? 'faster'
+										: 'same';
+						const verdict = of(cpu);
+						const wall = of(p50);
 						const bs = b.cases.find((x) => x.name === c)?.totals.steps ?? NaN;
 						const ps = pr.cases.find((x) => x.name === c)?.totals.steps ?? NaN;
 						const steps: Verdict = ps > bs ? 'slower' : ps < bs ? 'faster' : 'same';
-						const pct = v ? ((v.pr - v.base) / v.base) * 100 : NaN;
+						const pct = (v: typeof cpu) => {
+							const x = v && !v.unjudged ? ((v.pr - v.base) / v.base) * 100 : NaN;
+							return `${x > 0 ? '+' : ''}${x.toFixed(0)}%`;
+						};
 						got[c] =
-							`${verdict} (p50 ${pct > 0 ? '+' : ''}${pct.toFixed(0)}%, steps ${steps === 'same' ? '=' : steps === 'slower' ? 'up' : 'down'})`;
-						if (verdict !== want || steps !== want) pass = false;
+							`${verdict} (CPU/op ${pct(cpu)}, p50 ${pct(p50)} ${wall}, steps ${steps === 'same' ? '=' : steps === 'slower' ? 'up' : 'down'})`;
+						const backwards =
+							(want === 'slower' && wall === 'faster') || (want === 'faster' && wall === 'slower');
+						if (verdict !== want || steps !== want || backwards) pass = false;
 					}
 					return { pass, got: show(got) };
 				}
