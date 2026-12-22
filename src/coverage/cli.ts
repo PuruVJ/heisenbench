@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import type { Report } from '../report.ts';
 import { git_diff } from '../diff/git.ts';
 import { UsageError } from '../usage.ts';
-import { send_result } from '../api/channel.ts';
+import { channel_open, send_result } from '../api/channel.ts';
 import {
 	bench_reached,
 	gate,
@@ -78,7 +78,10 @@ export async function coverage_command(
 			const t = record_targets(inv, bench_reached(reports_of(flags)));
 			writeFileSync(targets, JSON.stringify(t, null, '\t') + '\n');
 			const n = Object.values(t).reduce((s, l) => s + l.length, 0);
-			console.log(`${n} functions no bench ran -> ${targets}`);
+			// @why a child of gate writes its targets to a scratch path that differs on every run;
+			// gate's output names no path (test: gate-api.test.ts › heisenbench gate: the same tree
+			// gives the same stdout and the same report in two fresh processes)
+			console.log(`${n} functions no bench ran${channel_open() ? '' : ` -> ${targets}`}`);
 		}
 		// a child of gate: its files are written whole (formal Result)
 		send_result();

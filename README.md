@@ -643,9 +643,13 @@ if (!g.pass) console.log(g.markdown); // g.failures, g.new_unmeasured, ... as th
   base commit's sources. A step with nothing to do (no `benches`, no `tests`, nothing to record
   or replay) is skipped.
 - The base is `base` (`--base`), else the merge base of HEAD and `origin/HEAD`. Each tree is
-  read with its own config. A base that cannot be read (no git, a ref that names no commit, a
-  commit a shallow clone lacks) is `unknown` with the reason: unmeasured functions are then
-  `unknown_base`, never old, and the gate fails. With nothing unmeasured, it passes.
+  read with its own config. The base's files are chosen with the same globs, from the same
+  folder, as the tree's, outside the root too, whatever the current folder. A file git moved
+  (`git mv`, staged or committed) keeps its functions old. A submodule is left out of the base:
+  its functions read as new. A base that cannot be read (no git, a ref that names no commit, a
+  commit a shallow clone lacks, a file a partial clone lacks, a config that does not read) is
+  `unknown` with the reason: unmeasured functions are then `unknown_base`, never old, and the
+  gate fails. With nothing unmeasured, it passes.
 - It fails on a new function with no measurement source and no exemption, on a function with a
   complexity contract and none, on a new file it cannot read, and on an unknown base. With
   `strict` (`--strict`) it also fails on functions unmeasured on the base already, on

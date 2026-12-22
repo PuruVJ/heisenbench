@@ -1126,7 +1126,7 @@ CHECKS.push(
 		fails: []
 	},
 	{
-		name: 'gate steps planted no_stop_check: the next step starts after a stop',
+		name: 'gate steps planted no_stop_check: start_child spawns a step after a stop in its start event',
 		model: 'GateSteps',
 		constants: steps(GATE_STEPS, ['g'], { bugs: ['no_stop_check'] }),
 		holds: [],

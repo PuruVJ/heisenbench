@@ -1,6 +1,6 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, matchesGlob, relative, sep } from 'node:path';
+import { join, matchesGlob, posix, relative, sep } from 'node:path';
 import { CONFIG_FILE } from '../config.ts';
 import { canonical_path } from '../canonical.ts';
 
@@ -26,14 +26,6 @@ export interface Repo {
 	/** `root` relative to it, with `/` ('' at the top). */
 	readonly prefix: string;
 }
-
-const git = (cwd: string, args: readonly string[]): string =>
-	execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
-		cwd,
-		encoding: 'utf8',
-		maxBuffer: 1 << 28,
-		stdio: ['ignore', 'pipe', 'pipe']
-	});
 
 /** The output of `git args`, or null when it fails (or git is not there). */
 const try_git = (cwd: string, args: readonly string[]): string | null => {
@@ -100,11 +92,33 @@ export function source_match(path: string, globs: readonly string[]): boolean {
 	return globs.some((g) => matchesGlob(path, g));
 }
 
+/** What {@link write_base_tree} wrote, or why the base commit could not be read whole. */
+export type BaseTree =
+	| {
+			readonly status: 'read';
+			/** Where the root is in the written tree. */
+			readonly root: string;
+			/** The source files written (absolute), sorted. */
+			readonly files: string[];
+	  }
+	| { readonly status: 'unknown'; readonly reason: string };
+
+/** `path` (from the top, with `/`) as seen from `dir` (from the top too): never from the current folder. */
+const from_dir = (dir: string, path: string): string => posix.relative(`/${dir}`, `/${path}`);
+
 /**
- * The base commit's files under the root that match `globs` (relative to `globs_dir`, itself
- * relative to the root), and every `heisenbench.config.ts` from the root up to the top level,
- * written under `dir` as they are in the repository. Returns the base root (where the root is in
- * `dir`) and the files written there.
+ * The base commit's source files and configs, written under `dir` as they are in the repository.
+ *
+ * The files are those whose path from `globs_dir` matches `globs`, anywhere in the repository:
+ * the same folder and the same globs the tree's sources are found with (gate.ts), so a file
+ * outside the root is read on both sides alike. `globs_dir` is from the top, with `/`, so the
+ * choice does not depend on the current folder. The configs are every `heisenbench.config.ts`
+ * from the root up to the top, so the base is read with its own config.
+ *
+ * A submodule entry (a commit in the tree, mode 160000) is left out on purpose: its files are in
+ * another repository, which this clone may not have. A function in it reads as new, never old.
+ * A file whose blob this clone lacks (a partial clone) makes the whole base `unknown`, with the
+ * reason: never a silent pass.
  *
  * `dir` gets an empty `.git`, so a config search there stops at its top as it does in the
  * repository (config.ts find_config).
@@ -115,58 +129,62 @@ export function write_base_tree(
 	globs: readonly string[],
 	globs_dir: string,
 	dir: string
-): { root: string; files: string[] } {
+): BaseTree {
 	mkdirSync(join(dir, '.git'), { recursive: true });
 	const root = join(dir, ...(repo.prefix === '' ? [] : repo.prefix.split('/')));
-	const listed = git(repo.top, [
+	const listing = try_git(repo.top, [
 		'ls-tree',
 		'-r',
 		'-z',
-		'--name-only',
+		'--full-tree',
 		'--end-of-options',
-		sha,
-		'--',
-		repo.prefix === '' ? '.' : repo.prefix
-	])
-		.split('\0')
-		.filter(Boolean);
-	const under = (p: string): string => (repo.prefix === '' ? p : p.slice(repo.prefix.length + 1));
+		sha
+	]);
+	if (listing === null)
+		return { status: 'unknown', reason: `the tree of ${sha.slice(0, 12)} could not be listed` };
+	const configs = new Set<string>();
+	const parts = repo.prefix === '' ? [] : repo.prefix.split('/');
+	for (let i = parts.length; i >= 0; i--)
+		configs.add([...parts.slice(0, i), CONFIG_FILE].join('/'));
 	const files: string[] = [];
 	const wanted: string[] = [];
-	for (const p of listed) {
-		const rel = under(p);
-		const from_globs = relative(globs_dir, rel).split(sep).join('/');
-		if (source_match(from_globs, globs)) {
+	for (const entry of listing.split('\0')) {
+		if (entry === '') continue;
+		// `<mode> <type> <object>\t<path>`
+		const tab = entry.indexOf('\t');
+		const type = entry.slice(0, tab).split(' ')[1];
+		const p = entry.slice(tab + 1);
+		// @why a submodule's files are another repository's (test: gate-api.test.ts › gate: a base with a submodule is read without it; ...)
+		if (type !== 'blob') continue;
+		if (configs.has(p)) wanted.push(p);
+		else if (source_match(from_dir(globs_dir, p), globs)) {
 			wanted.push(p);
-			files.push(join(root, ...rel.split('/')));
+			files.push(join(dir, ...p.split('/')));
 		}
 	}
-	// configs from the root up to the top level (the search stops at the top's .git)
-	const parts = repo.prefix === '' ? [] : repo.prefix.split('/');
-	for (let i = parts.length; i >= 0; i--) {
-		const p = [...parts.slice(0, i), CONFIG_FILE].join('/');
-		if (exists_at(repo, sha, p)) wanted.push(p);
-	}
 	for (const p of wanted) {
-		const text = execFileSync('git', ['cat-file', 'blob', `${sha}:${p}`], {
+		const r = spawnSync('git', ['cat-file', 'blob', `${sha}:${p}`], {
 			cwd: repo.top,
 			maxBuffer: 1 << 28,
 			stdio: ['ignore', 'pipe', 'pipe']
 		});
+		if (r.status !== 0)
+			return {
+				status: 'unknown',
+				reason: `${p} at ${sha.slice(0, 12)} could not be read (${String(r.stderr).trim().split('\n')[0] || 'git cat-file failed'}; a partial clone? fetch it)`
+			};
 		const to = join(dir, ...p.split('/'));
 		mkdirSync(join(to, '..'), { recursive: true });
-		writeFileSync(to, text);
+		writeFileSync(to, r.stdout);
 	}
 	files.sort();
-	return { root, files };
+	return { status: 'read', root, files };
 }
 
-const exists_at = (repo: Repo, sha: string, path: string): boolean =>
-	try_git(repo.top, ['cat-file', '-e', `${sha}:${path}`]) !== null;
-
 /**
- * Files the working tree moved since `sha` (git rename detection), as module ids: base module ->
- * tree module, for files under the root.
+ * Files the working tree moved since `sha` (git rename detection, staged moves included), as
+ * module ids: base module -> tree module. A module id is the path from the root, `../` and all
+ * for a file outside it, as the inventory names it.
  */
 export function renames_since(repo: Repo, sha: string): Map<string, string> {
 	const out = new Map<string, string>();
@@ -181,17 +199,14 @@ export function renames_since(repo: Repo, sha: string): Map<string, string> {
 	]);
 	if (text === null) return out;
 	const parts = text.split('\0');
-	const under = (p: string): string | null => {
-		if (repo.prefix === '') return p;
-		return p.startsWith(repo.prefix + '/') ? p.slice(repo.prefix.length + 1) : null;
-	};
+	const under = (p: string): string => from_dir(repo.prefix, p);
 	for (let i = 0; i < parts.length;) {
 		const status = parts[i];
 		if (status === '') break;
 		if (status.startsWith('R') || status.startsWith('C')) {
 			const from = under(parts[i + 1]);
 			const to = under(parts[i + 2]);
-			if (status.startsWith('R') && from !== null && to !== null && from !== to) out.set(from, to);
+			if (status.startsWith('R') && from !== to) out.set(from, to);
 			i += 3;
 		} else i += 2;
 	}

@@ -16,7 +16,8 @@ import type { FoundConfig, HeisenbenchConfig } from '../config.ts';
 import { write_json } from '../json-out.ts';
 import type { Report } from '../report.ts';
 import { base_commit, renames_since, repo_of, write_base_tree } from '../coverage/base.ts';
-import type { BaseCommit } from '../coverage/base.ts';
+import type { BaseCommit, BaseTree, Repo } from '../coverage/base.ts';
+import { canonical_path } from '../canonical.ts';
 import { bench_reached, gate as gate_of, measurement_sources } from '../coverage/gate.ts';
 import type { SourceInventory } from '../coverage/gate.ts';
 import {
@@ -153,12 +154,17 @@ export async function gate(options: GateCommandOptions = {}): Promise<GateOutput
 						)
 					: aborted(stop.signal.reason)
 				: null;
-		// formal Begin: no step starts once the call has stopped
+		// Each step: this check, the `start` event (the caller's code, which may stop the call), then
+		// start_child, whose own check and spawn run with nothing between them. That check is formal
+		// Begin; this one is formal Ready, and only saves the event (formal/GateSteps.tla).
 		const step = async <T>(name: GateStep, f: () => Promise<T>): Promise<T> => {
 			const s = stopped();
 			if (s) throw s;
 			event({ type: 'step', step: name, status: 'start' });
 			const r = await f();
+			// @why a step whose child was stopped resolves (done() returns on `aborted`); this check
+			// makes it reject before anything reads the files the child did not write (test:
+			// gate-api.test.ts › gate: an abort from onEvent when a step starts rejects with ABORTED, ...)
 			const after = stopped();
 			if (after) throw after;
 			event({ type: 'step', step: name, status: 'done' });
@@ -295,32 +301,42 @@ export async function gate(options: GateCommandOptions = {}): Promise<GateOutput
 
 		// base: the base commit's sources, taken stock of the same way
 		const repo = repo_of(call.root);
-		const commit: BaseCommit = base_commit(repo, options.base);
+		let commit: BaseCommit = base_commit(repo, options.base);
 		let base_inv: SourceInventory | null = null;
 		let renames = new Map<string, string>();
 		if (commit.status === 'read' && repo !== null) {
-			const dir = join(scratch, 'base');
-			const tree = write_base_tree(repo, commit.sha, call.source_globs, call.globs_dir, dir);
-			renames = renames_since(repo, commit.sha);
-			const base_inv_file = join(scratch, 'base-inventory.json');
-			if (tree.files.length === 0) base_inv = { functions: [], errors: [] };
+			const read = read_base(repo, commit, call, scratch);
+			if (read.status === 'unknown') commit = read;
 			else {
-				const base_list = join(scratch, 'base-sources.txt');
-				writeFileSync(base_list, tree.files.join('\n') + '\n');
-				const base_config = guard(() => find_config(tree.root));
-				await step('base', async () =>
-					done(
-						await child(
-							['inventory', `--list=${base_list}`, `--root=${tree.root}`, `--out=${base_inv_file}`],
-							base_config,
-							join(scratch, 'base-config.json')
-						),
-						'base'
-					)
-				);
-				base_inv = read_json<SourceInventory>(base_inv_file);
+				renames = renames_since(repo, commit.sha);
+				const { tree, config: base_config } = read;
+				const base_inv_file = join(scratch, 'base-inventory.json');
+				if (tree.files.length === 0) base_inv = { functions: [], errors: [] };
+				else {
+					const base_list = join(scratch, 'base-sources.txt');
+					writeFileSync(base_list, tree.files.join('\n') + '\n');
+					await step('base', async () =>
+						done(
+							await child(
+								[
+									'inventory',
+									`--list=${base_list}`,
+									`--root=${tree.root}`,
+									`--out=${base_inv_file}`
+								],
+								base_config,
+								join(scratch, 'base-config.json')
+							),
+							'base'
+						)
+					);
+					base_inv = read_json<SourceInventory>(base_inv_file);
+				}
 			}
 		}
+		// @why an onEvent throw (or an abort it makes) on the last step's `done` stops the call after
+		// every step's own check: formal Settle, a stop before the promise settles rejects (test:
+		// gate-api.test.ts › gate: a throw from onEvent after the last step rejects with ABORTED)
 		const s = stopped();
 		if (s) throw s;
 
@@ -374,8 +390,8 @@ interface Call {
 	/** The source files (absolute), sorted. */
 	readonly sources: string[];
 	readonly source_globs: readonly string[];
-	/** The directory the globs are from, relative to the root (`''`: the root). */
-	readonly globs_dir: string;
+	/** The directory the globs are from (absolute). */
+	readonly globs_from: string;
 	readonly exempt: NonNullable<NonNullable<HeisenbenchConfig['unmeasured']>['exempt']>;
 	readonly tests: string | null;
 	readonly out: string | null;
@@ -441,12 +457,47 @@ function prepare(options: GateCommandOptions): Call {
 		benches: (inline.benches ?? found?.benches) !== undefined,
 		sources,
 		source_globs: unmeasured.sources,
-		globs_dir: relative(root, dir).split(sep).join('/'),
+		globs_from: dir,
 		exempt: unmeasured.exempt ?? [],
 		tests: tests?.command ?? null,
 		out,
 		md
 	};
+}
+
+/**
+ * The base commit's tree written out and its config read, or why the base cannot be read: a file
+ * git cannot give (base.ts write_base_tree), or a config that does not read. The base's files are
+ * chosen with the tree's globs from the same folder, from the top of the repository.
+ */
+function read_base(
+	repo: Repo,
+	commit: Extract<BaseCommit, { status: 'read' }>,
+	call: Call,
+	scratch: string
+):
+	| { status: 'read'; tree: Extract<BaseTree, { status: 'read' }>; config: FoundConfig | null }
+	| Extract<BaseCommit, { status: 'unknown' }> {
+	const globs_dir = relative(repo.top, canonical_path(call.globs_from)).split(sep).join('/');
+	const tree = write_base_tree(
+		repo,
+		commit.sha,
+		call.source_globs,
+		globs_dir,
+		join(scratch, 'base')
+	);
+	if (tree.status === 'unknown') return { status: 'unknown', ref: commit.ref, reason: tree.reason };
+	try {
+		return { status: 'read', tree, config: find_config(tree.root) };
+	} catch (e) {
+		const m = (e as Error).message.replace(/^heisenbench: /, '');
+		const at = m.startsWith(join(scratch, 'base')) ? m.slice(join(scratch, 'base').length + 1) : m;
+		return {
+			status: 'unknown',
+			ref: commit.ref,
+			reason: `the base commit's config does not read: ${at.split(sep).join('/')}`
+		};
+	}
 }
 
 function check_options(o: GateCommandOptions): void {

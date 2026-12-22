@@ -468,8 +468,11 @@ The design, as the model runs it:
 1. The steps run one after another (count the benches, take stock, the test command, replay,
    take stock of the base). Each is one process: a child of the CLI, or the shell that runs
    `tests.command`. Each is started detached, so it leads a process group of its own.
-2. Before a step starts, the call checks its stop signal: the caller's `signal`, or the limit's
-   timer, which aborts the same signal (`Begin`). Once it has stopped, no step starts.
+2. Before a step starts, the call checks its stop signal (the caller's `signal`, or the limit's
+   timer, which aborts the same signal), then sends the step's `start` event (`Ready`). That
+   event is the caller's own code, and it may stop the call. Then `start_child` checks the signal
+   again and spawns the step, with nothing between the two (`Begin`). Once the call has stopped,
+   no step starts: `Begin`'s check is the one that holds.
 3. A stop kills the running step's whole tree, until the step's `exit` is seen (`Stop`).
 4. A CLI child kills every process below it when it ends by itself (model 2's `Final`). The test
    command's shell does not (`End`).
@@ -494,7 +497,7 @@ The design, as the model runs it:
 
 | Bug                | The broken design                                             | Fails        |
 | ------------------ | ------------------------------------------------------------- | ------------ |
-| `no_stop_check`    | the next step starts without checking the stop signal         | `NoLateStep` |
+| `no_stop_check`    | `start_child` spawns a step without checking the stop signal  | `NoLateStep` |
 | `kill_leader_only` | a stop kills the step's own process, not its tree             | `Gone`       |
 | `no_group_kill`    | the call does not kill a step's group when it sees its `exit` | `Gone`       |
 | `settle_on_exit`   | a step is over on `exit`, before its group is killed          | `Gone`       |

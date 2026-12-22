@@ -106,6 +106,9 @@ export type ChildEnd =
 
 /** Start the CLI as a child (see the top of this file). Resolves once its whole tree is gone. */
 export function start_child(o: ChildOptions): Promise<ChildEnd> {
+	// formal/GateSteps.tla Begin: this check and the spawn below run with nothing between them, so
+	// a stop that came before (in gate's `start` event, say) starts no step (test: gate-api.test.ts
+	// › gate: an abort from onEvent when the tests step starts keeps the test command from starting)
 	if (o.signal?.aborted) return Promise.resolve({ outcome: 'aborted', reason: o.signal.reason });
 	return new Promise((resolve) => {
 		const child = track(
