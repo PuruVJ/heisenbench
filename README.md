@@ -619,9 +619,10 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
 - File descriptor 3 is the child's channel to the caller. A bench that writes on fd 3 writes on
   that channel, not on a file of its own: a line that is not a message fails the call
   (`FAILED`; `heisenbench run` prints the same message and exits 1), and a well-formed message
-  written there is not seen as forged. With `isolate: 'file'`, the file whose process wrote the
-  line is a load error in the report, whatever it counted is left out, and the other files still
-  count.
+  written there is not seen as forged. Without `isolate`, which file wrote the line is not known,
+  so the report is not kept: `out` is left as it was before the call. With `isolate: 'file'`, the
+  file whose process wrote the line is a load error in the report, whatever it counted is left
+  out, and the other files still count.
 - Calls may run at once: each has its own processes. Two calls that write the same `out` or use
   the same `cache` directory can race (issue #42), as two CLI runs can.
 - `runBenches` stays as the low-level API: it counts in the calling process.

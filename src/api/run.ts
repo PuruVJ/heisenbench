@@ -157,13 +157,28 @@ export async function run_command(options: RunCommandOptions, mode: CallMode): P
 		let r: RunOutcome;
 		if (call.isolate) r = await isolated(call, common, mode, say);
 		else {
+			// what was at out before, put back if the child writes a bad line on the channel
+			const kept = join(scratch, 'before');
+			const had = !call.scratch_out && existsSync(call.out) && statSync(call.out).isFile();
+			if (had) copyFileSync(call.out, kept, constants.COPYFILE_FICLONE);
 			const end = await start_child({
 				...common,
 				args: ['run', ...call.files, ...call.flags, `--out=${call.out}`].concat(
 					options.append ? ['--append'] : []
 				)
 			});
+			if (end.outcome === 'bad_channel' && !call.scratch_out) {
+				if (had) copyFileSync(kept, call.out);
+				else rmSync(call.out, { force: true });
+			}
+			const not_kept = (): void => {
+				if (end.outcome === 'bad_channel' && !call.scratch_out)
+					say('stderr', `heisenbench run: ${call.out} ${KEPT_NOT}`);
+			};
+			// after the line that says why, on the CLI; before the rejection, for a caller
+			if (!mode.cli) not_kept();
 			r = mode.cli ? cli_outcome(end, call, say) : { code: 0, report: api_result(end, call) };
+			if (mode.cli) not_kept();
 		}
 		// formal AbortRejects: an abort (or an onEvent throw) before the promise settles rejects,
 		// even one that came after the last child ended
@@ -382,6 +397,17 @@ function cli_outcome(
  * @why Its exit code alone made `heisenbench run` end 0 with nothing said (test: api.test.ts ›
  * a line on the channel that is not a message is told and fails the command).
  */
+/**
+ * Without isolate, a bad channel line cannot be put on one file: the report the child wrote
+ * is not kept, so no file at `out` reads as a clean run (isolate makes it a load error instead).
+ *
+ * @why The child wrote its report as if nothing broke, and only the exit code and stderr said
+ * otherwise (test: api.test.ts › heisenbench run without isolate: after a line on fd 3, out is
+ * left as it was before the run, never a report that looks clean).
+ */
+const KEPT_NOT =
+	"is left as it was before this run: its process wrote on the channel, and which bench file did is not known (with isolate: 'file' that file is a load error and the rest are kept)";
+
 function told_bad_channel(
 	end: Extract<ChildEnd, { outcome: 'bad_channel' }>,
 	say: (s: 'stdout' | 'stderr', l: string) => void
