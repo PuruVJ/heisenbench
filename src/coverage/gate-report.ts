@@ -78,6 +78,12 @@ export interface GateReport {
 	/** Each reason it fails, with how many things it counts, in {@link FAILURE_KINDS} order. */
 	readonly failures: ReadonlyArray<{ readonly kind: GateFailureKind; readonly count: number }>;
 	readonly base: GateBase;
+	/**
+	 * The submodules (paths from the repository's top) that held files the sources match. Neither
+	 * tree reads a file in a submodule: its functions are another repository's, so they are not
+	 * counted here at all.
+	 */
+	readonly skipped_submodules: readonly string[];
 	/** Functions of the sources. */
 	readonly functions: number;
 	/** Of those, measured: a bench ran them, or the tests ran them with inputs that replay. */
@@ -136,6 +142,7 @@ export function gate_report(o: {
 	g: GateResult;
 	all: readonly MeasuredFunction[];
 	base: GateBase;
+	skipped_submodules: readonly string[];
 	strict: boolean;
 	cases: GateReport['cases'];
 	tests: GateTests;
@@ -170,6 +177,7 @@ export function gate_report(o: {
 		strict: o.strict,
 		failures,
 		base: o.base,
+		skipped_submodules: o.skipped_submodules,
 		functions: o.g.functions,
 		measured: o.g.measured,
 		new_unmeasured: o.g.new_unmeasured,
@@ -228,6 +236,12 @@ export function render_gate_report(r: GateReport, o: { top?: number } = {}): str
 			? `Base: ${code(r.base.ref ?? '')} at ${code(r.base.sha!.slice(0, 12))}.`
 			: `Base: unknown (${cell(r.base.reason ?? '')}), so new functions cannot be told from old ones.`,
 		'',
+		...(r.skipped_submodules.length > 0
+			? [
+					`Left out of both trees: the submodule${s(r.skipped_submodules.length)} ${r.skipped_submodules.map((p) => code(p)).join(', ')} (another repository's code).`,
+					''
+				]
+			: []),
 		r.tests.command === null
 			? 'Tests: no `tests.command` in the config, so only benches measure.'
 			: r.tests.status === 'not run'
