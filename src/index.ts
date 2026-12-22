@@ -36,9 +36,10 @@ export { GATE_SCHEMA } from './coverage/gate-report.ts';
 export type { GateBase, GateFailureKind, GateReport, GateTests } from './coverage/gate-report.ts';
 export { pr } from './api/pr.ts';
 export type { PrCommandOptions, PrEvent, PrLayerName, PrOutput, PrStep } from './api/pr.ts';
-export { PR_SCHEMA } from './pr/result.ts';
+export { DIFF_SCHEMA, PR_SCHEMA } from './pr/result.ts';
 export type {
 	PrBase,
+	PrDiff,
 	PrHead,
 	PrLayer,
 	PrResult,

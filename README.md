@@ -713,14 +713,21 @@ const r = await pr({ root: 'packages/app', base: 'origin/main', out: 'heisenbenc
   ref or index change. `--base-dir` uses a checkout of the merge base that is already installed.
 - Each tree written from git is installed first: `pr.install` from the config, run in the folder
   of the nearest lockfile, or the lockfile's own command (`pnpm install --frozen-lockfile
-  --prefer-offline`, `npm ci`, `yarn install --immutable`); no lockfile, no install. A failed
-  install leaves that side's files `failed`, never counted.
+  --prefer-offline`, `npm ci`, `yarn install --frozen-lockfile` for yarn 1 and `yarn install
+  --immutable` for yarn 2 and later, `bun install --frozen-lockfile`); no lockfile, no install. A
+  failed install leaves that side's files `failed`, never counted. git's repository variables
+  (`GIT_DIR`, `GIT_INDEX_FILE`, ..., as a git hook sets them) are left out of every git call, install
+  and count in the trees, and no git hook runs there.
 - Each side reads its own commit's config for its bench files and `limits.run`. The options' config
   keys replace the config's on both sides. `limits.pr` and `pr.install` come from the working
   tree's config.
 - Writes `result.json` (schema `heisenbench-pr/1`), `section.md`, and the two sides' merged
-  reports `base.json` and `head.json` into `out` (the CLI's default is `heisenbench-pr`; with the
-  config's `outDir`, `<outDir>/heisenbench-pr`). `heisenbench pr` prints each step, then the
+  reports `base.json` and `head.json` into `out`; without `out`, `pr()` writes nothing. The CLI's
+  default is `heisenbench-pr` in the `outDir` of the config at `--root`, else in the root.
+  `result.json`'s `diff` is what `heisenbench diff --json` gives, with a schema of its own
+  (`schema: 'heisenbench-diff/1'`, `DIFF_SCHEMA`), so it can change version without
+  `heisenbench-pr/1` changing. The temp folder with the trees is removed when the call settles,
+  and when the CLI is stopped with Ctrl-C or SIGTERM. `heisenbench pr` prints each step, then the
   section, and exits 0 when every picked file was counted on both sides, 1 when one was not (or
   the call failed), and 2 on bad options or config.
 - First, `affected` reads the two commits. When it saw the whole change (`complete`), only the

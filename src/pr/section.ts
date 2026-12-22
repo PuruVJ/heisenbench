@@ -77,7 +77,13 @@ export interface Section {
 
 function clip(s: string, n: number): string {
 	const one = s.replace(/\s+/g, ' ').trim();
-	return one.length > n ? `${one.slice(0, n - 3)}...` : one;
+	if (one.length <= n) return one;
+	// @why never half of a surrogate pair (an emoji): a lone one is not valid text
+	// (test: pr-section.test.ts › a long name is clipped between characters, never inside an emoji)
+	let end = n - 3;
+	const last = one.charCodeAt(end - 1);
+	if (last >= 0xd800 && last <= 0xdbff) end--;
+	return `${one.slice(0, end)}...`;
 }
 
 function short(sha: string): string {

@@ -10,18 +10,17 @@ import { ConfigError } from '../usage.ts';
 import { job_end, merge_side } from '../pr/merge.ts';
 import type { FileEnd, JobEnd, RunEnd, Side } from '../pr/merge.ts';
 import { run_pool } from '../pr/pool.ts';
-import { PR_SCHEMA, sorted_files, write_out } from '../pr/result.ts';
-import type { PrBase, PrHead, PrLayer, PrResult, PrSelection } from '../pr/result.ts';
+import { DIFF_SCHEMA, PR_SCHEMA, complete, sorted_files, write_out } from '../pr/result.ts';
+import type { PrBase, PrDiff, PrHead, PrLayer, PrResult, PrSelection } from '../pr/result.ts';
 import { DEFAULT_MAX_CHARS, MIN_MAX_CHARS, render_section } from '../pr/section.ts';
 import { affected_files, select_benches } from '../pr/select.ts';
 import type { AffectedRun } from '../pr/select.ts';
-import { checkout_tree, dirty, git, pick_install } from '../pr/tree.ts';
+import { checkout_tree, dirty, git, git_env, pick_install } from '../pr/tree.ts';
 import { affected } from './affected.ts';
 import { diff } from './diff.ts';
-import type { DiffOutput } from './diff.ts';
 import { HeisenbenchError, code_of } from './errors.ts';
 import type { RunEvent } from './events.ts';
-import { start_child } from './launch.ts';
+import { on_process_exit, start_child } from './launch.ts';
 import { merge_inline, run_command } from './run.ts';
 
 /*
@@ -84,7 +83,7 @@ export interface PrCommandOptions extends HeisenbenchConfig {
 	readonly all?: boolean;
 	/** A checkout of the base commit, installed, to use as it is (`--base-dir`): its top folder. */
 	readonly baseDir?: string;
-	/** The folder to write result.json, section.md, base.json and head.json to (`--out`). */
+	/** The folder to write result.json, section.md, base.json and head.json to (`--out`). Without it, nothing is written (the config's `outDir` is the CLI's default, not this one's). */
 	readonly out?: string;
 	/** The most characters section.md may have (`--max-chars`). Default 60,000; at least 5,000. */
 	readonly maxChars?: number;
@@ -156,6 +155,9 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 		}
 	};
 	const scratch = mkdtempSync(join(tmpdir(), 'heisenbench-pr-'));
+	// @why the CLI's Ctrl-C exits from its handler (proc.ts), past the finally below; the trees
+	// and their installs go too (test: pr-api.test.ts › heisenbench pr: SIGTERM while a file counts leaves no temp folder)
+	const off_exit = on_process_exit(() => rmSync(scratch, { recursive: true, force: true }));
 	let limit_timer: NodeJS.Timeout | undefined;
 	let budget_timer: NodeJS.Timeout | undefined;
 	try {
@@ -308,7 +310,7 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 					const end = await start_child({
 						args: [],
 						shell: { command: how.command, cwd: how.cwd },
-						env: process.env,
+						env: git_env(),
 						stdio: 'pipe',
 						exec_argv: [],
 						signal: stop.signal,
@@ -394,7 +396,7 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 								signal,
 								onEvent: (e) => event({ ...e, side: job.side, file: job.file } as PrEvent)
 							},
-							{ cli: false }
+							{ cli: false, env: git_env() }
 						).then(
 							(r): RunEnd => ({ report: r.report! }),
 							(e: unknown): RunEnd => ({
@@ -422,7 +424,7 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 			const base_report = merge_side(job_ends.filter((e) => e.side === 'base'));
 			const head_report = merge_side(job_ends.filter((e) => e.side === 'head'));
 			const files = sorted_files([...ends, ...job_ends.map(file_of)]);
-			let compared: Omit<DiffOutput, 'markdown'> | null = null;
+			let compared: PrDiff | null = null;
 			let blocks = null;
 			let no_diff: string | null = null;
 			if (base_report !== null && head_report !== null) {
@@ -433,7 +435,7 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 						head: head_sha,
 						signal: stop.signal
 					});
-					compared = d;
+					compared = { schema: DIFF_SCHEMA, ...d };
 					blocks = markdown_blocks(d as DiffResult);
 				} catch (e) {
 					throw stopped() ?? e;
@@ -445,9 +447,7 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 						: base_report === null && head_report === null
 							? 'no bench file was counted on either side'
 							: `the ${base_report === null ? 'base' : 'head'} side counted no bench file`;
-			const counted = files.every(
-				(f) => f.status === 'ok' || f.status === 'no-cases' || f.status === 'missing'
-			);
+			const counted = complete({ files });
 			const layers: PrLayer[] = [
 				{
 					layer: 'counts',
@@ -504,6 +504,7 @@ export async function pr(options: PrCommandOptions): Promise<PrOutput> {
 		outer?.removeEventListener('abort', forward);
 		// formal Remove: after the pool resolved, so no process reads the trees
 		rmSync(scratch, { recursive: true, force: true });
+		off_exit();
 	}
 }
 
@@ -546,12 +547,9 @@ function prepare(options: PrCommandOptions): Call {
 		if (is_config_key(k) && v !== undefined) given[k] = v;
 	const inline = guard(() => check_keys(given, 'pr options'), 'INVALID_OPTIONS');
 	const config = merge_inline(found, inline, root, 'pr options');
-	const out =
-		options.out !== undefined
-			? resolve(root, options.out)
-			: config?.outDir !== undefined
-				? join(config.outDir, 'heisenbench-pr')
-				: null;
+	// @why the API writes only where it is told: the config's outDir is the CLI's default
+	// (test: pr-api.test.ts › pr: without out it writes nothing, even with outDir in the config)
+	const out = options.out !== undefined ? resolve(root, options.out) : null;
 	return {
 		root,
 		top,

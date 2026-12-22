@@ -3,7 +3,7 @@ import './v8-flags.ts';
 import './warnings.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
 	exit_on_signals,
 	exit_when_idle,
@@ -247,8 +247,9 @@ async function cli_pr(flags: Map<string, string>, config: FoundConfig | null): P
 		return n;
 	};
 	const out = flags.get('out');
+	const root = resolve(flags.get('root') ?? '.');
 	const r = await pr({
-		root: flags.get('root'),
+		root,
 		base,
 		head: flags.get('head'),
 		layers: flags.get('layers')?.split(',') as Array<'counts'> | undefined,
@@ -256,12 +257,8 @@ async function cli_pr(flags: Map<string, string>, config: FoundConfig | null): P
 		budgetMs: num('budget-ms'),
 		all: flags.has('all') || undefined,
 		baseDir: flags.has('base-dir') ? resolve(flags.get('base-dir')!) : undefined,
-		out:
-			out !== undefined
-				? resolve(out)
-				: config?.outDir !== undefined
-					? undefined
-					: resolve('heisenbench-pr'),
+		// the config is the one at --root (main): its outDir, else heisenbench-pr in the root
+		out: out !== undefined ? resolve(out) : join(config?.outDir ?? root, 'heisenbench-pr'),
 		maxChars: num('max-chars'),
 		debug: flags.has('debug') || undefined,
 		onEvent: (e) => {

@@ -18,8 +18,17 @@ import type { FileEnd } from './merge.ts';
  * and no duration, so a run of counts gives the same bytes every time, whatever `jobs` is.
  */
 
-/** The schema of `result.json`. */
+/**
+ * The schema of `result.json`. It embeds a diff ({@link PrResult.diff}) that carries its own
+ * schema, {@link DIFF_SCHEMA}: the diff can change version without this one changing.
+ */
 export const PR_SCHEMA = 'heisenbench-pr/1';
+
+/** The schema of the diff `result.json` embeds: the object `heisenbench diff --json` writes. */
+export const DIFF_SCHEMA = 'heisenbench-diff/1';
+
+/** The diff in `result.json`: `heisenbench diff --json`'s object, with its schema. */
+export type PrDiff = { readonly schema: typeof DIFF_SCHEMA } & Omit<DiffOutput, 'markdown'>;
 
 /** The base tree, and how it was prepared. */
 export interface PrBase {
@@ -58,8 +67,8 @@ export interface PrHead {
 /** A bench file `pr` did not run, and why. */
 export interface PrSkipped {
 	readonly file: string;
-	/** What `affected` said: `unaffected` or `removed`. */
-	readonly state: string;
+	/** What `affected` said: only an unaffected bench file is left out (a removed one runs on the base). */
+	readonly state: 'unaffected';
 	readonly reason: string;
 }
 
@@ -103,8 +112,11 @@ export interface PrResult {
 	/** Every bench file run, once per side, sorted by file then side (base first). */
 	readonly files: readonly FileEnd[];
 	readonly layers: readonly PrLayer[];
-	/** What `heisenbench diff --json` gives for the two sides, or null when a side wrote no report. */
-	readonly diff: Omit<DiffOutput, 'markdown'> | null;
+	/**
+	 * What `heisenbench diff --json` gives for the two sides, with its own `schema`
+	 * ({@link DIFF_SCHEMA}), or null when a side wrote no report.
+	 */
+	readonly diff: PrDiff | null;
 	readonly section: PrSectionInfo;
 }
 
@@ -116,11 +128,17 @@ export function sorted_files(files: readonly FileEnd[]): FileEnd[] {
 	);
 }
 
+/**
+ * Whether a file on a side counted, or had nothing to count there (`missing`): `failed`,
+ * `stopped` and `budget` did not.
+ */
+export function file_counted(f: Pick<FileEnd, 'status'>): boolean {
+	return f.status === 'ok' || f.status === 'no-cases' || f.status === 'missing';
+}
+
 /** Whether every picked file was counted on both sides: else `pr` exits 1. */
-export function complete(r: PrResult): boolean {
-	return r.files.every(
-		(f) => f.status === 'ok' || f.status === 'no-cases' || f.status === 'missing'
-	);
+export function complete(r: Pick<PrResult, 'files'>): boolean {
+	return r.files.every(file_counted);
 }
 
 function write_text(path: string, text: string): void {

@@ -1,6 +1,7 @@
 import type { HeisenbenchErrorCode } from '../api/errors.ts';
 import { append_cases } from '../report-file.ts';
 import type { LoadError, Report } from '../report.ts';
+import { HeisenbenchError } from '../api/errors.ts';
 
 /*
  * How each job of `pr` (one bench file on one side) ends up in the result: its status, and its
@@ -103,8 +104,9 @@ export function merge_side(ends: readonly JobEnd[]): Report | null {
 		}
 		const next = append_cases(merged, e.report);
 		if (next === null)
-			throw new Error(
-				`heisenbench pr: ${e.side} ${e.file} was counted at another commit or with other prices than the files before it`
+			throw new HeisenbenchError(
+				'FAILED',
+				`heisenbench pr: ${e.side} ${e.file} was counted at another commit or with other prices than the files before it (a commit made while pr ran?)`
 			);
 		merged = next;
 	}
