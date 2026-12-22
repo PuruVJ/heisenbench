@@ -21,6 +21,19 @@ export { gate } from './api/gate.ts';
 export type { GateCommandOptions, GateEvent, GateOutput, GateStep } from './api/gate.ts';
 export { GATE_SCHEMA } from './coverage/gate-report.ts';
 export type { GateBase, GateFailureKind, GateReport, GateTests } from './coverage/gate-report.ts';
+export { pr } from './api/pr.ts';
+export type { PrCommandOptions, PrEvent, PrLayerName, PrOutput, PrStep } from './api/pr.ts';
+export { PR_SCHEMA } from './pr/result.ts';
+export type {
+	PrBase,
+	PrHead,
+	PrLayer,
+	PrResult,
+	PrSectionInfo,
+	PrSelection,
+	PrSkipped
+} from './pr/result.ts';
+export type { FileEnd as PrFile, FileStatus as PrFileStatus, Side as PrSide } from './pr/merge.ts';
 export { HeisenbenchError } from './api/errors.ts';
 export type { HeisenbenchErrorCode } from './api/errors.ts';
 export type { RunEvent } from './api/events.ts';

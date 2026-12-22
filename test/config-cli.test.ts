@@ -769,7 +769,7 @@ test('config: an unknown key fails every command with exit 2, naming the key; --
 		assert.equal(r.code, 2, args.join(' '));
 		assert.match(
 			r.err,
-			/unknown key bencehs \(known: alias, benches, cache, conditions, define, import, importMetaEnv, isolate, limits, outDir, tests, unmeasured\)/
+			/unknown key bencehs \(known: alias, benches, cache, conditions, define, import, importMetaEnv, isolate, limits, outDir, pr, tests, unmeasured\)/
 		);
 	}
 });

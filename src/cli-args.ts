@@ -37,6 +37,13 @@ Counting (the counting build)
                    that threw or were unstable, and a test command that failed or recorded nothing
       [--base ref]   default: the merge base of HEAD and origin/HEAD
       [--root dir] [--out gate.json] [--md gate.md]
+  heisenbench pr --base <ref>   a change counted in one call: the base tree written from git and
+                                installed, the bench files the change reaches counted on both
+                                sides, several at once, compared, and a section that fits a PR
+                                comment; exits 1 when a file was not counted on a side
+      [--head HEAD] [--root dir] [--layers counts] [--jobs n] [--budget-ms n] [--all]
+      [--base-dir dir]   a checkout of the merge base, installed: used as it is
+      [--out heisenbench-pr] [--max-chars 60000]
   heisenbench blame <base.json> <pr.json> --root <pr checkout>   the hunks that made each
                                  regressed case slower, by recounting the PR with hunks undone
       [--repo dir] [--base sha] [--head sha] [--filter text] [--paths files.txt] [--min-ratio 0.02]
@@ -262,6 +269,11 @@ export const SPECS: Record<Command, Spec> = {
 		files: true
 	},
 	gate: { values: ['root', 'base', 'out', 'md'], args: [0, 0], switches: ['strict'] },
+	pr: {
+		values: ['root', 'base', 'head', 'layers', 'jobs', 'budget-ms', 'base-dir', 'out', 'max-chars'],
+		args: [0, 0],
+		switches: ['all']
+	},
 	blame: {
 		values: [
 			'root',

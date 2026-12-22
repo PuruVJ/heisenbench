@@ -589,3 +589,7 @@ job's `start` event.
   the orders they can come in.
 - What the merge computes (the reports, the diff, the section) is checked by tests
   (`test/pr-merge.test.ts`, `test/pr-section.test.ts`), not here.
+- The steps before the pool (writing the trees from git, the installs) are steps like `gate`'s:
+  each checks the stop signal before it starts, and an install is one `start_child` with the stop
+  signal (model 3's pattern). They are not modelled again here; `test/pr-api.test.ts` checks that
+  a stop during them leaves no process and no temp folder.

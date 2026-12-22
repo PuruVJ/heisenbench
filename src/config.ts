@@ -49,6 +49,7 @@ const COMMANDS: Readonly<Record<Command, true>> = {
 	run: true,
 	diff: true,
 	gate: true,
+	pr: true,
 	blame: true,
 	upgrade: true,
 	upstream: true,
@@ -111,7 +112,17 @@ const CHECKS: {
 			throw new ConfigError(`heisenbench: ${where}: tests.command must be a command line`);
 		return { command: v.command };
 	},
-	unmeasured: (v, where) => check_unmeasured(v, where)
+	unmeasured: (v, where) => check_unmeasured(v, where),
+	pr: (v, where) => {
+		if (!is_object(v)) throw new ConfigError(`heisenbench: ${where}: pr must be an object`);
+		for (const k of Object.keys(v))
+			if (k !== 'install')
+				throw new ConfigError(`heisenbench: ${where}: pr: unknown key ${k} (known: install)`);
+		if (v.install === undefined) return {};
+		if (typeof v.install !== 'string' || v.install.trim() === '')
+			throw new ConfigError(`heisenbench: ${where}: pr.install must be a command line`);
+		return { install: v.install };
+	}
 };
 
 const KEYS: readonly string[] = Object.keys(CHECKS).sort();
@@ -345,6 +356,7 @@ export interface FoundConfig {
 	readonly tests?: HeisenbenchConfig['tests'];
 	/** `sources` as written, relative to `dir`. */
 	readonly unmeasured?: HeisenbenchConfig['unmeasured'];
+	readonly pr?: HeisenbenchConfig['pr'];
 }
 
 /** Whether an alias value names a path (resolved from the config's directory), not a package. */
@@ -416,7 +428,8 @@ function found(c: HeisenbenchConfig, dir: string): FoundConfig {
 		...(c.isolate !== undefined && { isolate: c.isolate }),
 		...(c.limits !== undefined && { limits: c.limits }),
 		...(c.tests !== undefined && { tests: c.tests }),
-		...(c.unmeasured !== undefined && { unmeasured: c.unmeasured })
+		...(c.unmeasured !== undefined && { unmeasured: c.unmeasured }),
+		...(c.pr !== undefined && { pr: c.pr })
 	};
 }
 

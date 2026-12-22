@@ -535,6 +535,17 @@ can survive. On Windows, the tree is killed with `taskkill /T`. A process whose 
 exited before the limit tripped no longer hangs from the tree, and is reached only through its
 process group.
 
+`limits.pr.timeoutMs` is the limit of a whole `pr` call. It runs in the process that called it:
+past the limit no bench file starts, the ones running are stopped, and the call fails with
+`LIMIT_EXCEEDED`. Each bench file `pr` runs has `limits.run.timeoutMs` from its own side's config,
+or 600000 ms without one.
+
+#### `pr`
+
+`{ install: 'pnpm install --offline' }`: the command `pr` runs in each tree it writes from git,
+through the shell, in the folder of the nearest lockfile (or the tree's top without one). Without
+the key, the lockfile picks the command.
+
 #### `tests`
 
 `{ command: 'pnpm vitest run' }`: the project's tests, for `gate`. The command runs through the
@@ -682,6 +693,33 @@ listener.
 call: it prepares the base tree, picks the bench files the change reaches, counts each one on both
 sides, several at once, and writes `result.json` and a `section.md` that fits in a PR comment.
 
+```ts
+import { pr } from 'heisenbench';
+
+const r = await pr({ root: 'packages/app', base: 'origin/main', out: 'heisenbench-pr' });
+// r.files: each bench file on each side, with its status; r.diff: what diff --json gives;
+// r.markdown: section.md
+```
+
+- The base is `merge-base(base, head)`. The head is the working tree as it is when `head` (default
+  `HEAD`) is its commit; `head.dirty` says it has changes not committed (the out folder aside).
+  Any other commit is written from git like the base. A tree written from git is a throwaway
+  repository in the temp folder that reads this one's objects: this repository gets no worktree,
+  ref or index change. `--base-dir` uses a checkout of the merge base that is already installed.
+- Each tree written from git is installed first: `pr.install` from the config, run in the folder
+  of the nearest lockfile, or the lockfile's own command (`pnpm install --frozen-lockfile
+  --prefer-offline`, `npm ci`, `yarn install --immutable`); no lockfile, no install. A failed
+  install leaves that side's files `failed`, never counted.
+- Each side reads its own commit's config for its bench files and `limits.run`. The options' config
+  keys replace the config's on both sides. `limits.pr` and `pr.install` come from the working
+  tree's config.
+- Writes `result.json` (schema `heisenbench-pr/1`), `section.md`, and the two sides' merged
+  reports `base.json` and `head.json` into `out` (the CLI's default is `heisenbench-pr`; with the
+  config's `outDir`, `<outDir>/heisenbench-pr`). `heisenbench pr` prints each step, then the
+  section, and exits 0 when every picked file was counted on both sides, 1 when one was not (or
+  the call failed), and 2 on bad options or config.
+- Until `affected` is in this build, every bench file runs (`selection.mode: 'all'`).
+
 - At most `jobs` bench files run at once (default: the cores less one). Each file on each side is
   a job in a child of its own, with `limits.run.timeoutMs` as its own limit (10 minutes when the
   config sets none). `--budget-ms` is how long the counting may take in all.
@@ -691,7 +729,8 @@ sides, several at once, and writes `result.json` and a `section.md` that fits in
   its limit passed and before anything stopped it. A file that was not counted is never a file
   with no change: it is listed in `section.md` and is a load error in its side's report.
 - The result is merged only after every file has ended, in the order of the files, never the
-  order they finished in. So `result.json` and both reports are the same bytes for any `jobs`.
+  order they finished in. So `result.json` and both reports are the same bytes for any `jobs`,
+  and a message that names a file in a tree written from git names it without the temp folder.
 - No bench file starts after `signal` aborts, after `limits.pr.timeoutMs` passes, or after the
   budget runs out.
 - When the promise settles, every process the call started has ended, and the base tree it wrote
@@ -738,6 +777,7 @@ writes JSON; `diff` and a few others also write markdown.
 | `heisenbench weights <app reports>` / `heisenbench coverage <app reports> --app <dir>` | Real-app weights per function; which functions the app scenarios reached.                                                                      |
 | `heisenbench weights import <profiles>`                                                | Weights of real traffic from production profiles; `diff --weights` then ranks findings by CPU time per day.                                    |
 | `heisenbench gate [--strict] [--base <ref>]`                                           | The measurement-source gate in one command: benches, sources, a recorded test run, replay, the base commit; exit 1 when it fails.              |
+| `heisenbench pr --base <ref>`                                                          | A change counted in one command: both trees, each bench file on both sides at once, compared; `section.md` capped to fit a PR comment.         |
 | `heisenbench inventory`, `heisenbench replay`, `heisenbench unmeasured`                | The measurement-source gate: every function, what measures it, and a failure for new ones that nothing measures.                               |
 | `heisenbench calibrate prices\|points\|agree\|weights`                                 | Fit built-in prices and step-to-time weights on a quiet machine, and check that two calibrations agree.                                        |
 | `heisenbench verify`                                                                   | Run every planted case of every layer and check Heisenbench flags exactly the planted ones.                                                    |

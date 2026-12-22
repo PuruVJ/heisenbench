@@ -97,6 +97,7 @@ async function main(argv: string[]): Promise<number> {
 	if (!CHANNEL && command === 'run') return cli_run(positional, flags);
 	if (!CHANNEL && command === 'diff') return cli_diff(positional, flags);
 	if (command === 'gate') return cli_gate(flags);
+	if (command === 'pr') return cli_pr(flags, config);
 	if (config !== null && SUPERVISED === undefined && !CHANNEL) {
 		const limit = config.limits?.[command];
 		if (limit !== undefined) return supervised_command(command, argv, config, limit);
@@ -199,6 +200,62 @@ async function cli_gate(flags: Map<string, string>): Promise<number> {
 	});
 	console.log(r.markdown);
 	return r.pass ? 0 : 1;
+}
+
+/** What `heisenbench pr` prints when each step starts. */
+const PR_STEPS = {
+	'head-tree': 'writing the head tree from git',
+	'base-tree': 'writing the base tree from git',
+	install: 'installing the trees written from git',
+	affected: 'finding the bench files the change reaches',
+	counts: 'counting the bench files on both sides',
+	merge: 'merging and comparing'
+} as const;
+
+/**
+ * `heisenbench pr`: {@link pr}, its steps and the install's output written here as they come,
+ * then its section. Writes the out folder (`heisenbench-pr`, or the config's outDir). Exits 1
+ * when a bench file was not counted on a side.
+ */
+async function cli_pr(flags: Map<string, string>, config: FoundConfig | null): Promise<number> {
+	const { pr } = await import('./api/pr.ts');
+	const { complete } = await import('./pr/result.ts');
+	const base = flags.get('base');
+	if (base === undefined)
+		throw new UsageError('pr needs --base, the branch or commit to compare with');
+	const num = (k: string): number | undefined => {
+		if (!flags.has(k)) return undefined;
+		const n = Number(flags.get(k));
+		if (!Number.isFinite(n)) throw new UsageError(`--${k} takes a number`);
+		return n;
+	};
+	const out = flags.get('out');
+	const r = await pr({
+		root: flags.get('root'),
+		base,
+		head: flags.get('head'),
+		layers: flags.get('layers')?.split(',') as Array<'counts'> | undefined,
+		jobs: num('jobs'),
+		budgetMs: num('budget-ms'),
+		all: flags.has('all') || undefined,
+		baseDir: flags.has('base-dir') ? resolve(flags.get('base-dir')!) : undefined,
+		out:
+			out !== undefined
+				? resolve(out)
+				: config?.outDir !== undefined
+					? undefined
+					: resolve('heisenbench-pr'),
+		maxChars: num('max-chars'),
+		debug: flags.has('debug') || undefined,
+		onEvent: (e) => {
+			if (e.type === 'output' && e.file === undefined)
+				(e.stream === 'stdout' ? process.stdout : process.stderr).write(e.text);
+			else if (e.type === 'step' && e.status === 'start')
+				console.log(`heisenbench pr: ${PR_STEPS[e.step]}`);
+		}
+	});
+	console.log(r.markdown);
+	return complete(r) ? 0 : 1;
 }
 
 /** A signal that killed the child: this process ends by it too, once its own work is done. */
