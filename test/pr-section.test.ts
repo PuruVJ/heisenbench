@@ -144,3 +144,34 @@ test('a cap below the smallest is refused', () => {
 	assert.throws(() => render_section(head(), BLOCKS, MIN_MAX_CHARS - 1), /maxChars must be/);
 	assert.throws(() => render_section(head(), BLOCKS, 6000.5), /maxChars must be/);
 });
+
+test('a section exactly at the cap is not cut', () => {
+	const full = render_section(head(), BLOCKS, 60_000);
+	const s = render_section(head(), BLOCKS, full.chars);
+	assert.deepEqual([s.cut, s.rows_dropped, s.markdown], [[], 0, full.markdown]);
+});
+
+test('rows that bring a block back to exactly the cap are kept', () => {
+	const big = [TITLE, table('changes', 200, 60), table('where', 200, 60)];
+	const first = render_section(head(), big, MIN_MAX_CHARS * 3);
+	assert.ok(first.rows_dropped > 0);
+	// the notice names the cap: both caps have as many digits, so the section is as long
+	assert.equal(String(first.chars).length, String(MIN_MAX_CHARS * 3).length);
+	const s = render_section(head(), big, first.chars);
+	assert.deepEqual([s.chars, s.rows_dropped], [first.chars, first.rows_dropped]);
+});
+
+test('a long name is clipped between characters, never inside an emoji', () => {
+	// a ref of emoji (two UTF-16 units each): every cut point falls on or after one
+	for (const pad of ['', 'a']) {
+		const h: SectionHead = {
+			...head(),
+			base: { ref: pad + '😀'.repeat(400), sha: 'a'.repeat(40) }
+		};
+		const line = render_section(h, [TITLE], MIN_MAX_CHARS)
+			.markdown.split('\n')
+			.find((l) => l.startsWith('Base '))!;
+		assert.ok(line.includes('...'), line);
+		assert.ok(line.isWellFormed(), `a lone surrogate in: ${JSON.stringify(line.slice(-40))}`);
+	}
+});

@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { write_json } from '../src/json-out.ts';
 import { job_end, merge_side } from '../src/pr/merge.ts';
-import type { JobEnd, RunEnd } from '../src/pr/merge.ts';
+import type { FileStatus, JobEnd, RunEnd } from '../src/pr/merge.ts';
+import { complete, file_counted } from '../src/pr/result.ts';
+import { HeisenbenchError } from '../src/api/errors.ts';
 import { append_cases } from '../src/report-file.ts';
 import type { CaseReport, Report } from '../src/report.ts';
 import { temp_dir } from './helpers.ts';
@@ -134,8 +136,23 @@ test('reports of two commits are not merged as one side', () => {
 					report: report([a_case('b', 'b')], { git: { sha: 'other', prefix: '' } })
 				}
 			]),
-		/b was counted at another commit or with other prices/
+		(e: unknown) =>
+			e instanceof HeisenbenchError &&
+			e.code === 'FAILED' &&
+			/b was counted at another commit or with other prices/.test(e.message)
 	);
+});
+
+test('a file counted only when it is ok, has no cases, or is not on that side: budget, stopped and failed are not', () => {
+	const ends = (...statuses: FileStatus[]) =>
+		statuses.map((status, i) => ({ file: `f${i}`, side: 'head' as const, status }));
+	for (const s of ['ok', 'no-cases', 'missing'] as const)
+		assert.equal(file_counted({ status: s }), true, s);
+	for (const s of ['failed', 'stopped', 'budget'] as const)
+		assert.equal(file_counted({ status: s }), false, s);
+	// budget alone, no stopped file: still not complete
+	assert.equal(complete({ files: ends('ok', 'budget', 'budget') }), false);
+	assert.equal(complete({ files: ends('ok', 'no-cases', 'missing') }), true);
 });
 
 test('the merged side is the file run --append writes, byte for byte', () => {

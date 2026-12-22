@@ -1,7 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,9 +125,10 @@ const scratch_dirs = (): string[] =>
 
 const statuses = (r: PrOutput): string[] => r.files.map((f) => `${f.side} ${f.file} ${f.status}`);
 
-function cli(args: string[], cwd: string) {
+function cli(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
 	const r = spawnSync(process.execPath, [CLI, ...args], {
 		cwd,
+		env,
 		encoding: 'utf8',
 		timeout: 600_000
 	});
@@ -139,6 +149,7 @@ test('pr: counts both sides of a change, a file per side once with its status, a
 		}
 	});
 	assert.equal(r.schema, 'heisenbench-pr/1');
+	assert.equal(r.diff?.schema, 'heisenbench-diff/1');
 	const main = git(dir, 'rev-parse', 'main').trim();
 	assert.deepEqual(
 		[r.base.ref, r.base.sha, r.base.merge_base, r.base.tree],
@@ -328,6 +339,115 @@ test('pr: --all runs every bench file without asking affected', async () => {
 	assert.ok(!steps.includes('affected'), steps.join(' '));
 	assert.deepEqual([r.selection.mode, r.selection.why], ['all', 'asked for every one (--all)']);
 	assert.equal(r.selection.run.length, 5);
+});
+
+test('pr: its own out folder inside the repository does not make the next run dirty', async () => {
+	const dir = project();
+	// not ignored: only pr's own rule leaves it out of `git status`
+	const first = await pr({ root: dir, base: 'main', out: 'pr-out' });
+	assert.equal(first.head.dirty, false);
+	assert.ok(existsSync(join(dir, 'pr-out', 'result.json')));
+	const second = await pr({ root: dir, base: 'main', out: 'pr-out' });
+	assert.equal(second.head.dirty, false);
+	assert.equal(second.selection.mode, 'affected', second.selection.why);
+});
+
+test('heisenbench pr: no git hook runs in a tree it writes, even one set in the global config', () => {
+	const dir = project();
+	const hooks = temp_dir('heisenbench-pr-hooks-');
+	const marker = join(hooks, 'ran');
+	writeFileSync(join(hooks, 'post-checkout'), `#!/bin/sh\ntouch '${marker}'\n`);
+	chmodSync(join(hooks, 'post-checkout'), 0o755);
+	const global = join(hooks, 'gitconfig');
+	writeFileSync(global, `[core]\n\thooksPath = ${hooks}\n`);
+	const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
+	// the hook is live: a checkout outside pr runs it
+	execFileSync('git', ['checkout', '-q', 'main'], { cwd: dir, env });
+	assert.ok(existsSync(marker), 'the planted hook did not run on a plain checkout');
+	execFileSync('git', ['checkout', '-q', 'feature'], { cwd: dir });
+	rmSync(marker);
+	const r = cli(['pr', '--base', 'main', '--out', join(hooks, 'out')], dir, env);
+	assert.equal(r.code, 0, r.err);
+	assert.equal(existsSync(marker), false, 'a hook ran in a tree pr wrote');
+});
+
+test('heisenbench pr: GIT_DIR and GIT_INDEX_FILE set, as in a git hook, change nothing in the repository or the counts', () => {
+	const dir = project();
+	const outs = temp_dir('heisenbench-pr-outs-');
+	const plain = cli(['pr', '--base', 'main', '--out', join(outs, 'plain')], dir);
+	assert.equal(plain.code, 0, plain.err);
+	const env = {
+		...process.env,
+		GIT_DIR: join(dir, '.git'),
+		GIT_INDEX_FILE: join(dir, '.git', 'index')
+	};
+	const hooked = cli(['pr', '--base', 'main', '--out', join(outs, 'hooked')], dir, env);
+	assert.equal(hooked.code, 0, hooked.err);
+	assert.equal(git(dir, 'symbolic-ref', 'HEAD').trim(), 'refs/heads/feature');
+	assert.equal(git(dir, 'status', '--porcelain'), '', 'pr changed the repository');
+	for (const f of ['result.json', 'base.json', 'head.json'])
+		assert.equal(
+			readFileSync(join(outs, 'hooked', f), 'utf8'),
+			readFileSync(join(outs, 'plain', f), 'utf8'),
+			f
+		);
+	assert.equal(
+		JSON.parse(readFileSync(join(outs, 'hooked', 'base.json'), 'utf8')).git.sha,
+		git(dir, 'rev-parse', 'main').trim()
+	);
+});
+
+test('heisenbench pr: SIGTERM while a file counts leaves no temp folder', async () => {
+	const pids = join(temp_dir('heisenbench-pr-pids-'), 'pids.json');
+	const dir = project({ 'h.bench.ts': HANG(pids) });
+	// a temp folder of its own, so no other run's folders are counted
+	const tmp = temp_dir('heisenbench-pr-tmp-');
+	const child = spawn(process.execPath, [CLI, 'pr', '--base', 'main', '--out', join(tmp, 'out')], {
+		cwd: dir,
+		env: { ...process.env, TMPDIR: tmp },
+		stdio: 'ignore'
+	});
+	const exited = new Promise<number | null>((r) => child.on('exit', (code) => r(code)));
+	await appears(pids);
+	assert.ok(
+		readdirSync(tmp).some((f) => f.startsWith('heisenbench-pr-')),
+		'pr wrote no temp folder'
+	);
+	child.kill('SIGTERM');
+	assert.equal(await exited, 128 + 15);
+	assert.deepEqual(
+		readdirSync(tmp).filter((f) => f.startsWith('heisenbench-pr-')),
+		[]
+	);
+	for (const pid of JSON.parse(readFileSync(pids, 'utf8')) as number[])
+		assert.equal(alive(pid), false);
+});
+
+test('pr: without out it writes nothing, even with outDir in the config', async () => {
+	const dir = project({
+		[CONFIG_FILE]: `export default { benches: ['*.bench.ts'], outDir: 'reports' };\n`
+	});
+	const r = await pr({ root: dir, base: 'main' });
+	assert.equal(r.layers[0]!.status, 'done');
+	assert.equal(existsSync(join(dir, 'reports')), false, 'pr wrote into outDir');
+	assert.equal(existsSync(join(dir, 'heisenbench-pr')), false);
+});
+
+test('heisenbench pr: its default out folder is in the outDir of the config at --root, or in the root, never the current folder', () => {
+	const dir = project({
+		[CONFIG_FILE]: `export default { benches: ['*.bench.ts'], outDir: 'reports' };\n`
+	});
+	const elsewhere = temp_dir('heisenbench-pr-cwd-');
+	const r = cli(['pr', '--base', 'main', '--root', dir], elsewhere);
+	assert.equal(r.code, 0, r.err);
+	assert.ok(existsSync(join(dir, 'reports', 'heisenbench-pr', 'result.json')));
+	assert.deepEqual(readdirSync(elsewhere), []);
+
+	const plain = project();
+	const r2 = cli(['pr', '--base', 'main', '--root', plain], elsewhere);
+	assert.equal(r2.code, 0, r2.err);
+	assert.ok(existsSync(join(plain, 'heisenbench-pr', 'result.json')));
+	assert.deepEqual(readdirSync(elsewhere), []);
 });
 
 test('heisenbench pr: the same out folder and stdout for jobs 1 and jobs 4, in fresh processes', () => {
@@ -539,15 +659,33 @@ test('pr: the install is picked by the nearest lockfile, or pr.install, or there
 		cwd: app,
 		where: 'packages/app'
 	});
-	const none = temp_dir('heisenbench-pr-lock-');
-	write_files(none, { 'yarn.lock': '' });
-	assert.deepEqual(pick_install(none, none, undefined), {
-		command: 'yarn install --immutable',
-		cwd: none,
-		where: ''
-	});
 	const bare = temp_dir('heisenbench-pr-lock-');
 	assert.equal(pick_install(bare, bare, undefined), null);
+});
+
+test('pr: yarn 1 installs with --frozen-lockfile, yarn 2 and later with --immutable, bun with --frozen-lockfile', () => {
+	const command = (files: Record<string, string>): string | undefined => {
+		const dir = temp_dir('heisenbench-pr-lock-');
+		write_files(dir, files);
+		return pick_install(dir, dir, undefined)?.command;
+	};
+	assert.equal(
+		command({
+			'yarn.lock':
+				'# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n\n\nleft-pad@^1.3.0:\n  version "1.3.0"\n'
+		}),
+		'yarn install --frozen-lockfile'
+	);
+	assert.equal(command({ 'yarn.lock': '' }), 'yarn install --frozen-lockfile');
+	assert.equal(
+		command({
+			'yarn.lock':
+				'# This file is generated by running "yarn install"\n\n__metadata:\n  version: 8\n  cacheKey: 10c0\n'
+		}),
+		'yarn install --immutable'
+	);
+	assert.equal(command({ 'bun.lock': '{}' }), 'bun install --frozen-lockfile');
+	assert.equal(command({ 'bun.lockb': '' }), 'bun install --frozen-lockfile');
 });
 
 test('pr: refusals are HeisenbenchErrors with their code', async () => {
