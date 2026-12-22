@@ -1834,6 +1834,11 @@ alone. An exemption may also name a place without the shape hash (`src/rank.ts >
 it covers every callback there, through edits to their code
 ([how-counting-works.md](how-counting-works.md#identity)).
 
+The gate lists each exemption it did not use in one of three places. `exemptions.measured`: it is
+no longer needed (the function is measured now, or a closer exemption covers it). `unmatched`: it
+names no function (a typo, or the function is gone). `unknown`: its file could not be read, so the
+gate cannot tell.
+
 A function whose own code changed has a new shape hash in the same place. The gate counts it as
 old: in each place, every base function the PR no longer has stands for one PR function there the
 base did not have. A callback added before an old one does not rename the old one, so only the

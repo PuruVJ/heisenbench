@@ -157,6 +157,7 @@ export async function coverage_command(
 		const g = gate(measured, base_ids, exemptions, {
 			renames,
 			unreadable,
+			inventory_errors: inv.errors,
 			contracts: inv.contracts
 		});
 		const md = render_gate(g);
