@@ -25,7 +25,9 @@ import { parseSync } from 'oxc-parser';
  * `require`, a createRequire() result, `module`, `process` (also as imported from `process` or
  * `node:process`, under any name), `globalThis`, node:module, `eval`,
  * `Function`, `x.constructor` called or kept, `arguments` outside a function, a `.require()` or
- * `._load()` of any object, and an import of `vm`, `inspector` or `repl`. So are a computed
+ * `._load()` of any object, and an import of `vm`, `inspector` or `repl`. A loader root exported
+ * (`export { req }`, `export const req = ...`, `export default req`, `export = req`, or a
+ * function or class of a loader's name) is blind where it is exported. So are a computed
  * `import(x)` or `require(x)`, `import.meta.glob(...)`, a markup `import(` it cannot read, and a
  * file that does not parse.
  */
@@ -334,12 +336,21 @@ function script_imports(
 					const s = literal(n.source as Node);
 					if (s !== null && (is_module(s) || is_process(s) || CODE_MODULES.has(s)))
 						blind_at(n, `a re-export of ${s}: what its importers load is not seen`);
-				} else
+				} else {
 					for (const sp of (n.specifiers as Node[] | undefined) ?? []) {
 						const local = sp.local as Node & { name?: string };
 						if (local.type === 'Identifier' && is_loader_name(local.name!, names, requires))
 							blind_at(sp, `an export of ${local.name}: what its importers load is not seen`);
 					}
+					// @why `export const req = createRequire(...)` exports `req` as `export { req }` does:
+					// its uses here are read, its importers' are not (test: affected.test.ts › an
+					// exported declaration of a loader is unknown like export { name })
+					const d = n.declaration as Node | null | undefined;
+					if (d)
+						for (const { name, at } of declared_names(d))
+							if (is_loader_name(name, names, requires))
+								blind_at(at, `an export of ${name}: what its importers load is not seen`);
+				}
 				break;
 			case 'TSImportEqualsDeclaration': {
 				const ref = n.moduleReference as Node;
@@ -689,6 +700,21 @@ function nearest(n: Node, types: ReadonlySet<string>, parent: Parents): Node | n
 	return null;
 }
 
+/**
+ * The names an exported declaration binds, each with the node that binds it: the declarator of a
+ * `var`, `let` or `const` (every name in its pattern), and a function or class with its name. A
+ * type, enum or namespace binds no loader.
+ */
+function declared_names(d: Node): Array<{ name: string; at: Node }> {
+	if (d.type === 'VariableDeclaration')
+		return (d.declarations as Node[]).flatMap((x) =>
+			bound_names(x.id as Node).map((name) => ({ name, at: x }))
+		);
+	if (d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration')
+		return bound_names(d.id as Node | null).map((name) => ({ name, at: d }));
+	return [];
+}
+
 /** The names a binding pattern declares. */
 function bound_names(p: Node | null | undefined, out: string[] = []): string[] {
 	if (!p) return out;
@@ -921,6 +947,9 @@ function is_reference(
 	parent: ReadonlyMap<Node, { node: Node; key: string }>
 ): boolean {
 	if (up === null) return true;
+	// @why `export = x` exports the value of `x`, so `x` is a reference (test: affected.test.ts › a
+	// TypeScript export = of a loader is unknown, with its line)
+	if (up.type === 'TSExportAssignment') return true;
 	if (up.type.startsWith('TS') && !WRAPPERS.has(up.type)) return false;
 	switch (up.type) {
 		case 'MemberExpression':
