@@ -170,10 +170,9 @@ export async function run_command(options: RunCommandOptions, mode: CallMode): P
 					options.append ? ['--append'] : []
 				)
 			});
-			if (end.outcome === 'bad_channel') put_back?.();
+			const told = end.outcome === 'bad_channel' && put_back !== null ? put_back() : null;
 			const not_kept = (): void => {
-				if (end.outcome === 'bad_channel' && put_back !== null)
-					say('stderr', `heisenbench run: ${call.out} ${KEPT_NOT}`);
+				if (told !== null) say('stderr', `heisenbench run: ${call.out} ${told}`);
 			};
 			// after the line that says why, on the CLI; before the rejection, for a caller
 			if (!mode.cli) not_kept();
@@ -409,11 +408,29 @@ const KEPT_NOT =
 	"is left as it was before this run: its process wrote on the channel, and which bench file did is not known (with isolate: 'file' that file is a load error and the rest are kept)";
 
 /**
+ * An out that could not be copied before the run, and that the child's report then replaced:
+ * that report is removed, since the old out cannot be put back.
+ *
+ * @why Keeping out must never stop a clean run, and a report left after a bad channel line reads
+ * as clean (test: api.test.ts › heisenbench run without isolate: after a line on fd 3, an out it
+ * could not keep is never left as a report that looks clean, and nothing it did not write is
+ * removed).
+ */
+const COPY_NOT =
+	"could not be kept before this run (it could not be copied), so the report this run wrote there is removed: its process wrote on the channel, and which bench file did is not known (with isolate: 'file' that file is a load error and the rest are kept)";
+
+/**
  * What is at `out` before a call, kept so it can be put back as it was: the function returned
- * puts it back. A regular file (or the regular file a link names, which is what write_json
- * replaces) is copied to `kept` and put back whole, by a rename. A link that names nothing, which
- * write_json replaces with a file, is made again. Nothing there: the file made since is removed.
- * Anything else (`/dev/null`, a directory) is never touched.
+ * puts it back, and says what it did, for stderr. A regular file (or the regular file a link
+ * names, which is what write_json replaces) is copied to `kept` and put back whole, by a rename.
+ * A link that names nothing, which write_json replaces with a file, is made again. Nothing there:
+ * the file made since is removed. Anything else (`/dev/null`, a directory) is never touched.
+ * A regular file that cannot be copied (no read access) is not kept: the run goes on, and the
+ * file the child wrote in its place, if it wrote one, is removed.
+ *
+ * @why A copy that threw failed every run on an out it could not read, even a clean one, which
+ * write_json writes by a rename (test: api.test.ts › run without isolate: an out it cannot read is
+ * written over by a clean run, as before out was kept).
  *
  * @why A bare remove when out was not a regular file unlinked `--out /dev/null`, or failed and
  * hid the channel error (test: api.test.ts › heisenbench run without isolate: after a line on
@@ -421,14 +438,18 @@ const KEPT_NOT =
  * told). Between the child's write and the put back, `out` holds the child's report: a reader in
  * that window sees it.
  */
-function keep_out(out: string, kept: string): () => void {
+function keep_out(out: string, kept: string): () => string {
 	let st: Stats;
 	try {
 		st = lstatSync(out);
 	} catch (e) {
 		// nothing there before: what is there now is the child's report
-		if ((e as NodeJS.ErrnoException).code === 'ENOENT') return () => rmSync(out, { force: true });
-		return () => {};
+		if ((e as NodeJS.ErrnoException).code === 'ENOENT')
+			return () => {
+				rmSync(out, { force: true });
+				return KEPT_NOT;
+			};
+		return () => KEPT_NOT;
 	}
 	let file = out;
 	if (st.isSymbolicLink()) {
@@ -437,13 +458,33 @@ function keep_out(out: string, kept: string): () => void {
 			real = realpathSync(out);
 		} catch {
 			const link = readlinkSync(out);
-			return () => replace_whole(out, (temp) => symlinkSync(link, temp));
+			return () => {
+				replace_whole(out, (temp) => symlinkSync(link, temp));
+				return KEPT_NOT;
+			};
 		}
-		if (!statSync(real).isFile()) return () => {};
+		st = statSync(real);
+		if (!st.isFile()) return () => KEPT_NOT;
 		file = real;
-	} else if (!st.isFile()) return () => {};
-	copyFileSync(file, kept, constants.COPYFILE_FICLONE);
-	return () => replace_whole(file, (temp) => copyFileSync(kept, temp));
+	} else if (!st.isFile()) return () => KEPT_NOT;
+	try {
+		copyFileSync(file, kept, constants.COPYFILE_FICLONE);
+	} catch {
+		const { ino } = st;
+		return () => {
+			// write_json renames a new file over it: the same inode means the child wrote nothing
+			// @why (test: api.test.ts › heisenbench run without isolate: after a line on fd 3, an out
+			// it could not keep is never left as a report that looks clean, and nothing it did not
+			// write is removed)
+			if (lstatSync(file, { throwIfNoEntry: false })?.ino === ino) return KEPT_NOT;
+			rmSync(file, { force: true });
+			return COPY_NOT;
+		};
+	}
+	return () => {
+		replace_whole(file, (temp) => copyFileSync(kept, temp));
+		return KEPT_NOT;
+	};
 }
 
 /** Put `target` in place whole or not at all: made beside it by `make`, then renamed over it. */
