@@ -606,6 +606,20 @@ test('gate: a base with a submodule is read without it; a base blob the clone la
 	assert.deepEqual(bad_config.failures, [{ kind: 'base-unknown', count: 2 }]);
 });
 
+test('gate: a base commit whose tree git cannot list makes the base unknown, never a base with no files', async () => {
+	// a broken or tree-filtered clone with origin gone: the commit is there, its tree object is not
+	const dir = project(BASIC);
+	const tree = git(dir, 'rev-parse', 'HEAD^{tree}').trim();
+	rmSync(join(dir, '.git', 'objects', tree.slice(0, 2), tree.slice(2)));
+	const r = await gate({ root: dir, base: 'HEAD' });
+	assert.equal(r.base.status, 'unknown');
+	const sha = git(dir, 'rev-parse', 'HEAD').trim();
+	assert.equal(r.base.reason, `the tree of ${sha.slice(0, 12)} could not be listed`);
+	assert.deepEqual(r.new_unmeasured, [], 'nothing reads as new against a base of no files');
+	assert.deepEqual(paths(r.unknown_base), ['old_one']);
+	assert.deepEqual(r.failures, [{ kind: 'base-unknown', count: 1 }]);
+});
+
 test('gate: an abort from onEvent when the tests step starts keeps the test command from starting', async () => {
 	// the step's own check has passed by then: start_child's check is the one that holds
 	const dir = project(
