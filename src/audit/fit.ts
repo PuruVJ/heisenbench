@@ -508,8 +508,8 @@ export function audit_case(
 	} else if (!suspect && rounds.length > 0 && misfit >= MISFIT && plain_explains) {
 		// @why the same value as the case-wide check: each model's own median over the rounds can
 		// be above EXPLAINED while the median of the better of the two per round is not, and a
-		// finding that check drops would give no reason (test: audit.test.ts › a case the constant explains in one round and
-		// the engine in another says which, not null)
+		// finding that check drops would give no reason (test: audit.test.ts › a case the constant
+		// explains in one round and the engine in another says which, not null)
 		const c = median(verdicts.map((v) => v.rss_constant / v.rss0));
 		const e = median(verdicts.map((v) => v.rss_engine / v.rss0));
 		explained_by = c <= e ? 'constant' : 'engine';
