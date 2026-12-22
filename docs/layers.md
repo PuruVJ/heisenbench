@@ -1832,7 +1832,9 @@ An exemption covers that function and every function nested in it: the closure i
 (`src/rank.ts > total > reduce:0~3fa9c2`) is exempt with it. `"nested": false` exempts the function
 alone. An exemption may also name a place without the shape hash (`src/rank.ts > total > reduce:0`):
 it covers every callback there, through edits to their code
-([how-counting-works.md](how-counting-works.md#identity)).
+([how-counting-works.md](how-counting-works.md#identity)). A file alone (`src/rank.ts`) names no
+function, so it exempts nothing and is listed as `unmatched`. Two exemptions with the same id are
+refused: `heisenbench unmeasured` stops with an error that names the id.
 
 The gate lists each exemption it did not use in one of three places. `exemptions.measured`: it is
 no longer needed (the function is measured now, or a closer exemption covers it). `unmatched`: it
