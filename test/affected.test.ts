@@ -2109,7 +2109,8 @@ test('a loader name only in a type, a key or a parameter loads nothing: each Typ
 		'type Q14 = (req: 1) => void;',
 		'declare function q15(req: 1): void;',
 		'enum Q16 { req = 1 }',
-		'namespace Q17.req {}'
+		'namespace Q17.req {}',
+		'import q18 = Foo.require;'
 	];
 	const r = imports_of('x.ts', [...head, ...quiet].join('\n') + '\n');
 	assert.deepEqual(r.blind, []);
@@ -2166,4 +2167,20 @@ test('a file that loads lib/b.cjs through a TypeScript wrapper, an import = or a
 		return ok ? [] : [`${k}: ${b.state} ${JSON.stringify(b.reasons)}`];
 	});
 	assert.deepEqual(wrong, []);
+});
+
+test('a direct call of a require function through <T>x or x<T> is read as require', () => {
+	const r = imports_of(
+		'x.ts',
+		"import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\n(<any>req)('./a.cjs');\n(req<any>)('./b.cjs');\nconst req2 = <any>createRequire(import.meta.url);\nreq2('./c.cjs');\n"
+	);
+	assert.deepEqual(r.blind, []);
+	assert.deepEqual(
+		r.imports.filter((i) => i.kind === 'require').map((i) => [i.specifier, i.line]),
+		[
+			['./a.cjs', 3],
+			['./b.cjs', 4],
+			['./c.cjs', 6]
+		]
+	);
 });
