@@ -17,6 +17,19 @@ export { run } from './api/run.ts';
 export type { RunCommandOptions } from './api/run.ts';
 export { diff } from './api/diff.ts';
 export type { DiffCommandOptions, DiffOutput } from './api/diff.ts';
+export { affected } from './api/affected.ts';
+export type { AffectedOptions } from './api/affected.ts';
+export { AFFECTED_SCHEMA } from './affected/types.ts';
+export type {
+	AffectedBench,
+	AffectedChange,
+	AffectedChangeStatus,
+	AffectedPackage,
+	AffectedReason,
+	AffectedResult,
+	AffectedState,
+	AffectedUnreached
+} from './affected/types.ts';
 export { gate } from './api/gate.ts';
 export type { GateCommandOptions, GateEvent, GateOutput, GateStep } from './api/gate.ts';
 export { GATE_SCHEMA } from './coverage/gate-report.ts';

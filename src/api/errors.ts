@@ -1,18 +1,19 @@
 import { ConfigError, ReportError, UsageError } from '../usage.ts';
 
 /**
- * What went wrong in a `run` or `diff` call:
+ * What went wrong in a `run`, `diff` or `affected` call:
  *
  * - `INVALID_OPTIONS`: an option has a wrong type or value, a file is missing, there are no bench
- *   files, or `append` targets a report of another commit.
+ *   files, `append` targets a report of another commit, or (`affected`) there is no git
+ *   repository, a revision is not in it, or a shallow clone lacks the merge base.
  * - `INVALID_CONFIG`: `heisenbench.config.ts` does not parse, is not plain data, or has an
  *   unknown key or a bad value.
  * - `INVALID_REPORT`: a report given to `diff` (or the report `append` adds to) is not a
  *   Heisenbench report of this schema.
  * - `ABORTED`: `signal` aborted (or `onEvent` threw) before the promise settled; the call's whole
  *   process tree was killed first.
- * - `LIMIT_EXCEEDED`: `limits.run.timeoutMs` (without `isolate`) or `limits.diff.timeoutMs`
- *   passed; the tree was killed first. With `isolate`, a file past its limit is a load error in
+ * - `LIMIT_EXCEEDED`: `limits.run.timeoutMs` (without `isolate`), `limits.diff.timeoutMs` or
+ *   `limits.affected.timeoutMs` passed; the tree was killed first. With `isolate`, a file past its limit is a load error in
  *   the report instead.
  * - `PROCESS_EXITED`: the child ended before it sent its result (killed from outside, out of
  *   memory); the message names the exit code or signal.
@@ -39,7 +40,7 @@ export const ERROR_CODES: readonly HeisenbenchErrorCode[] = [
 ];
 
 /**
- * The one error `run` and `diff` reject with. `message` is the line the CLI prints for the same
+ * The one error `run`, `diff` and `affected` reject with. `message` is the line the CLI prints for the same
  * failure; `cause` is `signal.reason` for an abort, or what `onEvent` threw.
  */
 export class HeisenbenchError extends Error {

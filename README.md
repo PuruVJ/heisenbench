@@ -520,7 +520,8 @@ case that failed or did not load. Only `run` isolates; there is no flag for it.
 
 #### `limits`
 
-How long a command may run, per command: `{ run: { timeoutMs: 600_000 } }`. A command with a
+How long a command may run, per command: `{ run: { timeoutMs: 600_000 } }` (any command,
+`affected` too). A command with a
 limit runs in a child process. Past the limit it is stopped with every process it started,
 whatever process group each one is in (Heisenbench's own layer children run in groups of their
 own), and it fails with a message that names the key. Each process is stopped first, so it
@@ -563,11 +564,11 @@ nested in it too, unless `nested: false`. A reason is required.
 
 ## From code
 
-`run` and `diff` do what `heisenbench run` and `heisenbench diff` do, from a script. A consumer
-never needs to spawn the CLI.
+`run`, `diff` and `affected` do what `heisenbench run`, `heisenbench diff` and
+`heisenbench affected` do, from a script. A consumer never needs to spawn the CLI.
 
 ```ts
-import { run, diff, HeisenbenchError } from 'heisenbench';
+import { run, diff, affected, HeisenbenchError } from 'heisenbench';
 
 const report = await run({
 	root: 'packages/app',
@@ -581,6 +582,7 @@ const report = await run({
 	}
 });
 const d = await diff(baseReport, report); // d.findings, d.markdown, every section of diff --json
+const a = await affected({ root: 'packages/app', base: 'origin/main' }); // a.benches, a.packages
 ```
 
 - Each call runs in a child process Heisenbench owns. The process that calls it is never
@@ -594,6 +596,9 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
   rejects only when there is no report to give.
 - `diff` resolves with what `heisenbench diff --json` writes, plus `markdown`, the section it
   prints. Both are equal to the CLI's, byte for byte.
+- `affected` resolves with what `heisenbench affected --json` writes
+  ([which benches a change reaches](#which-benches-a-change-reaches)). It takes `root`, `base`,
+  `head`, `signal`, and the config keys it reads: `benches`, `alias`, `conditions` and `limits`.
 - `onEvent` gets `start`, then `file` and `case` events as they happen, and `output`: the text
   the child wrote, Heisenbench's lines and whatever the bench code printed. Order is exact within
   `output` and within the other events, not between them. An `onEvent` that throws stops the run
@@ -604,7 +609,7 @@ const d = await diff(baseReport, report); // d.findings, d.markdown, every secti
 - When the promise settles, every process the call started has ended. If `signal` aborts before
   the promise settles, the call's whole process tree is killed and the promise rejects with a
   `HeisenbenchError` whose code is `ABORTED`. Past `limits.run.timeoutMs` (`limits.diff` for
-  `diff`) the tree is killed the same way, and the promise rejects with `LIMIT_EXCEEDED`. A child
+  `diff`, `limits.affected` for `affected`) the tree is killed the same way, and the promise rejects with `LIMIT_EXCEEDED`. A child
   that ends before it sends its result (killed from outside, out of memory) rejects with
   `PROCESS_EXITED`, never with a report. So does one whose bench code calls `process.exit` before
   the report is written, whatever the exit code: a file already at `out` is never read as this
@@ -693,6 +698,7 @@ writes JSON; `diff` and a few others also write markdown.
 | `heisenbench history <file>[:<function>] --reports <dir>`                              | `git blame` for steps: the commit that last changed each line's cost, by how much; a timeline per function.                                    |
 | `heisenbench gc --root <results dir> [--drop policy.json] [--dry-run]`                 | Drops the run files a retention policy names, then every shard no kept run file lists; deletes nothing when any file is unreadable.            |
 | `heisenbench dts <source files> --out <file>`                                          | Types for `__heisenbench`.                                                                                                                     |
+| `heisenbench affected --base <rev> [--head <rev>]`                                     | The benches and workspace packages a change reaches, each with its reasons; one it cannot see through is `unknown`.                            |
 | `heisenbench receipt <bench files> --package <tarball \| name@version>`                | A release's receipt: the published tarball counted in a scratch tree, each case in a process of its own, with everything the counts depend on. |
 | `heisenbench verify-receipt <receipt.json> <tarball>`                                  | Counts the tarball again the way the receipt was made: `matches`, or the first case that differs.                                              |
 | `heisenbench registry <receipts> --out index.html`                                     | A static page comparing receipts: each package across versions, and packages with each other.                                                  |
@@ -753,6 +759,86 @@ router's `match_one` (the 2 cases that run it counted again). A comment-only cha
 nothing. `--cache-verify n` counts n reused cases again and fails the case, as a cache bug, if
 the recount differs. [How counting works](docs/how-counting-works.md#counting-only-what-changed)
 has the key, part by part, and what it assumes.
+
+### Which benches a change reaches
+
+`heisenbench affected --base origin/main` reads the change from the merge base of `--base` and
+`--head` (default `HEAD`) to the head, as a pull request's, and says which bench files (the
+config's `benches`) and workspace packages it reaches, each with its reasons. `--json` prints the
+JSON (schema `heisenbench-affected/1`), and `--out <file>` writes it. It exits 0 whatever the
+answer.
+
+```
+affected   bench/rank.bench.ts  src/rank.ts modified, through bench/rank.bench.ts > src/rank.ts
+unaffected bench/score.bench.ts
+affected   package app  src/rank.ts modified
+1 of 2 benches affected, 0 unknown; 1 of 1 packages affected, 0 unknown; 0 changed file(s) unreached; complete (1 changed file(s) from 3f2a9c1d0e4b to 8b7e6d5c4a3f)
+```
+
+- Everything is read from the two commits, never the working tree, the config included: the
+  base graph uses the `heisenbench.config.ts` of the merge base, and the head graph the head's
+  (its `benches`, `alias`, `conditions` and `import`). A key given to `affected()` inline
+  replaces that key on both sides. A config that does not read at a commit fails with
+  `INVALID_CONFIG`, naming the file and the commit: without it, that commit's benches are not
+  known. The one exception is `limits.affected`, how long the command may run: it is read from
+  the working tree's config (or `affected()`'s `limits`), so a working-tree config that does not
+  read stops the command with a clear error.
+- The import graph of each commit is read without running anything: static imports,
+  `export ... from`, `import()` and `require()` of a literal string (also a `require` made by
+  `createRequire(import.meta.url)`, where `createRequire` is imported from `node:module`),
+  `new URL('./x', import.meta.url)`, and the `<script>` blocks and markup `import()` of `.svelte` files. `import type` and
+  `export type ... from` never load a module, so they are left out. Imports resolve the way
+  `run` resolves them: the config's `alias` and `conditions`, package `exports` and `imports`,
+  a workspace package by its name, and `./x.js` or `./x` for `x.ts`. A `require` follows Node's
+  CommonJS order (`./x` is `x.js`, then `x.json`, even next to an `x.ts`), as it does under
+  Heisenbench's loader. A symbolic link git tracks is followed to its file.
+- A changed file reaches every bench that imports it, through any chain of imports, in either
+  commit's graph (the base's for a file the head deleted). Each reason has the shortest chain,
+  from the bench to the cause.
+- A changed package.json reaches every file under it when `name`, `type`, `main`, `module`,
+  `browser`, `exports`, `imports` or `workspaces` changed, and the files whose import of a
+  dependency it declares (the nearest package.json at or above the file that names it, as the
+  resolver finds it) when that dependency's version changed. `overrides`, `resolutions` and the
+  `pnpm` fields that pick versions, a lockfile, or a `pnpm-workspace.yaml` key other than
+  `packages` reach every file below them that imports a registry package (`rule: 'coarse'`:
+  which versions moved is not read yet). A changed `heisenbench.config.ts`, or a file its
+  `import` preloads, reaches every bench.
+- `require` is read from an allow list. Read: a direct call of `require` or of a
+  `createRequire(import.meta.url)` result with a literal. Quiet, because they load nothing:
+  `typeof require`, `require.resolve()`, `require.main` or `require.cache` only tested
+  (`require.main === module`), `module.exports` and `exports`, the plain data and methods of
+  `process` (`process.env`, `process.on(...)` as a statement, also on `process` imported from
+  `node:process` under any name), and `globalThis.<name>` for a name that holds no loader.
+  Everything else that could load code is unknown, with its file and line: any other use of
+  `require`, `module`, `process` or `globalThis` (kept as a value, passed, destructured, a
+  computed key), `process.mainModule`, `process.getBuiltinModule` (also imported from
+  `node:process`), any use of `node:module` but `createRequire`, a `.require()` or `._load()`
+  call on any object, `eval`, `Function`, `x.constructor` called or kept, `arguments` outside a
+  function, and an import of `node:vm`, `node:inspector` or `node:repl`. A local variable of the
+  same name (`for (const module of list)`) is not the global. In a file that may run as
+  CommonJS (any file but `.mjs`, `.mts` and a Svelte `<script>`), a top-level `var` or function named `require`,
+  `module`, `exports`, `__filename` or `__dirname` is the module's own name, not a local.
+- Code that hides how it loads files on purpose is not seen. A reader that does not run the code
+  cannot follow reflection (`Reflect.get(f, 'constr' + 'uctor')`, a destructured
+  `constructor`), `f.caller`, a Worker given source text (`eval: true`), tricks with where a
+  `var` is scoped, and the like. Such a bench can read as `unaffected`
+  ([#112](https://github.com/PuruVJ/heisenbench/issues/112)).
+- What it cannot see is told, never taken as "not affected". A bench or package that no change
+  reaches, but whose graph has an import it cannot follow (a computed `import(x)`, a form the
+  `require` allow list does not read, an import of no file in the commit, a preload outside the
+  repository, a package no package.json declares, a file that does not parse, a symbolic link out of the repository, a
+  `.vue` file), is `unknown`, with the file and line. A changed file no bench and no package was
+  seen to reach (a fixture read with `fs`, a README), or a code file nothing imports (a Worker
+  started by path), is listed in `unreached`. Either sets `complete` to false. Besides code that hides its loads (above), one miss remains:
+  a file some module imports that a bench also loads by path at runtime (a Worker, `fs`) is
+  counted only through its imports.
+- `unknown` is worked out on the head graph only. That is enough: for an import it cannot see to
+  hide a path only the base graph has, a file on that path changed or one of its imports went
+  elsewhere, and either already makes the bench `affected`.
+- A bench at the base that is no bench at the head, or a workspace package the head no longer
+  has, is `removed`.
+- It needs the history down to the merge base: in a shallow clone (`fetch-depth: 1`) it fails
+  and says to fetch more.
 
 ### History blame
 
