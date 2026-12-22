@@ -455,16 +455,20 @@ test('heisenbench gate: the same tree gives the same stdout and the same report 
 	);
 });
 
-/** A repository whose config sits at its top, above the gated root `pkg`. */
+/**
+ * A repository with its config in `apps/`, above the gated root `apps/pkg`, and not at the top:
+ * the globs are from `apps/`.
+ */
 function config_above(sources: string, extra: Record<string, string> = {}): string {
 	const top = temp_dir('heisenbench-gate-api-');
-	commit_all(top, {
+	const files: Record<string, string> = {
 		'package.json': '{ "type": "module" }\n',
-		[CONFIG_FILE]: config(`{ unmeasured: { sources: ${sources} } }`),
-		'pkg/src/lib.ts': LIB,
-		...extra
-	});
-	return top;
+		[`apps/${CONFIG_FILE}`]: config(`{ unmeasured: { sources: ${sources} } }`),
+		'apps/pkg/src/lib.ts': LIB
+	};
+	for (const [k, v] of Object.entries(extra)) files[`apps/${k}`] = v;
+	commit_all(top, files);
+	return join(top, 'apps');
 }
 
 test('gate: with the config above the root, the report is the same from any current folder', async () => {
@@ -498,7 +502,7 @@ test('gate: a source outside the root that the base has is old, and moving it ke
 	);
 	assert.deepEqual(r.new_unmeasured, []);
 	assert.equal(r.pass, true, r.markdown);
-	git(top, 'mv', 'other/x.ts', 'other/y.ts');
+	git(top, 'mv', 'other/x.ts', 'other/y.ts'); // from apps/
 	const moved = await gate({ root, base: 'HEAD' });
 	assert.deepEqual(
 		moved.old_unmeasured.map((f) => f.id),
