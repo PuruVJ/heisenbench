@@ -7,15 +7,19 @@ import { parseSync } from 'oxc-parser';
  *   import x from 'a'            static import, `import 'a'`, `import x = require('a')`
  *   export { x } from 'a'        re-exports, `export * from 'a'`
  *   import('a')                  a dynamic import with a literal string
- *   require('a')                 a call of the global `require` with a literal string
+ *   require('a')                 a call of the global `require`, of `module.require`, or of a
+ *                                function `createRequire(import.meta.url)` made, with a literal
  *   new URL('./a', import.meta.url)   a file the module reads by its own URL
+ *   {#await import('a')}         in Svelte markup, an `import()` of a literal
  *
  * `import type` and `export type ... from` never load the module, so they are left out. An
  * `import { type A } from 'a'` is not left out: Node's type stripping keeps the statement, and it
  * loads `a`.
  *
- * What it cannot read is told, never dropped: a computed `import(x)` or `require(x)`,
- * `import.meta.glob(...)`, and a file that does not parse are `blind` sites with their line.
+ * What it cannot read is told, never dropped: a computed `import(x)` or `require(x)`, a require
+ * function passed around as a value (`const r = require`, `f(createRequire(...))`), a
+ * `createRequire` from another path, `import.meta.glob(...)`, a markup `import(` it cannot read,
+ * and a file that does not parse are `blind` sites with their line.
  */
 
 /** One import a file names. */
@@ -69,11 +73,18 @@ export function imports_of(path: string, text: string): FileImports {
 	return script_imports(path, text, 0, text);
 }
 
-/** The `<script>` blocks of a Svelte component, each read as a module. */
+/**
+ * The `<script>` blocks of a Svelte component, each read as a module, and its markup: an
+ * `import()` of a literal in a markup expression (`{#await import('./x.svelte')}`) is an import,
+ * and any other `import(` there is blind.
+ */
 function svelte_imports(text: string): FileImports {
 	const imports: Import[] = [];
 	const blind: Blind[] = [];
+	const line = line_of(text);
 	const re = /<script(\s[^>]*)?>([\s\S]*?)<\/script\s*>/g;
+	// the markup: the text outside <script> and <style> blocks
+	let markup = text.replace(/<style(\s[^>]*)?>[\s\S]*?<\/style\s*>/g, (m) => blank(m));
 	let m: RegExpExecArray | null;
 	while ((m = re.exec(text)) !== null) {
 		const attrs = m[1] ?? '';
@@ -83,8 +94,25 @@ function svelte_imports(text: string): FileImports {
 		const r = script_imports(ts ? 'component.ts' : 'component.js', body, offset, text);
 		imports.push(...r.imports);
 		blind.push(...r.blind);
+		markup = markup.slice(0, m.index) + blank(m[0]) + markup.slice(m.index + m[0].length);
 	}
+	const call = /\bimport\s*\(/g;
+	while ((m = call.exec(markup)) !== null) {
+		const lit = /^\s*(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\$\n]*)`)\s*\)/.exec(
+			markup.slice(m.index + m[0].length)
+		);
+		const at = line(m.index);
+		if (lit === null) blind.push({ line: at, why: 'an import() in markup of a computed path' });
+		else imports.push({ specifier: lit[1] ?? lit[2] ?? lit[3]!, line: at, kind: 'import' });
+	}
+	imports.sort((a, b) => a.line - b.line);
+	blind.sort((a, b) => a.line - b.line);
 	return { imports, blind };
+}
+
+/** `s` with every character but a line break made a space: offsets and lines kept. */
+function blank(s: string): string {
+	return s.replace(/[^\n]/g, ' ');
 }
 
 /** The imports of `code`, which starts at `offset` in `whole` (for its line numbers). */
@@ -126,7 +154,37 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 			});
 		else imports.push({ specifier: s, line: line(offset + at.start), kind });
 	};
-	walk(parsed.program as unknown as Node, (n) => {
+	const program = parsed.program as unknown as Node;
+	// functions that require: the global `require`, and the names a createRequire() result is
+	// bound to (`own`: made from this file's URL, so it resolves from here; `foreign`: not)
+	const makers = create_require_names(program);
+	const requires = new Map<string, 'own' | 'foreign'>([['require', 'own']]);
+	walk(program, (n) => {
+		if (n.type !== 'VariableDeclarator') return;
+		const id = n.id as Node & { name?: string };
+		const init = unwrap(n.init as Node | null);
+		if (id.type === 'Identifier' && init !== null && is_maker_call(init, makers))
+			requires.set(id.name!, from_own_url(init) ? 'own' : 'foreign');
+	});
+	/** Whether `n` is a function that requires: a require name, or a createRequire() call. */
+	const is_require_fn = (n: Node | null | undefined): boolean => {
+		const u = unwrap(n ?? null);
+		if (u === null) return false;
+		if (u.type === 'Identifier') return requires.has((u as Node & { name: string }).name);
+		return is_maker_call(u, makers);
+	};
+	/** Nodes already accounted for: a callee, or a createRequire() call bound to a name. */
+	const used = new Set<Node>();
+	const value_use = (v: Node | null | undefined): void => {
+		const u = unwrap(v ?? null);
+		if (u === null || used.has(u) || !is_require_fn(u)) return;
+		used.add(u);
+		blind.push({
+			line: line(offset + u.start),
+			why: 'a require function used as a value: what it loads is not seen'
+		});
+	};
+	walk(program, (n) => {
 		switch (n.type) {
 			case 'ImportDeclaration':
 				if (n.importKind !== 'type') add(n.source as Node, n, 'import');
@@ -144,18 +202,40 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 			case 'ImportExpression':
 				add(n.source as Node, n, 'import');
 				return;
+			case 'VariableDeclarator': {
+				const init = unwrap(n.init as Node | null);
+				if ((n.id as Node).type === 'Identifier' && init !== null && is_maker_call(init, makers))
+					used.add(init);
+				else value_use(n.init as Node | null);
+				return;
+			}
 			case 'CallExpression': {
-				const callee = n.callee as Node;
+				const callee = unwrap(n.callee as Node)!;
 				const args = n.arguments as Node[];
-				if (callee.type === 'Identifier' && callee.name === 'require' && args.length >= 1)
-					add(args[0], n, 'require');
+				if (is_require_fn(callee)) {
+					used.add(callee);
+					const own =
+						callee.type === 'Identifier'
+							? requires.get((callee as Node & { name: string }).name) === 'own'
+							: from_own_url(callee);
+					if (!own)
+						blind.push({
+							line: line(offset + n.start),
+							why: 'a require() of a createRequire() from another path'
+						});
+					else if (args.length >= 1) add(args[0], n, 'require');
+				} else if (is_module_require(callee) && args.length >= 1) add(args[0], n, 'require');
 				else if (is_meta_glob(callee))
 					blind.push({ line: line(offset + n.start), why: 'an import.meta.glob() of many files' });
+				else if (callee.type === 'MemberExpression') used.add(unwrap(callee.object as Node)!);
+				for (const a of args) value_use(a);
+				if (is_maker_call(n, makers) && !used.has(n)) value_use(n);
 				return;
 			}
 			case 'NewExpression': {
 				const callee = n.callee as Node;
 				const args = n.arguments as Node[];
+				for (const a of args) value_use(a);
 				if (
 					callee.type === 'Identifier' &&
 					callee.name === 'URL' &&
@@ -168,6 +248,31 @@ function script_imports(path: string, code: string, offset: number, whole: strin
 				}
 				return;
 			}
+			case 'AssignmentExpression':
+				value_use(n.right as Node);
+				return;
+			case 'Property':
+				value_use(n.value as Node);
+				return;
+			case 'ArrayExpression':
+				for (const e of n.elements as Array<Node | null>) value_use(e);
+				return;
+			case 'ReturnStatement':
+			case 'SpreadElement':
+			case 'ExportDefaultDeclaration':
+				value_use((n.argument ?? n.declaration) as Node | null);
+				return;
+			case 'LogicalExpression':
+				value_use(n.left as Node);
+				value_use(n.right as Node);
+				return;
+			case 'ConditionalExpression':
+				value_use(n.consequent as Node);
+				value_use(n.alternate as Node);
+				return;
+			case 'SequenceExpression':
+				for (const e of n.expressions as Node[]) value_use(e);
+				return;
 		}
 	});
 	return { imports, blind };
@@ -182,6 +287,76 @@ function literal(n: Node | null | undefined): string | null {
 		return q?.value.cooked ?? null;
 	}
 	return null;
+}
+
+/** `n` without parentheses and TypeScript's `as`, `satisfies` and `!` around it. */
+function unwrap(n: Node | null): Node | null {
+	while (
+		n !== null &&
+		(n.type === 'ParenthesizedExpression' ||
+			n.type === 'TSAsExpression' ||
+			n.type === 'TSSatisfiesExpression' ||
+			n.type === 'TSNonNullExpression')
+	)
+		n = n.expression as Node;
+	return n;
+}
+
+/**
+ * The names `createRequire` goes by in a file: its own name, and what an import of it from
+ * `module` or `node:module` calls it.
+ */
+function create_require_names(program: Node): Set<string> {
+	const names = new Set(['createRequire']);
+	for (const s of program.body as Node[]) {
+		if (s.type !== 'ImportDeclaration') continue;
+		const from = (s.source as Node & { value?: unknown }).value;
+		if (from !== 'module' && from !== 'node:module') continue;
+		for (const sp of s.specifiers as Node[]) {
+			const imported = sp.imported as (Node & { name?: string; value?: string }) | undefined;
+			if (sp.type === 'ImportSpecifier' && (imported?.name ?? imported?.value) === 'createRequire')
+				names.add((sp.local as Node & { name: string }).name);
+		}
+	}
+	return names;
+}
+
+/** A call of `createRequire`: by one of its `names`, or as `<anything>.createRequire(...)`. */
+function is_maker_call(n: Node, names: ReadonlySet<string>): boolean {
+	if (n.type !== 'CallExpression') return false;
+	const c = unwrap(n.callee as Node)!;
+	if (c.type === 'Identifier') return names.has((c as Node & { name: string }).name);
+	const p = c.property as (Node & { name?: string }) | undefined;
+	return c.type === 'MemberExpression' && !c.computed && p?.name === 'createRequire';
+}
+
+/**
+ * Whether a createRequire() call is made from this file's own URL (`import.meta.url`,
+ * `import.meta.filename` or `__filename`), so what it requires resolves from this file.
+ */
+function from_own_url(call: Node): boolean {
+	const a = unwrap(((call.arguments as Node[])[0] ?? null) as Node | null);
+	if (a === null) return false;
+	if (a.type === 'Identifier') return (a as Node & { name: string }).name === '__filename';
+	const p = a.property as (Node & { name?: string }) | undefined;
+	return (
+		a.type === 'MemberExpression' &&
+		is_import_meta(a.object as Node) &&
+		(p?.name === 'url' || p?.name === 'filename')
+	);
+}
+
+/** `module.require`. */
+function is_module_require(n: Node): boolean {
+	const o = n.object as (Node & { name?: string }) | undefined;
+	const p = n.property as (Node & { name?: string }) | undefined;
+	return (
+		n.type === 'MemberExpression' &&
+		!n.computed &&
+		o?.type === 'Identifier' &&
+		o.name === 'module' &&
+		p?.name === 'require'
+	);
 }
 
 function is_import_meta(n: Node | undefined): boolean {

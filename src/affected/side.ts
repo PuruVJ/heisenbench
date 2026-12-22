@@ -4,7 +4,7 @@ import { cmp, read_blobs, tree_files } from './git.ts';
 import type { TreeFile } from './git.ts';
 import { imports_of, is_parsed, is_unread } from './parse.ts';
 import type { Blind, FileImports } from './parse.ts';
-import { resolve_import } from './resolve.ts';
+import { declarer, resolve_import } from './resolve.ts';
 import type { Manifest, ResolveSettings, ResolveTree, Target } from './resolve.ts';
 
 /*
@@ -12,6 +12,10 @@ import type { Manifest, ResolveSettings, ResolveTree, Target } from './resolve.t
  * repository top), or a workspace package reached as a whole (`<dir>/`, `./` for the top), whose
  * edges go to every file the package holds. Each file keeps the places it cannot see (`blind`),
  * and the registry packages it imports by name (for the manifest and lockfile rules).
+ *
+ * A symbolic link git tracks is a node with one edge, to the file it points at, when that file
+ * is in the commit: Node loads the file a link names, and resolves its imports from there. A link
+ * out of the repository, or to no file in the commit (a directory, a missing file), is blind.
  */
 
 /** An import edge. */
@@ -62,6 +66,8 @@ export interface Side {
 	owner(path: string): WorkspacePackage | null;
 	/** The directory of the nearest package.json at or above `dir`, or null. */
 	package_dir(dir: string): string | null;
+	/** The directory of the package.json that declares `name` for `file`, as the resolver finds it. */
+	declarer(file: string, name: string): string | null;
 }
 
 /** Imports read once per blob and file kind, across both commits. */
@@ -81,9 +87,9 @@ export function read_side(
 	sha: string,
 	root: string,
 	settings: ResolveSettings,
-	cache: ParseCache
+	cache: ParseCache,
+	files: ReadonlyMap<string, TreeFile> = tree_files(top, sha)
 ): Side {
-	const files = tree_files(top, sha);
 	const paths = [...files.keys()].sort(cmp);
 	const wanted = paths.filter(
 		(p) =>
@@ -92,10 +98,14 @@ export function read_side(
 				posix.basename(p) === 'package.json' ||
 				posix.basename(p) === 'pnpm-workspace.yaml')
 	);
-	const need = wanted.filter((p) => {
-		const f = files.get(p)!;
-		return !(is_parsed(p) && cache.has(key(f.oid, p)));
-	});
+	const links = paths.filter((p) => files.get(p)!.link);
+	const need = [
+		...wanted.filter((p) => {
+			const f = files.get(p)!;
+			return !(is_parsed(p) && cache.has(key(f.oid, p)));
+		}),
+		...links
+	];
 	const text = read_blobs(
 		top,
 		need.map((p) => files.get(p)!.oid)
@@ -143,6 +153,24 @@ export function read_side(
 	const whole = new Set<string>();
 	for (const p of paths) {
 		const f = files.get(p)!;
+		if (f.link) {
+			const to = blob(p) ?? '';
+			const at = to.startsWith('/') ? null : normal_path(posix.join(dir_of(p), to));
+			if (at !== null && files.has(at)) {
+				edges.set(p, [{ to: at, line: 0, specifier: to }]);
+				if (is_parsed(p) || is_parsed(at) || is_unread(at)) modules.add(p);
+			} else
+				blind.set(p, [
+					{
+						line: 1,
+						why:
+							at === null
+								? `a symbolic link to ${to}, outside the repository`
+								: `a symbolic link to ${to}, which is no file in this commit`
+					}
+				]);
+			continue;
+		}
 		if (is_unread(p)) {
 			blind.set(p, [{ line: 1, why: `the imports of a ${posix.extname(p)} file are not read` }]);
 			continue;
@@ -217,7 +245,8 @@ export function read_side(
 		manifests,
 		workspace_file: ws.file,
 		owner,
-		package_dir
+		package_dir,
+		declarer: (file, name) => declarer(tree, file, name)
 	};
 }
 
@@ -248,6 +277,13 @@ function dedupe(list: Edge[]): Edge[] {
 
 function key(oid: string, path: string): string {
 	return `${oid}${path.endsWith('.svelte') ? ':svelte' : posix.extname(path)}`;
+}
+
+/** `p` normalized, as a path from the top, or null when it climbs out of it. */
+function normal_path(p: string): string | null {
+	const n = posix.normalize(p);
+	if (n === '..' || n.startsWith('../')) return null;
+	return n === '.' ? '' : n.replace(/\/$/, '');
 }
 
 function dir_of(p: string): string {

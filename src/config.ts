@@ -215,7 +215,15 @@ interface Node {
 export function read_config(dir: string): HeisenbenchConfig | null {
 	const file = join(dir, CONFIG_FILE);
 	if (!present(file)) return null;
-	const parsed = parseSync(file, readFileSync(file, 'utf8'), { sourceType: 'module', lang: 'ts' });
+	return parse_config(readFileSync(file, 'utf8'), file);
+}
+
+/**
+ * A config file's text read as data and checked (see the top of this file). `file` names it in
+ * every error: a path, or (affected/) a path at a commit.
+ */
+export function parse_config(text: string, file: string): HeisenbenchConfig {
+	const parsed = parseSync(file, text, { sourceType: 'module', lang: 'ts' });
 	if (parsed.errors.length > 0)
 		throw new ConfigError(`heisenbench: ${file} does not parse: ${parsed.errors[0]!.message}`);
 	const exported = (parsed.program.body as unknown as Node[]).find(

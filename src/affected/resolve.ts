@@ -10,13 +10,21 @@ import type { Import } from './parse.ts';
  * of on disk:
  *
  *   - the config's `alias` (loader/alias.ts), a path target resolving like a relative import;
- *   - a relative import: the file itself, then the source file it names (loader/resolve.ts:
- *     `./x.js` -> `./x.ts`, `./x` -> `./x.ts` or `./x/index.ts`); a `require` also tries Node's
- *     CommonJS extensions;
+ *   - a relative `import`: the file itself, then the source file it names (loader/resolve.ts:
+ *     `./x.js` -> `./x.ts`, `./x` -> `./x.ts` or `./x/index.ts`), as the loader tries it once
+ *     Node has not found the file;
+ *   - a relative `require`: Node's CommonJS order only (`./x`, `./x.js`, `./x.json`, `./x.node`,
+ *     then the directory's package.json `main`, then `index.js`, `index.json`, `index.node`). The
+ *     loader's fallback never runs for a require: Node's CommonJS "not found" is
+ *     `MODULE_NOT_FOUND`, which loader/resolve.ts `not_found` does not take, so `./x` is `x.js`
+ *     even when `x.ts` is there too, and `./only` with only `only.ts` is not found;
  *   - `#name`: the nearest package.json's `imports`;
  *   - a package: the importer's own package by its name, then a workspace package by its name
- *     (its `exports` under the export conditions, else `main`, else `index.js`), else a package
- *     from the registry, which the nearest package.json files must declare.
+ *     (its `exports` under the export conditions, else `main` as Node's legacy main lookup tries
+ *     it, `main`, `main.js`, `main.json`, `main.node`, `main/index.js`, ..., else `index.js`;
+ *     the loader's fallback never runs for a package name), else a package from the registry,
+ *     which a package.json at or above the importer must declare: the nearest that does
+ *     ({@link declarer}).
  *
  * A workspace package whose entry is not in git (built output, like `dist/index.js`) is reached
  * as a whole: any change in it reaches the importer.
@@ -40,8 +48,11 @@ export type Target =
 	| { readonly kind: 'file'; readonly path: string }
 	/** A workspace package, whole: its entry is not in git. */
 	| { readonly kind: 'package'; readonly dir: string; readonly name: string }
-	/** A package from the registry, by name: the lockfile and the manifests say which version. */
-	| { readonly kind: 'external'; readonly name: string }
+	/**
+	 * A package from the registry, by name: the lockfile and the manifests say which version.
+	 * `declared`: the directory of the package.json that declares it ({@link declarer}).
+	 */
+	| { readonly kind: 'external'; readonly name: string; readonly declared: string }
 	| { readonly kind: 'builtin' }
 	/** Heisenbench cannot tell where it goes. */
 	| { readonly kind: 'blind'; readonly why: string };
@@ -138,18 +149,52 @@ function relative_file(tree: ResolveTree, dir: string, spec: string, imp: Import
 	const plain = q === -1 ? spec : spec.slice(0, q);
 	const exact = normal(posix.join(dir, plain));
 	if (exact === null) return blind_outside(spec);
-	if (tree.has(exact)) return { kind: 'file', path: exact };
-	// loader/resolve.ts, from a source file outside node_modules
-	const tries = source_candidates(plain, `file:///repo/${dir}/x.ts`);
-	if (imp.kind === 'require') {
-		const base = plain.endsWith('/') ? plain.slice(0, -1) : plain;
-		tries.push(`${base}.js`, `${base}.json`, `${base}/index.js`, `${base}/index.json`);
-	}
-	for (const t of tries) {
-		const p = normal(posix.join(dir, t));
-		if (p !== null && tree.has(p)) return { kind: 'file', path: p };
-	}
+	const found = imp.kind === 'require' ? cjs_file(tree, exact) : esm_file(tree, dir, plain, exact);
+	if (found !== null) return { kind: 'file', path: found };
 	return { kind: 'blind', why: `${JSON.stringify(imp.specifier)} names no file in this commit` };
+}
+
+/** An `import`: the file, then the loader's source candidates (loader/resolve.ts). */
+function esm_file(tree: ResolveTree, dir: string, plain: string, exact: string): string | null {
+	if (tree.has(exact)) return exact;
+	// loader/resolve.ts, from a source file outside node_modules
+	for (const t of source_candidates(plain, `file:///repo/${dir}/x.ts`)) {
+		const p = normal(posix.join(dir, t));
+		if (p !== null && tree.has(p)) return p;
+	}
+	return null;
+}
+
+const CJS_EXTENSIONS = ['.js', '.json', '.node'] as const;
+
+/**
+ * A `require` of the path `p`: Node's CommonJS LOAD_AS_FILE, then LOAD_AS_DIRECTORY (its
+ * package.json `main`, then `index`). Nothing else: the loader's fallback never runs for it.
+ */
+function cjs_file(tree: ResolveTree, p: string): string | null {
+	const file = (f: string): string | null => {
+		if (f !== '' && tree.has(f)) return f;
+		for (const e of CJS_EXTENSIONS) if (tree.has(f + e)) return f + e;
+		return null;
+	};
+	const index = (d: string): string | null => {
+		for (const e of CJS_EXTENSIONS) {
+			const f = d === '' ? `index${e}` : `${d}/index${e}`;
+			if (tree.has(f)) return f;
+		}
+		return null;
+	};
+	const hit = file(p);
+	if (hit !== null) return hit;
+	const m = tree.manifest(p);
+	if (m !== null && typeof m.main === 'string') {
+		const main = normal(posix.join(p, m.main));
+		if (main !== null) {
+			const r = file(main) ?? index(main);
+			if (r !== null) return r;
+		}
+	}
+	return index(p);
 }
 
 /** `#name`: the nearest package.json's `imports`. */
@@ -200,18 +245,28 @@ function bare(
 		const m = tree.manifest(dir);
 		if (m !== null) return package_entry(tree, dir, name, m, sub, conditions);
 	}
-	// declared by the importer's package.json or one above it
-	let at: string | null = own;
-	while (at !== null) {
-		const m = tree.manifest(at);
-		if (m !== null && DEP_FIELDS.some((f) => is_record(m[f]) && Object.hasOwn(m[f], name)))
-			return { kind: 'external', name };
-		at = at === '' ? null : tree.package_dir(parent_dir(at));
-	}
+	const declared = declarer(tree, importer, name);
+	if (declared !== null) return { kind: 'external', name, declared };
 	return {
 		kind: 'blind',
 		why: `package ${name} is declared in no package.json at or above this file`
 	};
+}
+
+/**
+ * The directory of the package.json that declares the package `name` for `importer`: the
+ * nearest at or above the importer's own package.json whose dependency fields name it; null
+ * when none does. The manifest rule (affected/index.ts) asks the same question.
+ */
+export function declarer(tree: ResolveTree, importer: string, name: string): string | null {
+	let at = tree.package_dir(posix.dirname(importer));
+	while (at !== null) {
+		const m = tree.manifest(at);
+		if (m !== null && DEP_FIELDS.some((f) => is_record(m[f]) && Object.hasOwn(m[f], name)))
+			return at;
+		at = at === '' ? null : tree.package_dir(parent_dir(at));
+	}
+	return null;
 }
 
 function parent_dir(dir: string): string {
@@ -236,18 +291,26 @@ function package_entry(
 				kind: 'blind',
 				why: `${JSON.stringify(name + sub.slice(1))} is not exported by ${name}`
 			};
-	} else if (sub === '.') target = typeof m.main === 'string' ? m.main : 'index.js';
-	else target = sub;
-	const p = normal(posix.join(dir, target));
-	if (p !== null && tree.has(p)) return { kind: 'file', path: p };
-	if (m.exports === undefined && p !== null) {
-		const tries = source_candidates(
-			target.startsWith('.') ? target : `./${target}`,
-			`file:///repo/${dir}/x.ts`
-		);
+		const p = normal(posix.join(dir, target));
+		if (p !== null && tree.has(p)) return { kind: 'file', path: p };
+	} else if (sub === '.') {
+		// Node's legacy main lookup, for an import and a require alike
+		const tries =
+			typeof m.main === 'string'
+				? ['', '.js', '.json', '.node', '/index.js', '/index.json', '/index.node'].map(
+						(e) => m.main + e
+					)
+				: [];
+		tries.push('index.js', 'index.json', 'index.node');
 		for (const t of tries) {
-			const q = normal(posix.join(dir, t));
-			if (q !== null && tree.has(q)) return { kind: 'file', path: q };
+			const p = normal(posix.join(dir, t));
+			if (p !== null && tree.has(p)) return { kind: 'file', path: p };
+		}
+	} else {
+		const p = normal(posix.join(dir, sub));
+		if (p !== null) {
+			const r = cjs_file(tree, p);
+			if (r !== null) return { kind: 'file', path: r };
 		}
 	}
 	return { kind: 'package', dir, name };

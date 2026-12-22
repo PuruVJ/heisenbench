@@ -84,24 +84,31 @@ export type AffectedReason =
  * - `affected`: a change reaches it (`reasons` say how).
  * - `unknown`: no change is seen to reach it, but its graph has an import Heisenbench cannot see.
  * - `unaffected`: no change reaches it, and its whole graph was seen.
- * - `removed` (benches): a bench file at the base that the head no longer has.
+ * - `removed`: a bench file at the base that is no bench at the head (deleted, or the head's
+ *   config no longer matches it), or a workspace package at the base the head no longer has.
  */
 export type AffectedState = 'affected' | 'unknown' | 'unaffected' | 'removed';
 
-/** A bench file: one the config's `benches` globs match at the head (or, `removed`, at the base). */
+/**
+ * A bench file: one the `benches` globs of the head's config match at the head (or, `removed`,
+ * one the base's config matches at the base).
+ */
 export interface AffectedBench {
 	readonly file: string;
 	readonly state: AffectedState;
 	readonly reasons: readonly AffectedReason[];
 }
 
-/** A workspace package at the head: the test packages a change reaches. */
+/**
+ * A workspace package at the head (or, `removed`, at the base): the test packages a change
+ * reaches.
+ */
 export interface AffectedPackage {
 	/** Its package.json `name` (its directory when it has none). */
 	readonly name: string;
 	/** Its directory from the repository top ('' is the top). */
 	readonly dir: string;
-	readonly state: Exclude<AffectedState, 'removed'>;
+	readonly state: AffectedState;
 	readonly reasons: readonly AffectedReason[];
 }
 

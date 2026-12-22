@@ -55,18 +55,22 @@ function repo(
 	return dir;
 }
 
-function input(dir: string, o: Partial<AffectedInput> = {}): AffectedInput {
+/** The input for `dir`, its benches `bench/*.bench.ts` given inline unless the test gives others. */
+function input(
+	dir: string,
+	o: Partial<Omit<AffectedInput, 'inline'>> & NonNullable<AffectedInput['inline']> = {}
+): AffectedInput {
+	const { benches = ['bench/*.bench.ts'], alias, conditions, ...rest } = o;
 	return {
 		dir,
 		base: 'HEAD~1',
 		head: 'HEAD',
-		benches: ['bench/*.bench.ts'],
-		benches_dir: dir,
-		alias: {},
-		conditions: [],
-		config_file: null,
-		preloads: [],
-		...o
+		inline: {
+			benches,
+			...(alias !== undefined && { alias }),
+			...(conditions !== undefined && { conditions })
+		},
+		...rest
 	};
 }
 
@@ -543,21 +547,17 @@ test('the config file or a preload it names changed: every bench is affected', (
 	const dir = repo(
 		{
 			'package.json': PKG,
-			'heisenbench.config.ts': 'export default { benches: [] };\n',
+			'heisenbench.config.ts': "export default { benches: ['bench/*.bench.ts'] };\n",
 			'setup.ts': 'export {};\n',
 			'bench/a.bench.ts': 'export {};\n'
 		},
 		{
-			'heisenbench.config.ts': 'export default { benches: ["bench/*.bench.ts"] };\n',
+			'heisenbench.config.ts':
+				"export default { benches: ['bench/*.bench.ts'], import: ['./setup.ts'] };\n",
 			'setup.ts': 'export const x = 1;\n'
 		}
 	);
-	const r = compute_affected(
-		input(dir, {
-			config_file: join(dir, 'heisenbench.config.ts'),
-			preloads: [join(dir, 'setup.ts')]
-		})
-	);
+	const r = compute_affected({ dir, base: 'HEAD~1', head: 'HEAD' });
 	assert.deepEqual(bench(r, 'bench/a.bench.ts').reasons, [
 		{
 			kind: 'imports',

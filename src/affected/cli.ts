@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { send_result } from '../api/channel.ts';
 import type { FoundConfig } from '../config.ts';
@@ -13,22 +12,23 @@ import type { AffectedReason, AffectedResult } from './types.ts';
  * package and a count. The exit code is 0 whatever the states.
  */
 
-/** The command, given its flags and the config the caller merged. */
-export function affected_main(flags: Map<string, string>, config: FoundConfig | null): number {
+/**
+ * The command, given its flags and the keys the caller gave inline (api/affected.ts): only
+ * those, never a config file, which each commit's own config gives (affected/index.ts).
+ */
+export function affected_main(flags: Map<string, string>, inline: FoundConfig | null): number {
 	const base = flags.get('base');
 	if (base === undefined) throw new UsageError('--base <rev> is required');
 	const dir = resolve(flags.get('root') ?? process.cwd());
-	const config_file = config !== null && existsSync(config.file) ? config.file : null;
 	const result = compute_affected({
 		dir,
 		base,
 		head: flags.get('head') ?? 'HEAD',
-		benches: config?.benches ?? [],
-		benches_dir: config?.dir ?? dir,
-		alias: config?.alias ?? {},
-		conditions: config?.conditions ?? [],
-		config_file,
-		preloads: config?.import ?? []
+		inline: {
+			...(inline?.benches !== undefined && { benches: inline.benches }),
+			...(inline?.alias !== undefined && { alias: inline.alias }),
+			...(inline?.conditions !== undefined && { conditions: inline.conditions })
+		}
 	});
 	const out = flags.get('out');
 	if (out !== undefined) write_json(out, result);

@@ -1,9 +1,13 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { CONFIG_FILE, alias_is_path, parse_config } from '../config.ts';
+import type { HeisenbenchConfig } from '../config.ts';
 import type { AliasMap } from '../loader/alias.ts';
-import { changes, cmp, commit_of, merge_base, repo_top } from './git.ts';
-import type { Change } from './git.ts';
+import { changes, cmp, commit_of, merge_base, read_blobs, repo_top, tree_files } from './git.ts';
+import type { Change, TreeFile } from './git.ts';
+import type { Blind } from './parse.ts';
+import { ConfigError } from '../usage.ts';
 import { read_side } from './side.ts';
 import type { ParseCache, Side } from './side.ts';
 import type { Manifest } from './resolve.ts';
@@ -42,6 +46,17 @@ export type * from './types.ts';
  *   config         the run's heisenbench.config.ts, and the files its `import` preloads: every
  *                  bench.
  *
+ * Each commit is read with its own config (side_config): the nearest heisenbench.config.ts at or
+ * above the root in that commit, as `run` at that commit would find it. Its `benches`, `alias`,
+ * `conditions` and `import` give that commit's bench list and graph; a key given inline
+ * replaces it on both sides. A config that does not read at a commit is a ConfigError naming the
+ * commit: without it that commit's benches and imports are not known, so no state could be told.
+ *
+ * `unknown` is worked out on the head graph only. An import Heisenbench cannot see that hides a
+ * path only the base graph has is safe to leave out: for that path to differ from the head's,
+ * a file on it changed or one of its imports went elsewhere, and either is a cause that already
+ * makes the bench affected.
+ *
  * What it cannot see is told, never taken as unaffected: a bench or package with no cause that
  * reaches an import Heisenbench cannot see (side.ts `blind`) is `unknown`, and a changed file no
  * bench and no package was seen to reach is `unreached` (a file read at runtime is not seen).
@@ -54,16 +69,31 @@ export interface AffectedInput {
 	readonly dir: string;
 	readonly base: string;
 	readonly head: string;
-	/** Globs of the bench files, from `benches_dir`. */
+	/**
+	 * Config keys given inline (`affected()` options): each replaces the key of each commit's
+	 * config. `benches` are globs from `dir`; `alias` path targets are absolute.
+	 */
+	readonly inline?: {
+		readonly benches?: readonly string[];
+		readonly alias?: AliasMap;
+		readonly conditions?: readonly string[];
+	};
+}
+
+/** The settings one commit is read with: its config's, or the inline keys. */
+interface SideConfig {
+	/** The config file, from the top; null when the commit has none. */
+	readonly file: string | null;
 	readonly benches: readonly string[];
-	readonly benches_dir: string;
-	/** The config's alias, path targets absolute. */
+	/** The directory the bench globs are from, from the top. */
+	readonly bench_dir: string;
+	/** Path targets absolute. */
 	readonly alias: AliasMap;
 	readonly conditions: readonly string[];
-	/** The config file (absolute), when there is one. */
-	readonly config_file: string | null;
-	/** The config's `import` preloads (absolute). */
+	/** The `import` preloads, from the top. */
 	readonly preloads: readonly string[];
+	/** Preloads Heisenbench cannot see: outside the repository, or no file in the commit. */
+	readonly blind_preloads: readonly string[];
 }
 
 const LOCKFILES: ReadonlySet<string> = new Set([
@@ -138,30 +168,51 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 	const head_sha = commit_of(top, input.head, '--head');
 	const mb = merge_base(top, base_sha, head_sha);
 	const list = changes(top, mb, head_sha);
-	const alias: Record<string, string> = {};
-	for (const [k, v] of Object.entries(input.alias))
-		alias[k] = v.startsWith('/') || /^[A-Za-z]:[\\/]/.test(v) ? real(v) : v;
-	const settings = { alias, conditions: input.conditions, top };
+	const inline = input.inline ?? {};
+	const inline_alias =
+		inline.alias === undefined
+			? undefined
+			: Object.fromEntries(
+					Object.entries(inline.alias).map(([k, v]) => [
+						k,
+						v.startsWith('/') || /^[A-Za-z]:[\\/]/.test(v) ? real(v) : v
+					])
+				);
 	const cache: ParseCache = new Map();
-	const sides: Record<SideName, Side> = {
-		base: read_side(top, mb, root, settings, cache),
-		head: read_side(top, head_sha, root, settings, cache)
+	const read = (sha: string, side: SideName): { side: Side; config: SideConfig } => {
+		const files = tree_files(top, sha);
+		const config = side_config(top, sha, side, files, root, {
+			...(inline.benches !== undefined && { benches: inline.benches }),
+			...(inline_alias !== undefined && { alias: inline_alias }),
+			...(inline.conditions !== undefined && { conditions: inline.conditions })
+		});
+		const settings = { alias: config.alias, conditions: config.conditions, top };
+		return { side: read_side(top, sha, root, settings, cache, files), config };
+	};
+	const base_read = read(mb, 'base');
+	const head_read = read(head_sha, 'head');
+	const sides: Record<SideName, Side> = { base: base_read.side, head: head_read.side };
+	const configs: Record<SideName, SideConfig> = {
+		base: base_read.config,
+		head: head_read.config
 	};
 
-	const bench_dir = from_top(input.benches_dir);
-	const benches_of = (s: Side): string[] =>
-		bench_dir === null ? [] : match_benches([...s.files.keys()], input.benches, bench_dir);
 	const bench_list: Record<SideName, string[]> = {
-		base: benches_of(sides.base),
-		head: benches_of(sides.head)
+		base: match_benches([...sides.base.files.keys()], configs.base.benches, configs.base.bench_dir),
+		head: match_benches([...sides.head.files.keys()], configs.head.benches, configs.head.bench_dir)
 	};
-	const preloads = new Set(input.preloads.map(from_top).filter((p): p is string => p !== null));
-	const config = input.config_file === null ? null : from_top(input.config_file);
+	const config_files = new Set(
+		[configs.base.file, configs.head.file].filter((f): f is string => f !== null)
+	);
 
 	const graph = (s: SideName) => {
 		const side = sides[s];
 		const benches = bench_list[s];
 		const is_bench = new Set(benches);
+		const preloads = new Set([...configs[s].preloads, ...configs[s].blind_preloads]);
+		const blind_preload: readonly Blind[] = [
+			{ line: 1, why: 'a preload the config names, which is no file in this commit' }
+		];
 		return {
 			side,
 			importers: (n: string): readonly string[] => {
@@ -173,18 +224,22 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 				return is_bench.has(n) && preloads.size > 0
 					? [...new Set([...l, ...preloads])].sort(cmp)
 					: l;
-			}
+			},
+			blind: (n: string): readonly Blind[] | undefined =>
+				configs[s].blind_preloads.includes(n) ? blind_preload : side.blind.get(n)
 		};
 	};
 	const graphs = { base: graph('base'), head: graph('head') };
 
-	const { causes, handled } = causes_of(list, sides, bench_list, config);
+	const { causes, handled } = causes_of(list, sides, bench_list, config_files);
 
 	const bench_reasons = new Map<string, Map<number, { reason: AffectedReason; len: number }>>();
 	const package_reasons = new Map<string, Map<number, { reason: AffectedReason; len: number }>>();
 	const head_benches = new Set(bench_list.head);
 	const head_packages = new Map(sides.head.workspace.map((p) => [p.dir, p]));
 	const reached_by = new Set<number>();
+	/** Causes a package reached only by holding the changed file. */
+	const package_held = new Set<number>();
 	const keep = (
 		into: Map<string, Map<number, { reason: AffectedReason; len: number }>>,
 		key: string,
@@ -229,7 +284,10 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 			}
 			for (const [dir, n] of best) {
 				keep(package_reasons, dir, i, cause.reason(chain(n), s));
-				reached_by.add(i);
+				// a package holding a changed file nothing imports does not count as seeing it
+				// reached: a load by path at runtime (a Worker, a child process) is not seen
+				if (chain(n).length > 1 || g.importers(n).length > 0) reached_by.add(i);
+				else package_held.add(i);
 			}
 		}
 	});
@@ -239,7 +297,7 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 		const parent = walk(starts, g.imports);
 		const out: AffectedReason[] = [];
 		for (const n of [...parent.keys()].sort(cmp)) {
-			const sites = g.side.blind.get(n);
+			const sites = g.blind(n);
 			if (sites === undefined) continue;
 			const chain = [n];
 			for (let at = parent.get(n); at !== null && at !== undefined; at = parent.get(at))
@@ -310,16 +368,44 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 		});
 	}
 
+	const head_dirs = new Set(sides.head.workspace.map((p) => p.dir));
+	for (const p of sides.base.workspace) {
+		if (head_dirs.has(p.dir)) continue;
+		const manifest = p.dir === '' ? 'package.json' : `${p.dir}/package.json`;
+		const c = list.find((x) => (x.from ?? x.path) === manifest && x.status !== 'added');
+		packages.push({
+			name: p.name,
+			dir: p.dir,
+			state: 'removed',
+			reasons: c
+				? [
+						{
+							kind: 'changed',
+							chain: [manifest],
+							file: c.path,
+							status: c.status,
+							...(c.from !== undefined && { from: c.from }),
+							side: 'base'
+						}
+					]
+				: []
+		});
+	}
+	packages.sort((a, b) => cmp(a.dir, b.dir));
+
 	const unreached: AffectedUnreached[] = [];
 	causes.forEach((cause, i) => {
 		const c = cause.change;
 		if (c === undefined || reached_by.has(i) || handled.has(c.path)) return;
 		const code = sides.head.modules.has(c.path) || sides.base.modules.has(c.from ?? c.path);
+		const held = package_held.has(i);
 		unreached.push({
 			path: c.path,
-			why: code
-				? 'no bench and no package imports it'
-				: 'no static import reaches it; a runtime file read is not seen'
+			why: held
+				? 'its package holds it, but nothing imports it; a load by path at runtime (a Worker, a child process) is not seen'
+				: code
+					? 'no bench and no package imports it'
+					: 'no static import reaches it; a runtime file read is not seen'
 		});
 	});
 	unreached.sort((a, b) => cmp(a.path, b.path));
@@ -345,12 +431,80 @@ export function compute_affected(input: AffectedInput): AffectedResult {
 	};
 }
 
+/**
+ * The settings commit `sha` is read with: the nearest heisenbench.config.ts at or above `root`
+ * in it (up to the top, as find_config stops at the repository), read from the commit as data,
+ * with each `inline` key in place of the config's. A config that does not read is a ConfigError
+ * naming the file and the commit.
+ */
+function side_config(
+	top: string,
+	sha: string,
+	side: SideName,
+	files: ReadonlyMap<string, TreeFile>,
+	root: string,
+	inline: { benches?: readonly string[]; alias?: AliasMap; conditions?: readonly string[] }
+): SideConfig {
+	let file: string | null = null;
+	let dir = root;
+	for (let d: string | null = root; d !== null; d = d === '' ? null : dir_of(d)) {
+		const p = d === '' ? CONFIG_FILE : `${d}/${CONFIG_FILE}`;
+		if (files.has(p)) {
+			file = p;
+			dir = d;
+			break;
+		}
+	}
+	let c: HeisenbenchConfig = {};
+	if (file !== null) {
+		const where = `${file} at ${sha.slice(0, 12)} (${side})`;
+		let f = files.get(file)!;
+		if (f.link) {
+			// a config that is a link: the file it names, when the commit has it
+			const to = read_blobs(top, [f.oid]).get(f.oid) ?? '';
+			const at = to.startsWith('/') ? null : posix.normalize(posix.join(dir_of(file), to));
+			const target = at === null || at.startsWith('../') ? undefined : files.get(at);
+			if (target === undefined || target.link)
+				throw new ConfigError(
+					`heisenbench: ${where} is a symbolic link to ${to}, which is no file in this commit`
+				);
+			f = target;
+		}
+		c = parse_config(read_blobs(top, [f.oid]).get(f.oid) ?? '', where);
+	}
+	const abs = (p: string): string => join(top, dir, p);
+	const alias =
+		inline.alias ??
+		Object.fromEntries(
+			Object.entries(c.alias ?? {}).map(([k, v]) => [k, alias_is_path(v) ? abs(v) : v])
+		);
+	const preloads: string[] = [];
+	const blind_preloads: string[] = [];
+	for (const p of c.import ?? []) {
+		const at = posix.isAbsolute(p)
+			? posix.relative(top.split(sep).join('/'), p)
+			: posix.normalize(posix.join(dir, p));
+		if (posix.isAbsolute(at) || at === '..' || at.startsWith('../')) blind_preloads.push(abs(p));
+		else if (files.has(at)) preloads.push(at);
+		else blind_preloads.push(at);
+	}
+	return {
+		file,
+		benches: inline.benches ?? c.benches ?? [],
+		bench_dir: inline.benches !== undefined ? root : dir,
+		alias,
+		conditions: inline.conditions ?? c.conditions ?? [],
+		preloads: preloads.sort(cmp),
+		blind_preloads: blind_preloads.sort(cmp)
+	};
+}
+
 /** Every cause of the change, and the changed paths a rule handled (never `unreached`). */
 function causes_of(
 	list: readonly Change[],
 	sides: Record<SideName, Side>,
 	benches: Record<SideName, readonly string[]>,
-	config: string | null
+	config_files: ReadonlySet<string>
 ): { causes: Cause[]; handled: Set<string> } {
 	const causes: Cause[] = [];
 	const handled = new Set<string>();
@@ -435,8 +589,15 @@ function causes_of(
 					}
 			}
 			for (const [n, fields] of [...deps].sort((a, b) => cmp(a[0], b[0]))) {
+				// the files whose import of `n` this package.json declares, found as the resolver
+				// finds it (resolve.ts declarer): the nearest package.json at or above that names it
 				const users = (s: SideName, d: string | null): string[] =>
-					d === null ? [] : scope(s, d).filter((p) => sides[s].packages.get(p)?.includes(n));
+					d === null
+						? []
+						: [...sides[s].packages]
+								.filter(([p, names]) => names.includes(n) && sides[s].declarer(p, n) === d)
+								.map(([p]) => p)
+								.sort(cmp);
 				causes.push(
 					manifest_cause(c.path, fields, { head: users('head', hd), base: users('base', bd) })
 				);
@@ -493,7 +654,7 @@ function causes_of(
 				);
 			continue;
 		}
-		if (config !== null && (c.path === config || c.from === config)) {
+		if (config_files.has(c.path) || (c.from !== undefined && config_files.has(c.from))) {
 			handled.add(c.path);
 			const file = c.path;
 			causes.push({

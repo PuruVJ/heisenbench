@@ -11,8 +11,9 @@ import type { CallMode, RunOutcome } from './run.ts';
 
 /**
  * Options of {@link affected}: the flags of `heisenbench affected`, and the config keys it reads,
- * which replace the config file's key of the same name (never merged into it). Relative paths
- * are from `root`.
+ * which replace the key of the same name in each commit's config (never merged into it).
+ * Relative paths are from `root`. `limits` replaces the working tree's config's: it is how long
+ * this call may run, not part of either commit.
  */
 export interface AffectedOptions extends Pick<
 	HeisenbenchConfig,
@@ -97,24 +98,19 @@ export async function affected_command(
 			cause: e
 		});
 	}
-	let config: Record<string, unknown> | null =
-		found === null && Object.keys(keys).length === 0
-			? null
-			: { ...(found ?? { file: 'affected options', dir: root }) };
+	// the child gets only the inline keys: each commit's own config gives the rest
+	// (affected/index.ts); the working tree's config gives only this call's limit
+	const config: Record<string, unknown> | null =
+		Object.keys(keys).length === 0 ? null : { file: 'affected options', dir: root };
 	if (config !== null) {
-		if (keys.benches !== undefined) {
-			// inline globs are from root, as every inline path is
-			config.benches = keys.benches;
-			config.dir = root;
-		}
+		if (keys.benches !== undefined) config.benches = keys.benches;
 		if (keys.alias !== undefined)
 			config.alias = Object.fromEntries(
 				Object.entries(keys.alias).map(([a, p]) => [a, alias_is_path(p) ? resolve(root, p) : p])
 			);
 		if (keys.conditions !== undefined) config.conditions = keys.conditions;
-		if (keys.limits !== undefined) config.limits = keys.limits;
 	}
-	const limit = (config as FoundConfig | null)?.limits?.affected;
+	const limit = keys.limits !== undefined ? keys.limits.affected : found?.limits?.affected;
 	const where =
 		keys.limits !== undefined ? 'affected options' : (found?.file ?? 'affected options');
 
