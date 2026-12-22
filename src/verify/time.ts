@@ -108,8 +108,11 @@ export function time_checks(): Check[] {
 						got[c] =
 							`${verdict} (CPU/op ${pct(cpu)}, p50 ${pct(p50)} ${wall}, steps ${steps === 'same' ? '=' : steps === 'slower' ? 'up' : 'down'})`;
 						// @why wall time may miss a planted change on a loaded machine (a wider spread says
-						// same), but load never makes an unchanged case read changed, so `same` is still
-						// checked on p50 (verify: time/comments fails with the noise rule cut to its floor)
+						// same), but load lands on both sides alike (they take turns, the order flipping), so
+						// `same` is still checked on p50. This catches a rule that calls noise a change only
+						// when an unchanged case drifts past the floor; the rule itself is pinned by
+						// compare-noise.test.ts › overlapping repeats are noise, however far the medians are,
+						// and › apart but within the wider spread is noise
 						const backwards =
 							(want === 'slower' && wall === 'faster') ||
 							(want === 'faster' && wall === 'slower') ||
