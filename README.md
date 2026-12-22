@@ -739,7 +739,9 @@ affected   package app  src/rank.ts modified
   `process.getBuiltinModule`, any use of `node:module` but `createRequire`, a `.require()` or
   `._load()` call on any object, `eval`, `Function`, `x.constructor` called or kept, `arguments`
   outside a function, and an import of `node:vm`, `node:inspector` or `node:repl`. A local
-  variable of the same name (`for (const module of list)`) is not the global.
+  variable of the same name (`for (const module of list)`) is not the global. A reader that
+  does not run the code cannot see code made through reflection (a computed key that reaches a
+  function's `constructor`).
 - What it cannot see is told, never taken as "not affected". A bench or package that no change
   reaches, but whose graph has an import it cannot follow (a computed `import(x)`, a form the
   `require` allow list does not read, an import of no file in the commit, a preload outside the
