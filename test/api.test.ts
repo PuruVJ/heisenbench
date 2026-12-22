@@ -657,6 +657,71 @@ test('run: a bench that writes on fd 3 writes on the channel and rejects with FA
 	}
 });
 
+/** A bench file with one case, `c`, that writes a line on fd 3 when it loads. */
+const FD3_CASE = FD3 + bench_file({ c: 3 });
+
+/** The report at `file`: its case names and its load errors. */
+function on_disk(file: string): { cases: string[]; load_errors: Report['load_errors'] } {
+	const r = JSON.parse(readFileSync(file, 'utf8')) as Report;
+	return { cases: r.cases.map((c) => c.name), load_errors: r.load_errors };
+}
+
+const FD3_LOAD_ERROR = {
+	file: 'fd3.bench.ts',
+	error: `its process wrote something that is not a message on its channel (fd ${CHANNEL_FD}): "junk"`
+};
+
+test('heisenbench run with isolate: a file that writes on fd 3 is a load error, and the files before and after it are kept', async () => {
+	const dir = temp_dir('heisenbench-cli-fd3-isolate-disk-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'fd3.bench.ts': FD3_CASE,
+		'b.bench.ts': bench_file({ b: 3 }),
+		[CONFIG_FILE]: config(`{ isolate: 'file' }`)
+	});
+	const r = cli(
+		['run', 'a.bench.ts', 'fd3.bench.ts', 'b.bench.ts', '--sha', 'f', '--out', 'r.json'],
+		dir
+	);
+	assert.equal(r.code, 1, r.err);
+	assert.match(r.err, /heisenbench run: its process wrote something that is not a message/);
+	assert.deepEqual(on_disk(join(dir, 'r.json')), {
+		cases: ['a', 'b'],
+		load_errors: [FD3_LOAD_ERROR]
+	});
+});
+
+test('run with isolate: a file that writes on fd 3 rejects with FAILED, its out keeps the other files and names it as a load error', async () => {
+	const dir = temp_dir('heisenbench-api-fd3-isolate-disk-');
+	write_files(dir, {
+		'sum.ts': SUM,
+		'a.bench.ts': bench_file({ a: 3 }),
+		'fd3.bench.ts': FD3_CASE,
+		'b.bench.ts': bench_file({ b: 3 })
+	});
+	const files: string[] = [];
+	const e = await rejects(
+		run({
+			root: dir,
+			files: ['a.bench.ts', 'fd3.bench.ts', 'b.bench.ts'],
+			sha: 'f',
+			isolate: 'file',
+			out: 'r.json',
+			onEvent: (ev) => {
+				if (ev.type === 'file') files.push(`${ev.file} ${ev.status}`);
+			}
+		}),
+		'FAILED'
+	);
+	assert.match(e.message, /not a message on its channel \(fd 3\): "junk"/);
+	assert.deepEqual(files, ['a.bench.ts loaded', 'fd3.bench.ts stopped', 'b.bench.ts loaded']);
+	assert.deepEqual(on_disk(join(dir, 'r.json')), {
+		cases: ['a', 'b'],
+		load_errors: [FD3_LOAD_ERROR]
+	});
+});
+
 test('heisenbench run: a line on the channel that is not a message is told and fails the command, with and without isolate', async () => {
 	for (const isolate of [false, true]) {
 		const dir = temp_dir('heisenbench-cli-bad-line-');
