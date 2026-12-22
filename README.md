@@ -700,28 +700,44 @@ affected   package app  src/rank.ts modified
 1 of 2 benches affected, 0 unknown; 1 of 1 packages affected, 0 unknown; 0 changed file(s) unreached; complete (1 changed file(s) from 3f2a9c1d0e4b to 8b7e6d5c4a3f)
 ```
 
-- Everything is read from the two commits, never the working tree. The import graph of each
-  commit is read without running anything: static imports, `export ... from`, `import()` and
-  `require()` of a literal string, `new URL('./x', import.meta.url)`, and the `<script>` blocks of
-  `.svelte` files. `import type` and `export type ... from` never load a module, so they are left
-  out. Imports resolve the way `run` resolves them: the config's `alias` and `conditions`,
-  package `exports` and `imports`, a workspace package by its name, and `./x.js` or `./x` for
-  `x.ts`.
+- Everything is read from the two commits, never the working tree, the config included: the
+  base graph uses the `heisenbench.config.ts` of the merge base, and the head graph the head's
+  (its `benches`, `alias`, `conditions` and `import`). A key given to `affected()` inline
+  replaces that key on both sides. A config that does not read at a commit fails with
+  `INVALID_CONFIG`, naming the file and the commit: without it, that commit's benches are not
+  known.
+- The import graph of each commit is read without running anything: static imports,
+  `export ... from`, `import()` and `require()` of a literal string (also a `require` made by
+  `createRequire(import.meta.url)`, and `module.require`), `new URL('./x', import.meta.url)`,
+  and the `<script>` blocks and markup `import()` of `.svelte` files. `import type` and
+  `export type ... from` never load a module, so they are left out. Imports resolve the way
+  `run` resolves them: the config's `alias` and `conditions`, package `exports` and `imports`,
+  a workspace package by its name, and `./x.js` or `./x` for `x.ts`. A `require` follows Node's
+  CommonJS order (`./x` is `x.js`, then `x.json`, even next to an `x.ts`), as it does under
+  Heisenbench's loader. A symbolic link git tracks is followed to its file.
 - A changed file reaches every bench that imports it, through any chain of imports, in either
   commit's graph (the base's for a file the head deleted). Each reason has the shortest chain,
   from the bench to the cause.
 - A changed package.json reaches every file under it when `name`, `type`, `main`, `module`,
-  `browser`, `exports`, `imports` or `workspaces` changed, and the files that import a
-  dependency whose version changed. `overrides`, `resolutions` and the `pnpm` fields that pick
-  versions, a lockfile, or a `pnpm-workspace.yaml` key other than `packages` reach every file
-  below them that imports a registry package (`rule: 'coarse'`: which versions moved is not read
-  yet). A changed `heisenbench.config.ts`, or a file its `import` preloads, reaches every bench.
+  `browser`, `exports`, `imports` or `workspaces` changed, and the files whose import of a
+  dependency it declares (the nearest package.json at or above the file that names it, as the
+  resolver finds it) when that dependency's version changed. `overrides`, `resolutions` and the
+  `pnpm` fields that pick versions, a lockfile, or a `pnpm-workspace.yaml` key other than
+  `packages` reach every file below them that imports a registry package (`rule: 'coarse'`:
+  which versions moved is not read yet). A changed `heisenbench.config.ts`, or a file its
+  `import` preloads, reaches every bench.
 - What it cannot see is told, never taken as "not affected". A bench or package that no change
-  reaches, but whose graph has an import it cannot follow (a computed `import(x)`, an import of
-  no file in the commit, a package no package.json declares, a file that does not parse, a
+  reaches, but whose graph has an import it cannot follow (a computed `import(x)`, a `require`
+  function passed around as a value, an import of no file in the commit, a package no
+  package.json declares, a file that does not parse, a symbolic link out of the repository, a
   `.vue` file), is `unknown`, with the file and line. A changed file no bench and no package was
-  seen to reach (a fixture read with `fs`, a README) is listed in `unreached`. Either sets
-  `complete` to false.
+  seen to reach (a fixture read with `fs`, a README), or a code file nothing imports (a Worker
+  started by path), is listed in `unreached`. Either sets `complete` to false.
+- `unknown` is worked out on the head graph only. That is enough: for an import it cannot see to
+  hide a path only the base graph has, a file on that path changed or one of its imports went
+  elsewhere, and either already makes the bench `affected`.
+- A bench at the base that is no bench at the head, or a workspace package the head no longer
+  has, is `removed`.
 - It needs the history down to the merge base: in a shallow clone (`fetch-depth: 1`) it fails
   and says to fetch more.
 

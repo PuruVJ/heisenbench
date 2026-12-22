@@ -7,7 +7,9 @@ import { UsageError } from '../usage.ts';
  * What `affected` reads from git: the repository top, the two commits and their merge base, the
  * files that changed between them, and each commit's files and their bytes. Everything is read
  * from the commits, never the working tree, so uncommitted edits are not seen and a run gives
- * the same answer on every machine.
+ * the same answer on every machine. That includes each commit's heisenbench.config.ts
+ * (affected/index.ts side_config): the base graph is read with the merge base's config, the head
+ * graph with the head's.
  */
 
 /** One changed path between the merge base and the head (`git diff --name-status -M`). */
