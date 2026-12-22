@@ -944,9 +944,9 @@ pass  app/cold-large             planted  configure: cold, shown (+774 steps/cal
 pass  app/cold-small             planted  configure: cold, suppressed (+5 steps/call)
 pass  app/hot-noop               no-op    nothing ranked
 pass  app/hot-small              planted  render_part: heavy, shown (+4 steps/call, 14 calls/request)
-pass  time/comments              no-op    work same (p50 0%, steps =), steady same (p50 0%, steps =)
-pass  time/faster                planted  work faster (p50 -76%, steps down), steady same (p50 0%, steps =)
-pass  time/slowdown              planted  work slower (p50 +305%, steps up), steady same (p50 0%, steps =)
+pass  time/comments              no-op    work same (CPU/op 0%, p50 +1% same, steps =), steady same (CPU/op 0%, p50 +0% same, steps =)
+pass  time/faster                planted  work faster (CPU/op -75%, p50 -75% faster, steps down), steady same (CPU/op 0%, p50 +3% same, steps =)
+pass  time/slowdown              planted  work slower (CPU/op +300%, p50 +312% slower, steps up), steady same (CPU/op 0%, p50 +1% same, steps =)
 ```
 
 The planted cases are in `test/*-key/`. Each is a base file and a changed copy with an

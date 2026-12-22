@@ -101,7 +101,8 @@ export function time_checks(): Check[] {
 						const ps = pr.cases.find((x) => x.name === c)?.totals.steps ?? NaN;
 						const steps: Verdict = ps > bs ? 'slower' : ps < bs ? 'faster' : 'same';
 						const pct = (v: typeof cpu) => {
-							const x = v && !v.unjudged ? ((v.pr - v.base) / v.base) * 100 : NaN;
+							if (!v || v.unjudged) return 'not read';
+							const x = ((v.pr - v.base) / v.base) * 100;
 							return `${x > 0 ? '+' : ''}${x.toFixed(0)}%`;
 						};
 						got[c] =
