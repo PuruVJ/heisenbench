@@ -602,6 +602,36 @@ own, which writes to the terminal and reads stdin as before. That child takes ev
 started with it when it ends, detached ones too, and ones its bench code starts in an `exit`
 listener.
 
+### `pr`
+
+`heisenbench pr --base origin/main` (and `pr({ base: 'origin/main' })`) counts a change in one
+call: it prepares the base tree, picks the bench files the change reaches, counts each one on both
+sides, several at once, and writes `result.json` and a `section.md` that fits in a PR comment.
+
+- At most `jobs` bench files run at once (default: the cores less one). Each file on each side is
+  a job in a child of its own, with `limits.run.timeoutMs` as its own limit (10 minutes when the
+  config sets none). `--budget-ms` is how long the counting may take in all.
+- Every picked bench file is in `files` once for each side, with one status: `ok`, `no-cases`,
+  `failed`, `stopped` (past its own limit, or running when the budget ran out) or `budget` (not
+  started before the budget ran out). A file is `ok` only when its own run sent its report before
+  its limit passed and before anything stopped it. A file that was not counted is never a file
+  with no change: it is listed in `section.md` and is a load error in its side's report.
+- The result is merged only after every file has ended, in the order of the files, never the
+  order they finished in. So `result.json` and both reports are the same bytes for any `jobs`.
+- No bench file starts after `signal` aborts, after `limits.pr.timeoutMs` passes, or after the
+  budget runs out.
+- When the promise settles, every process the call started has ended, and the base tree it wrote
+  is gone. The base tree is removed only after every process that could read it has ended.
+- If `signal` aborts before the promise settles, every process is killed and the promise rejects
+  with `ABORTED`, even when the budget ran out first. Past `limits.pr.timeoutMs` the same happens,
+  and the promise rejects with `LIMIT_EXCEEDED`.
+- `section.md` is at most `--max-chars` characters (default 60,000; GitHub allows 65,536 in a
+  comment). Over that, whole parts are left out from the least important up (bytes, leaks and
+  time; packages; Where; the case notes), then the last part left out comes back with rows
+  dropped from its end, if some of it fits. A cut section always says what it left out.
+- Bounds (formal/README.md, the `pr` pool): each job's processes end as model 2 says, with its bounds.
+  A caller that is killed, or exits, while the call runs leaves the base tree in the temp folder.
+
 ## CLI
 
 `heisenbench --help` prints every command with its flags. Each command reads bench files or reports and
