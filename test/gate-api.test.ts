@@ -293,7 +293,17 @@ test('gate: an unstable case is one whose two measured runs counted differently,
 		recorded: 0
 	};
 	const one = (strict: boolean) =>
-		gate_report({ g, all: [], base, strict, cases, tests, replay: {}, targets: 0 });
+		gate_report({
+			g,
+			all: [],
+			base,
+			skipped_submodules: [],
+			strict,
+			cases,
+			tests,
+			replay: {},
+			targets: 0
+		});
 	assert.equal(one(false).pass, true);
 	assert.deepEqual(one(true).failures, [
 		{ kind: 'case-failed', count: 1 },

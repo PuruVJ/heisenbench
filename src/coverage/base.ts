@@ -92,6 +92,61 @@ export function source_match(path: string, globs: readonly string[]): boolean {
 	return globs.some((g) => matchesGlob(path, g));
 }
 
+/**
+ * The submodules of `repo`: the commits its index holds (mode 160000), as paths from the top with
+ * `/`. A submodule nested in one of them is in that submodule's index, not this one: its files
+ * are under the outer path, so leaving the outer one out leaves it out too. Empty when git cannot
+ * read the index: nothing is left out then, so a submodule's functions read as new and the gate
+ * fails, never passes.
+ */
+export function submodules_of(repo: Repo): string[] {
+	const listing = try_git(repo.top, ['ls-files', '--stage', '-z']);
+	// @why an index git cannot read leaves nothing out (test: gate-api.test.ts › gate: when git cannot read the index, nothing is left out: ...)
+	if (listing === null) return [];
+	const out: string[] = [];
+	for (const entry of listing.split('\0')) {
+		// `<mode> <object> <stage>\t<path>`
+		if (entry.startsWith('160000 ')) out.push(entry.slice(entry.indexOf('\t') + 1));
+	}
+	return out;
+}
+
+/**
+ * `file` (absolute, found from `from`) as a path from the repository's top, with `/`: `from_top`
+ * is `from` from the top, made once from `from`'s real path. The rest is lexical, the way the
+ * base's files are chosen ({@link write_base_tree}), so a root given through a symbolic link
+ * gives the same paths as its real one. A file outside the top starts with `../`.
+ */
+export function path_from_top(from: string, from_top: string, file: string): string {
+	return posix.join(from_top, relative(from, file).split(sep).join('/'));
+}
+
+/**
+ * `files` (absolute, found from `from`, which is `from_top` from the top) without those inside
+ * one of `submodules` (as {@link submodules_of} gives them), and the submodules that held one,
+ * sorted. A file is inside a submodule only when its path from the top is under the submodule's
+ * folder: `src/sub.ts` and `src/sub-x/a.ts` are not inside `src/sub`.
+ */
+export function without_submodules(
+	files: readonly string[],
+	from: string,
+	from_top: string,
+	submodules: readonly string[]
+): { files: string[]; skipped: string[] } {
+	if (submodules.length === 0) return { files: [...files], skipped: [] };
+	const kept: string[] = [];
+	const skipped = new Set<string>();
+	for (const f of files) {
+		const p = path_from_top(from, from_top, f);
+		// @why a path that only starts like the submodule's is outside it (test: gate-api.test.ts › gate: files in a submodule the sources reach are left out of both trees, ...)
+		const sub = submodules.find((s) => p.startsWith(`${s}/`));
+		if (sub === undefined) kept.push(f);
+		else skipped.add(sub);
+	}
+	// @why files are read in glob order, not path order (test: gate-api.test.ts › gate: skipped submodules are named in path order, ...)
+	return { files: kept, skipped: [...skipped].sort() };
+}
+
 /** What {@link write_base_tree} wrote, or why the base commit could not be read whole. */
 export type BaseTree =
 	| {
@@ -116,7 +171,8 @@ const from_dir = (dir: string, path: string): string => posix.relative(`/${dir}`
  * from the root up to the top, so the base is read with its own config.
  *
  * A submodule entry (a commit in the tree, mode 160000) is left out on purpose: its files are in
- * another repository, which this clone may not have. A function in it reads as new, never old.
+ * another repository, which this clone may not have. The tree's side leaves the same files out
+ * ({@link without_submodules}), so a function in a submodule is in neither tree.
  * A file whose blob this clone lacks (a partial clone) makes the whole base `unknown`, with the
  * reason: never a silent pass.
  *
