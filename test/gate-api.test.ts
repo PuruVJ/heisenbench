@@ -654,3 +654,34 @@ test('gate: a throw from onEvent after the last step rejects with ABORTED', asyn
 	const e = await rejects(p, 'ABORTED');
 	assert.equal(e.cause, thrown);
 });
+
+test('gate: an exemption in a file the tree cannot read is listed as unknown, and never fails, not even with strict', async () => {
+	const broken = 'export function (\n';
+	const dir = temp_dir('heisenbench-gate-api-');
+	commit_all(dir, {
+		'package.json': '{ "type": "module" }\n',
+		[CONFIG_FILE]: config(
+			`{ unmeasured: { sources: ['src/**/*.ts'], exempt: [
+				{ id: 'src/lib.ts > old_one', reason: 'startup' },
+				{ id: 'src/lib.ts > sum', reason: 'startup' },
+				{ id: 'src/bad.ts > parse', reason: 'the parser' }
+			] } }`
+		),
+		'src/lib.ts': LIB,
+		// the base cannot read it either, so it is not a new unreadable file
+		'src/bad.ts': broken
+	});
+	const r = await gate({ root: dir, base: 'HEAD', strict: true });
+	assert.deepEqual(r.exemptions.unknown, [
+		{ id: 'src/bad.ts > parse', reason: 'the parser', file: 'src/bad.ts' }
+	]);
+	assert.deepEqual(r.exemptions.unmatched, []);
+	assert.deepEqual(r.failures, []);
+	assert.equal(r.pass, true, r.markdown);
+	assert.ok(
+		r.markdown.includes(
+			'Exemptions in files Heisenbench could not read (the gate cannot tell whether they are still needed):\n\n- `src/bad.ts > parse`: `src/bad.ts` could not be read'
+		),
+		r.markdown
+	);
+});
