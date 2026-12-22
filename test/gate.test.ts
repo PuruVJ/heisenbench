@@ -210,3 +210,31 @@ test('merge_records: one record per function, samples deduplicated, conflicts co
 	assert.equal(r.samples.length, 3);
 	assert.equal(r.inconsistent, 1);
 });
+
+test('the gate tells an exemption that names no function from one whose function is measured now', () => {
+	const root = temp_dir('heisenbench-gate-');
+	write_files(root, { 'packages/p/src/lib.ts': LIB });
+	const inv = source_inventory(root, [join(root, 'packages/p/src/lib.ts')]);
+	const m = 'packages/p/src/lib.ts > ';
+	const measured = measurement_sources(inv, bench_reached([report_with([m + 'benched'])]));
+	const g = gate(measured, new Set(inv.functions.map((f) => f.id)), [
+		{ id: m + 'benched', reason: 'measured now' },
+		{ id: m + 'nothing', reason: 'still unmeasured' },
+		{ id: m + 'typo', reason: 'names nothing' }
+	]);
+	assert.deepEqual(
+		g.exemptions.measured.map((e) => e.id),
+		[m + 'benched']
+	);
+	assert.deepEqual(
+		g.exemptions.unmatched.map((e) => e.id),
+		[m + 'typo']
+	);
+	const md = render_gate(g);
+	assert.ok(md.includes('Exemptions that name no function'), md);
+	assert.ok(md.includes('Exemptions of functions that are measured now'), md);
+	assert.ok(
+		md.indexOf(m + 'typo') < md.indexOf('Exemptions of functions that are measured now'),
+		md
+	);
+});
