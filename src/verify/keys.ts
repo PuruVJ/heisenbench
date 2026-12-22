@@ -43,7 +43,9 @@ const exec = promisify(execFile);
  * leak must still be found, and an allocation the engine keeps must still read as real bytes, not
  * as 0 B elided. And a pnpm workspace whose bench reaches a sibling package outside `--root`: its
  * real bytes are unknown, with a note, never 0 B elided. And real work that a case's setup or teardown
- * leaves pending, due inside the window: held back until it closes, or the case fails.
+ * leaves pending, due inside the window: held back until it closes, or the case fails. And two
+ * bench files that each have a case called `small`, merged with `--append`: both are kept, and
+ * only the one that changed is flagged.
  */
 
 const variants = (key: string): string[] =>
@@ -643,12 +645,68 @@ bench('awaits two setup timers', two, { setup() { const p1 = new Promise((r) => 
 	};
 }
 
+/**
+ * Two bench files that each have a case called `small`, counted as two runs and merged with
+ * `--append` (as `isolate: 'file'` merges them), on the base and the PR. Only a's `small` gets
+ * slower. A case is its file plus its name (src/cases.ts): the merge keeps both, and the diff
+ * pairs each with its own file, so a's slowdown is found and b's case reads unchanged (#126).
+ */
+function same_name_check(): Check {
+	return {
+		layer: 'steps',
+		name: 'same-case-name-two-files',
+		what: 'two bench files each with a case called small, merged with --append; only a.bench.ts > small gets slower',
+		planted: true,
+		expect: 'both cases kept on each side; a > small steps up, in a.ts; b > small unchanged',
+		exclusive: false,
+		run: async () => {
+			const side = (n: number): Promise<Report> => {
+				const dir = temp_dir('heisenbench-verify-same-name-');
+				write_all(dir, {
+					'package.json': JSON.stringify({ name: 'same-name', private: true, type: 'module' }),
+					'a.ts': `export function work(xs: number[]): number {\n\tlet s = 0;\n\tfor (let r = 0; r < ${n}; r++) for (const x of xs) s += x;\n\treturn s;\n}\n`,
+					'b.ts': `export function work(xs: number[]): number {\n\tlet s = 0;\n\tfor (const x of xs) s += x * 2;\n\treturn s;\n}\n`,
+					'a.bench.ts': `import { bench } from ${JSON.stringify(BENCH_API)};\nimport { work } from './a.ts';\nbench('small', () => work([1, 2, 3, 4, 5, 6, 7, 8]));\n`,
+					'b.bench.ts': `import { bench } from ${JSON.stringify(BENCH_API)};\nimport { work } from './b.ts';\nbench('small', () => work([1, 2, 3, 4, 5, 6, 7, 8]));\n`
+				});
+				return cli(dir, ['run'], 'a.bench.ts').then(() =>
+					cli(dir, ['run', '--append'], 'b.bench.ts')
+				);
+			};
+			const [base, pr] = await Promise.all([side(1), side(3)]);
+			const d = diff_reports(base, pr);
+			const kept = (r: Report) => r.cases.map((c) => `${c.file} > ${c.name}`).join(', ');
+			const moved = d.cases.filter((c) => c.base_steps !== c.pr_steps);
+			const got = [
+				`base: ${kept(base)}`,
+				`pr: ${kept(pr)}`,
+				`changed: ${moved.map((c) => `${c.name} ${c.base_steps} -> ${c.pr_steps}`).join(', ') || 'none'}`,
+				`findings in: ${[...new Set(d.findings.map((f) => f.module))].join(', ') || 'none'}`
+			].join('; ');
+			const both = (r: Report) =>
+				r.cases.length === 2 &&
+				r.cases.some((c) => c.file === 'a.bench.ts' && c.name === 'small' && c.error === null) &&
+				r.cases.some((c) => c.file === 'b.bench.ts' && c.name === 'small' && c.error === null);
+			const pass =
+				both(base) &&
+				both(pr) &&
+				d.cases.length === 2 &&
+				moved.length === 1 &&
+				moved[0].pr_steps > moved[0].base_steps &&
+				d.findings.length > 0 &&
+				d.findings.every((f) => f.module === 'a.ts');
+			return { pass, got };
+		}
+	};
+}
+
 export function key_checks(): Check[] {
 	return [
 		...variants('answer-key').map((name) => steps_check('answer-key', name)),
 		...linked_checks(),
 		workspace_check(),
 		outside_check(),
+		same_name_check(),
 		...variants('bytes-key').map((name) => steps_check('bytes-key', name)),
 		...variants('size-key').map((name) => steps_check('size-key', name)),
 		...engine_checks(),
