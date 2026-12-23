@@ -15,6 +15,7 @@ import { GROWTH_SCHEMA } from '../src/growth/index.ts';
 import type { GrowthCase } from '../src/growth/index.ts';
 import { rank_growth } from '../src/weight/rank.ts';
 import type { MutationReport } from '../src/mutation/index.ts';
+import * as blame from '../src/blame/index.ts';
 import { temp_dir, write_files } from './helpers.ts';
 
 /*
@@ -228,4 +229,94 @@ test('mutate reads the growth of each scaled case from its own bench file, not f
 		{ case: 'other', base: 'linear', mutant: 'quadratic' },
 		{ case: 'grows', base: 'linear', mutant: 'quadratic' }
 	]);
+});
+
+/** A head case of `file` named `small` with `steps`, stable or not. */
+function head_case(file: string, steps: number, stable = true) {
+	return { file, name: 'small', error: null, stable, totals: { steps } };
+}
+
+/** The regressions blame would recount, and the names it could not place on one bench file. */
+function regressions(
+	pairs: Array<[number, number]>,
+	head: ReturnType<typeof head_case>[],
+	unstable: string[] = []
+): { cases: blame.RegressedCase[]; ambiguous: string[] } {
+	const diff = {
+		cases: pairs.map(([base_steps, pr_steps]) => ({ name: 'small', base_steps, pr_steps })),
+		unstable
+	} as unknown as DiffResult;
+	const report = { cases: head } as unknown as Report;
+	const cases = blame.regressed_cases(diff, report);
+	const split = (
+		blame as unknown as {
+			regressed_split?: (
+				d: DiffResult,
+				r: Report
+			) => { cases: blame.RegressedCase[]; ambiguous: string[] };
+		}
+	).regressed_split;
+	if (split === undefined) return { cases, ambiguous: ['(regressed_split is missing)'] };
+	const got = split(diff, report);
+	assert.deepEqual(got.cases, cases, 'regressed_cases is regressed_split less the ambiguous names');
+	return got;
+}
+
+test('blame recounts the bench file whose case grew, not another file with a case of the same name', () => {
+	const got = regressions(
+		[
+			[63, 63],
+			[65, 6500]
+		],
+		[head_case('a.bench.ts', 63), head_case('b.bench.ts', 6500)]
+	);
+	assert.deepEqual(got, {
+		cases: [{ name: 'small', file: 'b.bench.ts', base_steps: 65, pr_steps: 6500 }],
+		ambiguous: []
+	});
+});
+
+test('a case that is unstable in one bench file does not hide a stable regression of the same name in another', () => {
+	const got = regressions(
+		[
+			[63, 63],
+			[65, 6500]
+		],
+		[head_case('a.bench.ts', 63, false), head_case('b.bench.ts', 6500)],
+		['small']
+	);
+	assert.deepEqual(got, {
+		cases: [{ name: 'small', file: 'b.bench.ts', base_steps: 65, pr_steps: 6500 }],
+		ambiguous: []
+	});
+});
+
+test('a regression blame cannot place on one bench file is named as ambiguous, never guessed', () => {
+	// both head cases count 6500: which one grew from 65 cannot be read from the diff
+	const same_steps = regressions(
+		[
+			[6500, 6500],
+			[65, 6500]
+		],
+		[head_case('a.bench.ts', 6500), head_case('b.bench.ts', 6500)]
+	);
+	assert.deepEqual(same_steps, { cases: [], ambiguous: ['small'] });
+	// a pair is unstable, and either file's could be the one that is (on the base)
+	const unstable = regressions(
+		[
+			[60, 6000],
+			[65, 6500]
+		],
+		[head_case('a.bench.ts', 6000), head_case('b.bench.ts', 6500)],
+		['small']
+	);
+	assert.deepEqual(unstable, { cases: [], ambiguous: ['small'] });
+});
+
+test('a regression whose name is unique is still found when its steps were recounted with other prices', () => {
+	const got = regressions([[65, 6500]], [head_case('b.bench.ts', 6400)]);
+	assert.deepEqual(got, {
+		cases: [{ name: 'small', file: 'b.bench.ts', base_steps: 65, pr_steps: 6500 }],
+		ambiguous: []
+	});
 });
