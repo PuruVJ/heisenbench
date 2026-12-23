@@ -425,7 +425,9 @@ test('mutate counts a mutant loud when the case it slows has a name another benc
 		'package.json': JSON.stringify({ name: 'planted', type: 'module' }),
 		'lib/work.ts': `export function spin(xs: number[]): number {\n\tlet s = 0;\n\tfor (const x of xs) s += x;\n\treturn s;\n}\n`,
 		'a.bench.ts': `${head}import { spin } from './lib/work.ts';\nbench('small', () => spin(xs));\n`,
-		'b.bench.ts': `${head}bench('small', () => xs.length);\n`,
+		// b's `small` runs spin too, on 10 numbers: both files are in the mutant's count, and only
+		// a's case grows past blame's threshold, under a name b shares
+		'b.bench.ts': `${head}import { spin } from './lib/work.ts';\nbench('small', () => spin(xs.slice(0, 10)));\n`,
 		'sources.txt': 'lib/work.ts\n'
 	});
 	const out = join(dir, '..', 'loud.mutation.json');
