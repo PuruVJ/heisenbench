@@ -1,7 +1,7 @@
 import { FEATURES } from '../calibrate/weights.ts';
 import { OP_KINDS } from '../prices.ts';
 import type { OpKind, Prices } from '../prices.ts';
-import { price_units } from '../units.ts';
+import { estimate_units } from '../units.ts';
 import type { Units } from '../units.ts';
 
 /*
@@ -59,8 +59,11 @@ export function input_of_units(
 		g[k] = u[k];
 	}
 	const steps_by_kind: Record<string, number> = {};
+	// @why an estimate is not a count: units per call are fractions off the 1/64 grid, and an
+	// estimate must never fail a run that counted (test: ranges.test.ts › an estimate of units per
+	// call (fractions off the 1/64 grid) never throws: it is not a count)
 	for (const [kind, g] of by_kind) {
-		const s = price_units(g, prices);
+		const s = estimate_units(g, prices);
 		if (s !== 0) steps_by_kind[kind] = s;
 	}
 	const builtin_calls: Record<string, number> = {};

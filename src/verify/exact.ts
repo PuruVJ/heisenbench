@@ -6,7 +6,7 @@ import { PRICES_ENV, load_prices } from '../prices.ts';
 import type { Prices } from '../prices.ts';
 import { recount } from '../recount.ts';
 import type { Report } from '../report.ts';
-import { CLI, cli, key_files, temp_dir, write_all } from './fixture.ts';
+import { BENCH_API, CLI, cli, key_files, temp_dir, write_all } from './fixture.ts';
 import type { Check } from './types.ts';
 
 const exec = promisify(execFile);
@@ -19,6 +19,12 @@ const exec = promisify(execFile);
  *   price-off-grid       `ops.arith` of 0.1: the run is refused before it counts, naming the key
  *   recount-past-exact   `ops.arith` of 2^40 (on the grid): a recount of a real report passes 2^41
  *                        steps and is refused, never rounded
+ *
+ * And one planted bench that must count: a unit no price multiplies adds nothing, so it never
+ * makes a count inexact.
+ *
+ *   unpriced-square      a 12-million character `slice`: its n^2 unit (1.44e14) passes 2^47, but
+ *                        slice's price never reads n^2, so the run reports its count
  */
 
 function price_file(dir: string, edit: (p: Prices) => void): string {
@@ -94,6 +100,43 @@ function past_exact_check(): Check {
 	};
 }
 
+function unpriced_square_check(): Check {
+	return {
+		layer: 'steps',
+		name: 'unpriced-square',
+		what: 'a 12-million character slice: its n^2 unit passes 2^47, and no price reads it',
+		planted: false,
+		expect: 'counted, slice charged',
+		exclusive: false,
+		run: async () => {
+			const dir = temp_dir('heisenbench-verify-square-');
+			write_all(dir, {
+				'lib.ts': 'export const cut = (s: string): number => s.slice(1).length;\n',
+				'lib.bench.ts':
+					`import { bench } from ${JSON.stringify(BENCH_API)};\nimport { cut } from './lib.ts';\n` +
+					`bench('cut', ({ s }) => cut(s), { setup: () => ({ s: 'a'.repeat(12_000_000) }) });\n`
+			});
+			let report: Report;
+			try {
+				report = await cli(dir, ['run']);
+			} catch (e) {
+				const err = String((e as { stderr?: string }).stderr ?? e);
+				return { pass: false, got: `refused: ${first_line(err)}` };
+			}
+			const c = report.cases[0];
+			if (!c || c.error) return { pass: false, got: `no count: ${c?.error ?? 'no case'}` };
+			const n2 = c.functions
+				.flatMap((f) => Object.entries(f.units ?? {}))
+				.find(([k]) => k === 'bi.String.prototype.slice.n2')?.[1];
+			const charged = c.functions.some((f) => f.builtins.some((b) => b.name === 'slice'));
+			return {
+				pass: charged && n2 !== undefined && n2 >= 2 ** 47,
+				got: charged ? `counted ${c.totals.steps} steps, slice n^2 unit ${n2}` : 'slice not charged'
+			};
+		}
+	};
+}
+
 export function exact_checks(): Check[] {
-	return [off_grid_check(), past_exact_check()];
+	return [off_grid_check(), past_exact_check(), unpriced_square_check()];
 }
