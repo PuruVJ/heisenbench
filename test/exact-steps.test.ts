@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load_prices } from '../src/prices.ts';
@@ -244,4 +244,120 @@ test('a run whose total is off the grid fails its case in a growth run, and tear
 		/heisenbench: the run came to 0\.1 steps, not a multiple/
 	);
 	assert.equal(torn.n, 1);
+});
+
+/*
+ * A unit no price multiplies adds nothing to a count, so it can never make one inexact. The
+ * runtime keeps n^2 for every built-in (units.ts), priced by n^2 or not: a 12-million character
+ * `slice` keeps 1.44e14, past 2^47, though its price only reads the calls.
+ */
+
+test('a built-in size whose square passes 2^47 still counts when its price does not use the square', () => {
+	const prices = base();
+	const n = 12_000_000;
+	assert.equal(prices.builtins['String.prototype.slice'].model, 'n');
+	const slice = { calls: 1, n, n2: n * n };
+	assert.ok(slice.n2 >= 2 ** 47);
+	const units = Object.fromEntries(
+		Object.entries(slice).map(([t, v]) => [`bi.String.prototype.slice.${t}`, v])
+	);
+	const p = prices.builtins['String.prototype.slice'];
+	assert.equal(price_units(units, prices), p.base + p.k * n);
+	assert.equal(builtin_terms_cost(p, [1, n, 0, n * n], 'String.prototype.slice'), p.base + p.k * n);
+	// 200 regex tests of a million characters: n^2 sums to 2e14
+	const t = prices.builtins['RegExp.prototype.test'];
+	assert.equal(
+		price_units(
+			{
+				'bi.RegExp.prototype.test.calls': 200,
+				'bi.RegExp.prototype.test.n': 200 * 1e6,
+				'bi.RegExp.prototype.test.n2': 200 * 1e12
+			},
+			prices
+		),
+		200 * t.base + t.k * 200 * 1e6
+	);
+});
+
+test('an op unit whose price is 0 is not refused, however large', () => {
+	const prices = ones();
+	prices.ops.import = 0;
+	assert.equal(price_units({ arith: 3, import: 2 ** 60 }, prices), 3);
+	assert.equal(price_units({ arith: 3, import: 1 / 8192 }, prices), 3);
+});
+
+test('a built-in size past 2^47 is still refused when its price uses it', () => {
+	const square = { model: 'n2' as const, base: 0, k: 1 / 64 };
+	assert.throws(
+		() => builtin_terms_cost(square, [1, 0, 0, 2 ** 47], 'Test.square'),
+		/heisenbench: Test\.square n2 is 140737488355328, not a multiple of 1\/64 below 2\^47/
+	);
+	assert.throws(
+		() =>
+			price_units(
+				{ 'bi.Test.square.calls': 1, 'bi.Test.square.n2': 2 ** 47 },
+				{
+					...base(),
+					builtins: { 'Test.square': square }
+				}
+			),
+		/heisenbench: unit bi\.Test\.square\.n2 is 140737488355328, not a multiple of 1\/64 below 2\^47/
+	);
+	// a size off the grid in a term the price uses
+	const cut = { model: 'n' as const, base: 0, k: 0, terms: { parts: 1 } };
+	assert.throws(
+		() => builtin_terms_cost(cut, [1, 0, 0, 0, 1 / 4096, 0, 0, 0, 0, 0], 'Test.cut'),
+		/heisenbench: Test\.cut parts is 0\.000244140625, not a multiple of 1\/64/
+	);
+	// a fractional call count under a base, a fractional n log n under its k, and a fractional
+	// dynamic unit under its price: each product lands on the step grid, so only the unit check
+	// can refuse it
+	const priced = base();
+	priced.builtins['Test.calls'] = { model: 'n', base: 64, k: 0 };
+	priced.builtins['Test.sort'] = { model: 'n_log_n', base: 0, k: 64 };
+	priced.dynamic.string_char = 64;
+	for (const [k, v] of [
+		['bi.Test.calls.calls', 1 / 4096],
+		['bi.Test.sort.nlogn', 1 / 4096],
+		['dyn.string_char', 1 / 4096]
+	] as const) {
+		const at = k.replace(/\./g, '\\.');
+		assert.throws(
+			() => price_units({ [k]: v }, priced),
+			new RegExp(`heisenbench: unit ${at} is 0\\.000244140625, not a multiple of 1/64`),
+			k
+		);
+	}
+});
+
+test('a run that slices 12 million characters reports its count (its n^2 passes 2^47)', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'heisenbench-square-'));
+	const api = JSON.stringify(new URL('../src/bench.ts', import.meta.url).href);
+	writeFileSync(
+		join(dir, 'cut.ts'),
+		'export const cut = (s: string): number => s.slice(1).length;\n'
+	);
+	writeFileSync(
+		join(dir, 'cut.bench.ts'),
+		`import { bench } from ${api};\nimport { cut } from './cut.ts';\n` +
+			`bench('cut', ({ s }) => cut(s), { setup: () => ({ s: 'a'.repeat(12_000_000) }) });\n`
+	);
+	const cli = new URL('../src/cli.ts', import.meta.url).pathname;
+	const env = { ...process.env };
+	delete env.HEISENBENCH_PRICES;
+	const r = spawnSync(
+		process.execPath,
+		['--no-warnings', cli, 'run', 'cut.bench.ts', '--root', dir, '--out', 'r.json'],
+		{ cwd: dir, encoding: 'utf8', env }
+	);
+	assert.equal(r.status, 0, r.stderr);
+	const report = JSON.parse(readFileSync(join(dir, 'r.json'), 'utf8')) as {
+		cases: Array<{
+			error?: string | null;
+			functions: Array<{ builtins: Array<{ name: string }> }>;
+		}>;
+	};
+	assert.equal(report.cases[0].error ?? null, null);
+	const named = report.cases[0].functions.flatMap((f) => f.builtins.map((b) => b.name));
+	assert.ok(named.includes('slice'), `charged: ${named.join(', ')}`);
 });

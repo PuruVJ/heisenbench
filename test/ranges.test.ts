@@ -243,3 +243,16 @@ test('the case estimate and the real cost carry the model next to the weights, w
 	assert.ok(model!.ns > 0 && model!.range[0] <= model!.ns && model!.ns <= model!.range[1]);
 	assert.match(cost_text(after), /; model [\d.]+ CPU-\w+\/day, likely [\d.]+ to [\d.]+$/);
 });
+
+test('an estimate of units per call (fractions off the 1/64 grid) never throws: it is not a count', () => {
+	const m = load_ranges()!;
+	// a function that ran 3 times: its units per call are thirds (weight/rank.ts units_per_call)
+	const base = { call: 1 / 3, branch: 1000 / 3, compare: 1000 / 3 };
+	const more = { call: 1 / 3, branch: 2000 / 3, compare: 2000 / 3 };
+	const r = units_range(m, base, prices.prices);
+	assert.ok(Number.isFinite(r.ns) && r.range[0] <= r.ns && r.ns <= r.range[1]);
+	const up = change_range(m, base, more, prices.prices)!;
+	assert.ok(up.ns > 0);
+	const x = input_of_units(base, prices.prices);
+	assert.ok(x.steps_by_kind.branch > 0);
+});

@@ -1,5 +1,5 @@
 import type { Prices } from '../prices.ts';
-import { price_units } from '../units.ts';
+import { estimate_units } from '../units.ts';
 import type { Units } from '../units.ts';
 import { input_of_units } from './features.ts';
 import type { RangeInput } from './features.ts';
@@ -39,8 +39,9 @@ export function change_range(
 	pr: Units | null | undefined,
 	prices: Prices
 ): RangeValue | null {
-	const b = base ? price_units(base, prices) : 0;
-	const p = pr ? price_units(pr, prices) : 0;
+	// estimates, not counts: the units may be per call (input_of_units)
+	const b = base ? estimate_units(base, prices) : 0;
+	const p = pr ? estimate_units(pr, prices) : 0;
 	if (b === p) return null;
 	const context = p >= b ? pr! : base!;
 	const r = predict_change(m, p - b, input_of_units(context, prices), prices);
