@@ -309,6 +309,25 @@ test('a built-in size past 2^47 is still refused when its price uses it', () => 
 		() => builtin_terms_cost(cut, [1, 0, 0, 0, 1 / 4096, 0, 0, 0, 0, 0], 'Test.cut'),
 		/heisenbench: Test\.cut parts is 0\.000244140625, not a multiple of 1\/64/
 	);
+	// a fractional call count under a base, a fractional n log n under its k, and a fractional
+	// dynamic unit under its price: each product lands on the step grid, so only the unit check
+	// can refuse it
+	const priced = base();
+	priced.builtins['Test.calls'] = { model: 'n', base: 64, k: 0 };
+	priced.builtins['Test.sort'] = { model: 'n_log_n', base: 0, k: 64 };
+	priced.dynamic.string_char = 64;
+	for (const [k, v] of [
+		['bi.Test.calls.calls', 1 / 4096],
+		['bi.Test.sort.nlogn', 1 / 4096],
+		['dyn.string_char', 1 / 4096]
+	] as const) {
+		const at = k.replace(/\./g, '\\.');
+		assert.throws(
+			() => price_units({ [k]: v }, priced),
+			new RegExp(`heisenbench: unit ${at} is 0\\.000244140625, not a multiple of 1/64`),
+			k
+		);
+	}
 });
 
 test('a run that slices 12 million characters reports its count (its n^2 passes 2^47)', () => {
