@@ -11,7 +11,8 @@ import {
 } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { regressed_cases } from '../blame/index.ts';
+import { regressed_split } from '../blame/index.ts';
+import { case_key } from '../cases.ts';
 import { Lanes } from '../blame/lanes.ts';
 import { recount } from '../blame/recount.ts';
 import { remove_tree } from '../blame/tree.ts';
@@ -769,6 +770,13 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 		);
 		const file_of = (key: string) => key.slice(0, key.indexOf(' > '));
 		const name_of = (key: string) => key.slice(key.indexOf(' > ') + 3);
+		/** The growth of the case `key` names: its bench file and its name (cases.ts). */
+		const grown = (r: GrowthReport | null | undefined, key: string) =>
+			r?.cases.find((x) => case_key(x) === key);
+		// @why a job picks cases by file and by name apart, so it may count a case of the same name
+		// in another listed file too; every read goes through `grown`, by file and name, so that
+		// one is never read for this one (test: case-identity.test.ts › mutate reads the growth of
+		// each scaled case from its own bench file, not from another file with a case of the same name)
 		const job_for = (keys: readonly string[]) => ({
 			files: [...new Set(keys.map(file_of))].sort(),
 			cases: [...new Set(keys.map(name_of))].sort()
@@ -924,7 +932,9 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 						grew && grew.x.base_steps > 0
 							? Math.round((grew.delta / grew.x.base_steps) * 1e6) / 1e6
 							: null;
-					r.loud = runaway || regressed_cases(d, c.report).length > 0;
+					// a case grew past blame's threshold: loud, whichever bench file of its name it is
+					const regressed = regressed_split(d, c.report);
+					r.loud = runaway || regressed.cases.length + regressed.ambiguous.length > 0;
 					if (m.operator !== 'quadratic') {
 						if (noticed) {
 							r.status = 'caught';
@@ -942,8 +952,8 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 						if (b && g) {
 							r.growth = scale_keys.map((k) => ({
 								case: name_of(k),
-								base: class_of(b.cases.find((x) => x.name === name_of(k))),
-								mutant: class_of(g.cases.find((x) => x.name === name_of(k)))
+								base: class_of(grown(b, k)),
+								mutant: class_of(grown(g, k))
 							}));
 							if (diff_growth(b, g).findings.length > 0) {
 								r.status = 'caught';
@@ -954,8 +964,8 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 							// original fitted below quadratic: CI's growth (a cap of 10^10) would fit
 							// it, as quadratic or worse.
 							const ran_away = scale_keys.find((k) => {
-								const mg = g.cases.find((x) => x.name === name_of(k));
-								const bg = class_of(b.cases.find((x) => x.name === name_of(k)));
+								const mg = grown(g, k);
+								const bg = class_of(grown(b, k));
 								return (
 									mg?.error?.startsWith('exceeded the cap') === true &&
 									bg !== null &&
@@ -965,7 +975,7 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 							if (ran_away) {
 								r.status = 'caught';
 								r.by = 'growth';
-								r.note = `${name_of(ran_away)} went past ${cap} steps at its smallest sizes with the mutant, and fitted ${class_of(b.cases.find((x) => x.name === name_of(ran_away)))} without it`;
+								r.note = `${name_of(ran_away)} went past ${cap} steps at its smallest sizes with the mutant, and fitted ${class_of(grown(b, ran_away))} without it`;
 								return;
 							}
 						} else if (b && g1.error?.includes('did not finish')) {
@@ -1010,8 +1020,8 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 						const g = g1.report as unknown as GrowthReport | null;
 						r.generic = {
 							case: name_of(plain),
-							base: class_of(b?.cases.find((x) => x.name === name_of(plain))),
-							mutant: class_of(g?.cases.find((x) => x.name === name_of(plain)))
+							base: class_of(grown(b, plain)),
+							mutant: class_of(grown(g, plain))
 						};
 					}
 					r.note =

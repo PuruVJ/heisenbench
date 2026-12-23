@@ -1,13 +1,20 @@
 import {
+	constants,
+	copyFileSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readlinkSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync
 } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { alias_is_path, check_keys, find_config, glob_benches, is_config_key } from '../config.ts';
@@ -155,15 +162,25 @@ export async function run_command(options: RunCommandOptions, mode: CallMode): P
 			on_event: event
 		};
 		let r: RunOutcome;
-		if (call.isolate) r = await isolated(call, common, mode, say);
+		if (call.isolate) r = await isolated(call, common, mode, say, scratch);
 		else {
+			// what was at out before, put back if the child writes a bad line on the channel
+			const put_back = call.scratch_out ? null : keep_out(call.out, join(scratch, 'before'));
 			const end = await start_child({
 				...common,
 				args: ['run', ...call.files, ...call.flags, `--out=${call.out}`].concat(
 					options.append ? ['--append'] : []
 				)
 			});
+			if (end.outcome === 'bad_channel') put_back?.();
+			const not_kept = (): void => {
+				if (end.outcome === 'bad_channel' && put_back !== null)
+					say('stderr', `heisenbench run: ${call.out} ${KEPT_NOT}`);
+			};
+			// after the line that says why, on the CLI; before the rejection, for a caller
+			if (!mode.cli) not_kept();
 			r = mode.cli ? cli_outcome(end, call, say) : { code: 0, report: api_result(end, call) };
+			if (mode.cli) not_kept();
 		}
 		// formal AbortRejects: an abort (or an onEvent throw) before the promise settles rejects,
 		// even one that came after the last child ended
@@ -382,6 +399,67 @@ function cli_outcome(
  * @why Its exit code alone made `heisenbench run` end 0 with nothing said (test: api.test.ts ›
  * a line on the channel that is not a message is told and fails the command).
  */
+/**
+ * Without isolate, a bad channel line cannot be put on one file: the report the child wrote
+ * is not kept, so no file at `out` reads as a clean run (isolate makes it a load error instead).
+ *
+ * @why The child wrote its report as if nothing broke, and only the exit code and stderr said
+ * otherwise (test: api.test.ts › heisenbench run without isolate: after a line on fd 3, out is
+ * left as it was before the run, never a report that looks clean).
+ */
+const KEPT_NOT =
+	"is left as it was before this run: its process wrote on the channel, and which bench file did is not known (with isolate: 'file' that file is a load error and the rest are kept)";
+
+/**
+ * What is at `out` before a call, kept so it can be put back as it was: the function returned
+ * puts it back. A regular file (or the regular file a link names, which is what write_json
+ * replaces) is copied to `kept` and put back whole, by a rename. A link that names nothing, which
+ * write_json replaces with a file, is made again. Nothing there: the file made since is removed.
+ * Anything else (`/dev/null`, a directory) is never touched.
+ *
+ * @why A bare remove when out was not a regular file unlinked `--out /dev/null`, or failed and
+ * hid the channel error (test: api.test.ts › heisenbench run without isolate: after a line on
+ * fd 3, an out that is not a regular file is left as it was, and the channel error is what is
+ * told). Between the child's write and the put back, `out` holds the child's report: a reader in
+ * that window sees it.
+ */
+function keep_out(out: string, kept: string): () => void {
+	let st: Stats;
+	try {
+		st = lstatSync(out);
+	} catch (e) {
+		// nothing there before: what is there now is the child's report
+		if ((e as NodeJS.ErrnoException).code === 'ENOENT') return () => rmSync(out, { force: true });
+		return () => {};
+	}
+	let file = out;
+	if (st.isSymbolicLink()) {
+		let real: string;
+		try {
+			real = realpathSync(out);
+		} catch {
+			const link = readlinkSync(out);
+			return () => replace_whole(out, (temp) => symlinkSync(link, temp));
+		}
+		if (!statSync(real).isFile()) return () => {};
+		file = real;
+	} else if (!st.isFile()) return () => {};
+	copyFileSync(file, kept, constants.COPYFILE_FICLONE);
+	return () => replace_whole(file, (temp) => copyFileSync(kept, temp));
+}
+
+/** Put `target` in place whole or not at all: made beside it by `make`, then renamed over it. */
+function replace_whole(target: string, make: (temp: string) => void): void {
+	const temp = join(dirname(target), `.${basename(target)}.${process.pid}.restore.tmp`);
+	try {
+		make(temp);
+		renameSync(temp, target);
+	} catch (e) {
+		rmSync(temp, { force: true });
+		throw e;
+	}
+}
+
 function told_bad_channel(
 	end: Extract<ChildEnd, { outcome: 'bad_channel' }>,
 	say: (s: 'stdout' | 'stderr', l: string) => void
@@ -456,13 +534,20 @@ function read_result(out: string): Report {
  *
  * Under `limits.run`, each file has that long. A file stopped at its limit, or whose process ended
  * some other way before it wrote, is in the report as a load error that says so, never as a file
- * with no cases, and the run fails.
+ * with no cases, and the run fails. So is a file whose process wrote a line on the channel that is
+ * not a message: whatever it wrote to the report is undone, the files after it still count, and
+ * the API then rejects with FAILED, as without isolate.
+ *
+ * @why One file's bad channel line used to stop the call and drop every other file's report
+ * (test: api.test.ts › heisenbench run with isolate: a file that writes on fd 3 is a load error,
+ * and the files before and after it are kept).
  */
 async function isolated(
 	call: Call,
 	common: Omit<Parameters<typeof start_child>[0], 'args'>,
 	mode: CallMode,
-	say: (s: 'stdout' | 'stderr', l: string) => void
+	say: (s: 'stdout' | 'stderr', l: string) => void,
+	scratch: string
 ): Promise<RunOutcome> {
 	const { read_report } = await import('../report-file.ts');
 	const { existing_report_text } = await import('../sections.ts');
@@ -480,7 +565,17 @@ async function isolated(
 		// files whose process ended before writing: load errors, never files with no cases
 		const stopped: LoadError[] = [];
 		let limited = 0;
+		// the first line a file wrote on the channel that is not a message: the API's FAILED
+		let bad_line: string | undefined;
+		// in the call's scratch, never in `dir`, where the report is named as `out` is
+		const kept = join(scratch, 'isolate-before.json');
 		for (const file of call.files) {
+			// the report before this file, put back if the file writes on the channel
+			let before: string | null = null;
+			if (existsSync(merged)) {
+				copyFileSync(merged, kept, constants.COPYFILE_FICLONE);
+				before = kept;
+			}
 			const end = await start_child({
 				...common,
 				env: { ...common.env, [SUPERVISED_ENV]: 'file' },
@@ -498,10 +593,15 @@ async function isolated(
 				limited++;
 				continue;
 			}
-			// as the API: the call stops, and no report is written
+			// a load error, as a file stopped at its limit: what it wrote is undone, the rest go on
 			if (end.outcome === 'bad_channel') {
-				if (mode.cli) return told_bad_channel(end, say);
-				throw bad_channel(end.line);
+				if (before === null) rmSync(merged, { force: true });
+				else copyFileSync(before, merged);
+				const told = bad_channel(end.line).message;
+				say('stderr', told);
+				stop(told.slice('heisenbench run: '.length));
+				bad_line ??= end.line;
+				continue;
 			}
 			// as `run <file> --append` per file: by its exit code
 			const code = end.exit.code;
@@ -531,6 +631,7 @@ async function isolated(
 				say('stderr', line);
 				return { code: 1, report: null };
 			}
+			if (bad_line !== undefined) throw bad_channel(bad_line);
 			throw new HeisenbenchError(
 				limited === call.files.length ? 'LIMIT_EXCEEDED' : 'PROCESS_EXITED',
 				line
@@ -556,6 +657,7 @@ async function isolated(
 				'stderr',
 				'heisenbench run: no bench cases (no file calls bench(), or --filter matched none)'
 			);
+		if (bad_line !== undefined && !mode.cli) throw bad_channel(bad_line);
 		const bad =
 			report.cases.length === 0 ||
 			(report.load_errors ?? []).length > 0 ||

@@ -2,6 +2,7 @@ import type { DiffResult, Finding } from '../diff/index.ts';
 import type { AppCaseReport, AppReport } from './types.ts';
 import { is_app_case } from './types.ts';
 import { format_ns, format_steps } from '../weight/rank.ts';
+import { pair_cases } from '../cases.ts';
 
 /*
  * The app-level summary of a PR vs base comparison of two app reports (spec 8 + 11): per phase,
@@ -39,11 +40,15 @@ function ns_per_unit(c: AppCaseReport): number | null {
 }
 
 export function app_lines(d: DiffResult, base: AppReport, pr: AppReport): Row[] {
-	const base_cases = new Map(base.cases.filter(is_app_case).map((c) => [c.name, c]));
+	// each PR phase with its own base phase: the same bench file and name (cases.ts)
+	const base_of = new Map<AppCaseReport, AppCaseReport>();
+	for (const [b, p] of pair_cases(base.cases.filter(is_app_case), pr.cases.filter(is_app_case))
+		.pairs)
+		base_of.set(p, b);
 	const rows: Row[] = [];
 	for (const pc of pr.cases) {
 		if (!is_app_case(pc)) continue;
-		const bc = base_cases.get(pc.name);
+		const bc = base_of.get(pc);
 		if (!bc || bc.error || pc.error) continue;
 		const b = per_unit(bc);
 		const p = per_unit(pc);

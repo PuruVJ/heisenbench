@@ -453,7 +453,8 @@ async function preload(files: readonly string[], config: FoundConfig | null): Pr
 /**
  * `run --append`: the cases of the report already in `out` (the same commit and prices) kept next
  * to this run's (`now`), written to `out`, so a server run and a client run of one commit are one
- * report for `diff`. A case of the same name is this run's; its other sections stay. The same
+ * report for `diff`. A case of the same bench file and name is this run's (another file's case of
+ * that name stays); its other sections stay. The same
  * bytes as writing `now` to `out` and merging the file back: a key `now` holds as undefined is
  * one that file would not have, so the earlier report's value stays.
  */
