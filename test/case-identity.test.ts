@@ -311,12 +311,32 @@ test('a regression blame cannot place on one bench file is named as ambiguous, n
 		['small']
 	);
 	assert.deepEqual(unstable, { cases: [], ambiguous: ['small'] });
+	// a's case is new (no pair) and unstable: it is not the unstable pair the diff names
+	const new_unstable = regressions(
+		[[65, 6500]],
+		[head_case('a.bench.ts', 10, false), head_case('b.bench.ts', 6500)],
+		['small']
+	);
+	assert.deepEqual(new_unstable.cases, []);
 });
 
 test('a regression whose name is unique is still found when its steps were recounted with other prices', () => {
 	const got = regressions([[65, 6500]], [head_case('b.bench.ts', 6400)]);
 	assert.deepEqual(got, {
 		cases: [{ name: 'small', file: 'b.bench.ts', base_steps: 65, pr_steps: 6500 }],
+		ambiguous: []
+	});
+});
+
+test('a regression of a unique name is left out, not ambiguous, when its head or its base count is unstable', () => {
+	// unstable on the head
+	assert.deepEqual(regressions([[65, 6500]], [head_case('b.bench.ts', 6500, false)], ['small']), {
+		cases: [],
+		ambiguous: []
+	});
+	// stable on the head, so unstable on the base
+	assert.deepEqual(regressions([[65, 6500]], [head_case('b.bench.ts', 6500)], ['small']), {
+		cases: [],
 		ambiguous: []
 	});
 });

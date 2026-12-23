@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { regressed_cases } from '../blame/index.ts';
+import { regressed_split } from '../blame/index.ts';
 import { case_key } from '../cases.ts';
 import { Lanes } from '../blame/lanes.ts';
 import { recount } from '../blame/recount.ts';
@@ -932,7 +932,9 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 						grew && grew.x.base_steps > 0
 							? Math.round((grew.delta / grew.x.base_steps) * 1e6) / 1e6
 							: null;
-					r.loud = runaway || regressed_cases(d, c.report).length > 0;
+					// a case grew past blame's threshold: loud, whichever bench file of its name it is
+					const regressed = regressed_split(d, c.report);
+					r.loud = runaway || regressed.cases.length + regressed.ambiguous.length > 0;
 					if (m.operator !== 'quadratic') {
 						if (noticed) {
 							r.status = 'caught';

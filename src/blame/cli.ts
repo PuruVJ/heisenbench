@@ -4,7 +4,7 @@ import { diff_reports } from '../diff/index.ts';
 import { git_diff } from '../diff/git.ts';
 import type { Report } from '../report.ts';
 import { UsageError } from '../usage.ts';
-import { blame_regressions, regressed_cases } from './index.ts';
+import { blame_regressions, regressed_split } from './index.ts';
 import { render_blame } from './markdown.ts';
 import { load_weights_list } from '../weight/weights.ts';
 
@@ -31,7 +31,12 @@ export async function blame_command(
 		throw new UsageError('--base and --head are required (the reports name no commit)');
 	const num = (k: string) => (flags.has(k) ? Number(flags.get(k)) : undefined);
 	const diff = diff_reports(base, pr, { files: git_diff(repo, base_sha, head_sha) });
-	let cases = regressed_cases(diff, pr, { min_ratio: num('min-ratio') });
+	const split = regressed_split(diff, pr, { min_ratio: num('min-ratio') });
+	for (const name of split.ambiguous)
+		console.log(
+			`heisenbench blame: \`${name}\` got slower, but more than one bench file has a case of that name and the diff does not say which one: not blamed`
+		);
+	let cases = split.cases;
 	const filter = flags.get('filter');
 	if (filter) cases = cases.filter((c) => c.name.includes(filter));
 	const paths_file = flags.get('paths');
