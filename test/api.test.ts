@@ -788,95 +788,73 @@ test(
 	}
 );
 
+/** What stderr says when out could not be copied before the run, and a channel line came. */
+const NOT_KEPT_WORDS =
+	/heisenbench run: locked\.json could not be kept before this run \(it could not be copied\), so it is left as it is: it may hold this run's report, which must not be trusted/;
+
 test(
-	'heisenbench run without isolate: after a line on fd 3, an out it could not keep is never left as a report that looks clean, and nothing it did not write is removed',
+	'heisenbench run without isolate: after a line on fd 3, an out it could not keep is never removed or changed, and stderr says not to trust it',
 	{ skip: !UNREADABLE },
 	async () => {
 		const dir = temp_dir('heisenbench-unreadable-out-fd3-');
+		const locked = join(dir, 'locked.json');
+		const die = `process.kill(process.pid, 'SIGKILL');\n`;
 		write_files(dir, {
 			'sum.ts': SUM,
 			'a.bench.ts': bench_file({ a: 3 }),
 			'fd3.bench.ts': FD3_CASE,
 			// writes on the channel, then dies before any report is written
-			'fd3-dies.bench.ts': FD3 + `process.kill(process.pid, 'SIGKILL');\n`
-		});
-		const locked = join(dir, 'locked.json');
-		// takes out away, writes on the channel, then dies before any report is written
-		writeFileSync(
-			join(dir, 'fd3-takes.bench.ts'),
-			`import { unlinkSync } from 'node:fs';\nunlinkSync(${JSON.stringify(locked)});\n` +
+			'fd3-dies.bench.ts': FD3 + die,
+			// changes out's mode (and so its ctime) while the run goes on, then the same
+			'fd3-chmods.bench.ts':
+				`import { chmodSync } from 'node:fs';\nchmodSync(${JSON.stringify(locked)}, 0o000);\n` +
 				FD3 +
-				`process.kill(process.pid, 'SIGKILL');\n`
-		);
-		writeFileSync(locked, 'old\n');
-		chmodSync(locked, 0o000);
-		// the child wrote its report over out: that report is taken away, and stderr says why
-		const r1 = cli(
-			['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', '--out', 'locked.json'],
-			dir
-		);
-		assert.equal(r1.code, 1, r1.err);
-		assert.match(r1.err, /heisenbench run: its process wrote something that is not a message/);
-		assert.match(r1.err, /heisenbench run: locked\.json could not be kept before this run/);
-		assert.doesNotMatch(r1.err, /EACCES|is left as it was/);
-		assert.equal(existsSync(locked), false, 'no report that looks clean at out');
-		// with --measure the child writes out twice, and the second file can get the inode the
-		// first rename freed (ext4, XFS): a report that looks clean is still never left
-		for (const layer of ['bytes', 'leaks', 'bytes', 'leaks']) {
+				die
+		});
+		const lock = (): number => {
+			rmSync(locked, { force: true });
 			writeFileSync(locked, 'old\n');
 			chmodSync(locked, 0o000);
-			const r = cli(
-				[
-					'run',
-					'a.bench.ts',
-					'fd3.bench.ts',
-					'--sha',
-					'f',
-					'--measure',
-					layer,
-					'--out',
-					'locked.json'
-				],
-				dir
-			);
-			assert.equal(r.code, 1, `${layer}: ${r.err}`);
-			assert.match(r.err, /heisenbench run: locked\.json could not be kept before this run/, layer);
-			assert.equal(existsSync(locked), false, `${layer}: no report that looks clean at out`);
+			return statSync(locked).ino;
+		};
+		// the child wrote its report over out: it stays, and stderr says not to trust it
+		for (const measure of [[], ['--measure', 'bytes'], ['--measure', 'leaks']]) {
+			lock();
+			const args = ['run', 'a.bench.ts', 'fd3.bench.ts', '--sha', 'f', ...measure];
+			const r = cli([...args, '--out', 'locked.json'], dir);
+			const what = measure.join(' ') || 'no --measure';
+			assert.equal(r.code, 1, `${what}: ${r.err}`);
+			assert.match(r.err, /heisenbench run: its process wrote something that is not a message/);
+			assert.match(r.err, NOT_KEPT_WORDS, what);
+			assert.doesNotMatch(r.err, /EACCES|is left as it was before|is removed/, what);
+			assert.ok(existsSync(locked), `${what}: out is never removed`);
 		}
-		// out is gone when the run looks: nothing is said to be removed, nor left as it was
-		writeFileSync(locked, 'old\n');
-		chmodSync(locked, 0o000);
-		const r4 = cli(['run', 'fd3-takes.bench.ts', '--sha', 'f', '--out', 'locked.json'], dir);
-		assert.notEqual(r4.code, 0, r4.err);
-		assert.match(r4.err, /heisenbench run: locked\.json could not be kept before this run/);
-		assert.doesNotMatch(r4.err, /is removed|is left as it was/);
-		assert.equal(existsSync(locked), false);
-		// the child wrote nothing: out is the same file it was, never removed
-		writeFileSync(locked, 'old\n');
-		chmodSync(locked, 0o000);
-		const ino = statSync(locked).ino;
-		const r2 = cli(['run', 'fd3-dies.bench.ts', '--sha', 'f', '--out', 'locked.json'], dir);
-		assert.notEqual(r2.code, 0, r2.err);
-		assert.match(r2.err, /heisenbench run: its process wrote something that is not a message/);
-		assert.doesNotMatch(r2.err, /EACCES/);
-		assert.equal(statSync(locked).ino, ino, 'out is the file it was');
-		assert.equal(statSync(locked).mode & 0o777, 0);
-		// the same through a link to it: the file it names is the file it was
+		// the child wrote nothing: out is the same file it was
+		for (const file of ['fd3-dies.bench.ts', 'fd3-chmods.bench.ts']) {
+			const ino = lock();
+			const r = cli(['run', file, '--sha', 'f', '--out', 'locked.json'], dir);
+			assert.notEqual(r.code, 0, `${file}: ${r.err}`);
+			assert.match(r.err, /heisenbench run: its process wrote something that is not a message/);
+			assert.match(r.err, NOT_KEPT_WORDS, file);
+			assert.doesNotMatch(r.err, /EACCES/, file);
+			assert.equal(statSync(locked).ino, ino, `${file}: out is the file it was`);
+			assert.equal(statSync(locked).mode & 0o777, 0, file);
+		}
+		// the same through a link to it: the link and the file it names are as they were
+		const ino = lock();
 		symlinkSync('locked.json', join(dir, 'link.json'));
-		const r3 = cli(['run', 'fd3-dies.bench.ts', '--sha', 'f', '--out', 'link.json'], dir);
-		assert.notEqual(r3.code, 0, r3.err);
-		assert.doesNotMatch(r3.err, /EACCES/);
+		const r = cli(['run', 'fd3-dies.bench.ts', '--sha', 'f', '--out', 'link.json'], dir);
+		assert.notEqual(r.code, 0, r.err);
+		assert.doesNotMatch(r.err, /EACCES/);
 		assert.ok(lstatSync(join(dir, 'link.json')).isSymbolicLink());
 		assert.equal(statSync(locked).ino, ino, 'the file the link names is the file it was');
-		// the API: FAILED, and the report the child wrote is not left at out
-		rmSync(locked);
-		writeFileSync(locked, 'old\n');
-		chmodSync(locked, 0o000);
+		// the API: FAILED, and out is never removed
+		lock();
 		await rejects(
 			run({ root: dir, files: ['a.bench.ts', 'fd3.bench.ts'], sha: 'f', out: 'locked.json' }),
 			'FAILED'
 		);
-		assert.equal(existsSync(locked), false, 'no report that looks clean at out');
+		assert.ok(existsSync(locked), 'out is never removed');
 	}
 );
 
