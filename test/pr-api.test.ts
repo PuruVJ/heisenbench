@@ -190,7 +190,10 @@ test('pr: counts both sides of a change, a file per side once with its status, a
 		r.diff.changes.some((c) => c.function === 'sum' && c.delta.self_steps > 0),
 		'sum does twice the work on the head'
 	);
-	assert.deepEqual(r.diff.missing, { base: ['c sum'], pr: ['d sum'] });
+	assert.deepEqual(r.diff.missing, {
+		base: [{ file: 'c.bench.ts', name: 'c sum' }],
+		pr: [{ file: 'd.bench.ts', name: 'd sum' }]
+	});
 	assert.ok(
 		r.markdown.startsWith('<!-- heisenbench:section -->\n### Heisenbench: steps per function')
 	);
@@ -488,9 +491,14 @@ bench('small', ({ xs }) => ${fn}(xs), { setup: () => ({ xs: [1, 2, 3, 4] }) });
 	assert.ok(r.diff !== null);
 	const slow = r.diff.changes.filter((c) => c.function === 'slow');
 	assert.ok(
-		slow.length > 0 && slow.every((c) => c.case === 'small' && c.delta.self_steps > 0),
-		JSON.stringify(r.diff.changes.map((c) => [c.case, c.module, c.function, c.delta.self_steps]))
+		slow.length > 0 &&
+			slow.every((c) => c.case === 'small' && c.file === 'x.bench.ts' && c.delta.self_steps > 0),
+		JSON.stringify(
+			r.diff.changes.map((c) => [c.file, c.case, c.module, c.function, c.delta.self_steps])
+		)
 	);
+	// the case of the same name in the other file did not change
+	assert.ok(!r.diff.changes.some((c) => c.file === 'y.bench.ts'), 'y.bench.ts did not change');
 	assert.ok(!r.diff.changes.some((c) => c.function === 'fast'), 'fast did not change');
 	assert.ok(r.markdown.includes('slow'), r.markdown);
 });

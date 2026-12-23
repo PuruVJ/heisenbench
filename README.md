@@ -748,7 +748,10 @@ const r = await pr({ root: 'packages/app', base: 'origin/main', out: 'heisenbenc
   default is `heisenbench-pr` in the `outDir` of the config at `--root`, else in the root.
   `result.json`'s `diff` is what `heisenbench diff --json` gives, with a schema of its own
   (`schema: 'heisenbench-diff/1'`, `DIFF_SCHEMA`), so it can change version without
-  `heisenbench-pr/1` changing. The temp folder with the trees is removed when the call settles,
+  `heisenbench-pr/1` changing. `heisenbench-diff/1` is the shape above: every row carries its
+  case's `file`, case lists are `{ file, name }`, and `measure` is keyed
+  `file > case > module > function`. Two bench files with a case of the same name are two cases
+  on each side. The temp folder with the trees is removed when the call settles,
   and when the CLI is stopped with Ctrl-C or SIGTERM. `heisenbench pr` prints each step, then the
   section, and exits 0 when every picked file was counted on both sides, 1 when one was not (or
   the call failed), and 2 on bad options or config.
