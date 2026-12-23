@@ -328,6 +328,71 @@ test('the gate puts a place exemption whose function is measured now with the me
 	);
 });
 
+// an object passed to a call (`trustedFlights:0`) and an object literal (`routes > home`) are places
+// that hold functions without being functions themselves
+const NESTED = `declare function trustedFlights(o: object): void;
+trustedFlights({
+	load(): number[] {
+		return [1, 2].map((k) => k * 2);
+	}
+});
+export const routes = {
+	home: {
+		get: () => 1
+	}
+};
+`;
+
+test('an exemption naming an enclosing place that is not a function is listed as measured once its functions are, and a typo still names nothing', () => {
+	const root = temp_dir('heisenbench-gate-');
+	write_files(root, { 'p/nest.ts': NESTED });
+	const inv = source_inventory(root, [join(root, 'p/nest.ts')]);
+	const m = 'p/nest.ts > ';
+	assert.deepEqual(inv.functions.map((f) => context_path(f.id)).sort(), [
+		m + 'routes > home > get',
+		m + 'trustedFlights:0 > load',
+		m + 'trustedFlights:0 > load > map:0'
+	]);
+	const ids = new Set(inv.functions.map((f) => f.id));
+	const exemptions = [
+		{ id: m + 'trustedFlights:0', reason: 'a call site, two levels over map:0' },
+		{ id: m + 'routes', reason: 'two levels over get' },
+		{ id: m + 'routes > home', reason: 'one level over get' },
+		{ id: m + 'routez', reason: 'a typo' }
+	];
+	// while the functions are unmeasured, the enclosing places cover them
+	const unmeasured = gate(measurement_sources(inv, new Set()), ids, exemptions);
+	assert.equal(unmeasured.exempted.length, 3);
+	assert.deepEqual(unmeasured.new_unmeasured, []);
+	assert.deepEqual(
+		unmeasured.exemptions.unmatched.map((e) => e.id),
+		[m + 'routez']
+	);
+	// once every function is measured, the same places are no longer needed: not typos
+	const measured = measurement_sources(inv, bench_reached([report_with([...ids])]));
+	const g = gate(measured, ids, exemptions);
+	assert.deepEqual(g.exempted, []);
+	assert.deepEqual(
+		g.exemptions.measured.map((e) => e.id),
+		[m + 'trustedFlights:0', m + 'routes', m + 'routes > home']
+	);
+	assert.deepEqual(
+		g.exemptions.unmatched.map((e) => e.id),
+		[m + 'routez']
+	);
+	assert.deepEqual(listed_under(render_gate(g), UNMATCHED), [`- ${code(m + 'routez')}`]);
+	// `nested: false` on a place that is no function covers nothing, measured or not
+	const own_only = { id: m + 'routes', reason: 'own only', nested: false };
+	for (const ms of [measurement_sources(inv, new Set()), measured]) {
+		const r = gate(ms, ids, [own_only]);
+		assert.deepEqual(r.exempted, []);
+		assert.deepEqual(
+			r.exemptions.unmatched.map((e) => e.id),
+			[m + 'routes']
+		);
+	}
+});
+
 const BROKEN = 'export function broken( {\n\treturn 1;\n}\n';
 
 test('the gate lists an exemption in a file it could not read as unknown, not as a typo', () => {
