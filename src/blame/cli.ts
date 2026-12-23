@@ -4,7 +4,15 @@ import { diff_reports } from '../diff/index.ts';
 import { git_diff } from '../diff/git.ts';
 import type { Report } from '../report.ts';
 import { UsageError } from '../usage.ts';
-import { blame_regressions, regressed_split } from './index.ts';
+import {
+	BLAME_BUDGET_MS,
+	BLAME_MAX_RECOUNTS,
+	BLAME_SCHEMA,
+	BLAME_TOLERANCE,
+	blame_regressions,
+	regressed_split
+} from './index.ts';
+import type { BlameResult } from './index.ts';
 import { render_blame } from './markdown.ts';
 import { load_weights_list } from '../weight/weights.ts';
 
@@ -32,13 +40,10 @@ export async function blame_command(
 	const num = (k: string) => (flags.has(k) ? Number(flags.get(k)) : undefined);
 	const diff = diff_reports(base, pr, { files: git_diff(repo, base_sha, head_sha) });
 	const split = regressed_split(diff, pr, { min_ratio: num('min-ratio') });
-	for (const name of split.ambiguous)
-		console.log(
-			`heisenbench blame: \`${name}\` got slower, but more than one bench file has a case of that name and the diff does not say which one: not blamed`
-		);
-	let cases = split.cases;
 	const filter = flags.get('filter');
-	if (filter) cases = cases.filter((c) => c.name.includes(filter));
+	const wanted = (name: string) => !filter || name.includes(filter);
+	const cases = split.cases.filter((c) => wanted(c.name));
+	const ambiguous = split.ambiguous.filter(wanted);
 	const paths_file = flags.get('paths');
 	const paths = paths_file
 		? readFileSync(paths_file, 'utf8')
@@ -46,8 +51,35 @@ export async function blame_command(
 				.map((l) => l.trim())
 				.filter(Boolean)
 		: null;
-	if (cases.length === 0) {
+	if (ambiguous.length > 0) {
+		const n = ambiguous.length;
+		console.log(
+			`heisenbench blame: ${n} regressed case${n === 1 ? '' : 's'} could not be placed on one bench file (more than one has a case of that name): ${ambiguous.map((a) => `\`${a}\``).join(', ')}; nothing was blamed for ${n === 1 ? 'it' : 'them'}`
+		);
+	}
+	if (cases.length === 0 && ambiguous.length === 0) {
 		console.log('heisenbench blame: no case got slower past the threshold; nothing to blame');
+		return 0;
+	}
+	if (cases.length === 0) {
+		// nothing to recount: the result says only what was not blamed
+		write_result(flags, {
+			schema: BLAME_SCHEMA,
+			base: base_sha,
+			head: head_sha,
+			tolerance: BLAME_TOLERANCE,
+			budget: {
+				recounts: num('max-recounts') ?? BLAME_MAX_RECOUNTS,
+				ms: num('budget-ms') ?? BLAME_BUDGET_MS
+			},
+			units: [],
+			cases: [],
+			groups: [],
+			spent: { recounts: 0, reused: 0, ms: 0 },
+			exhausted: false,
+			recounts: [],
+			ambiguous
+		});
 		return 0;
 	}
 	const result = await blame_regressions({
@@ -68,11 +100,16 @@ export async function blame_command(
 		requests_per_day: num('requests-per-day'),
 		log: (l) => console.log(l)
 	});
+	write_result(flags, ambiguous.length > 0 ? { ...result, ambiguous } : result);
+	return 0;
+}
+
+/** The markdown to `--md` (or stdout) and the JSON to `--out`. */
+function write_result(flags: Map<string, string>, result: BlameResult): void {
 	const md = render_blame(result);
 	const out = flags.get('md');
 	if (out) writeFileSync(out, md);
 	else console.log('\n' + md);
 	const json = flags.get('out');
 	if (json) writeFileSync(json, JSON.stringify(result, null, '\t') + '\n');
-	return 0;
 }
