@@ -16,6 +16,7 @@ import type { BenchCase } from '../src/bench.ts';
 import { odds_text } from '../src/models/feel.ts';
 import { load_prices } from '../src/prices.ts';
 import { upgrade_diff } from '../src/upgrade/index.ts';
+import { rank_changes } from '../src/weight/rank.ts';
 import type { CaseReport, FunctionReport, Report } from '../src/report.ts';
 import { load_module, measure, temp_dir, write_files } from './helpers.ts';
 
@@ -157,6 +158,16 @@ test('every row of the diff names its case by bench file and name, so two cases 
 			[A, 'small']
 		]
 	);
+});
+
+test('each ranked change names the bench file of its case', () => {
+	const ranked = rank_changes(four_files(), null);
+	assert.deepEqual(ranked.map((r) => [r.file, r.function, r.delta_per_call]).sort(), [
+		[A, 'd', 1],
+		[A, 'f', 2],
+		[B, 'd', 4],
+		[B, 'f', 20]
+	]);
 });
 
 test('the PR comment shows the bench file of a case whose name another file also has', () => {
@@ -452,6 +463,15 @@ test(
 		assert.notEqual(x.delta, y.delta, 'the two cases count different texts');
 		for (const c of result.cases) {
 			assert.deepEqual(c.by_package, [{ package: 'slowdep@1.1.0', delta: c.delta }], c.file);
+			// the entry's old steps are its own case's, not the other file's
+			const old = base.cases
+				.find((x) => x.file === c.file)!
+				.functions.find((f) => f.path === 'count_words')!;
+			assert.deepEqual(
+				c.entries.slowdep.map((e) => e.old_inclusive),
+				[old.inclusive_steps],
+				c.file
+			);
 			const self = c.functions.reduce((n, f) => n + f.delta_self_steps, 0);
 			assert.ok(Math.abs(self - c.delta) < 1e-6, `${c.file}: ${self} is ${c.delta}`);
 		}
