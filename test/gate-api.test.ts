@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HeisenbenchError, gate } from '../src/index.ts';
@@ -112,6 +112,11 @@ test('gate: a new function nothing measures fails; one unmeasured on the base is
 	assert.deepEqual(r.failures, [{ kind: 'new-unmeasured', count: 1 }]);
 	assert.equal(r.measured, 1, 'the bench ran sum');
 	assert.ok(r.markdown.includes('1 new function with no measurement source'), r.markdown);
+	assert.deepEqual(r.skipped_submodules, []);
+	assert.ok(
+		!r.markdown.includes('submodule'),
+		'no submodule line with no submodule: ' + r.markdown
+	);
 
 	const strict = await gate({ root: dir, base: 'HEAD', strict: true });
 	assert.deepEqual(strict.failures, [
@@ -288,7 +293,17 @@ test('gate: an unstable case is one whose two measured runs counted differently,
 		recorded: 0
 	};
 	const one = (strict: boolean) =>
-		gate_report({ g, all: [], base, strict, cases, tests, replay: {}, targets: 0 });
+		gate_report({
+			g,
+			all: [],
+			base,
+			skipped_submodules: [],
+			strict,
+			cases,
+			tests,
+			replay: {},
+			targets: 0
+		});
 	assert.equal(one(false).pass, true);
 	assert.deepEqual(one(true).failures, [
 		{ kind: 'case-failed', count: 1 },
@@ -639,6 +654,133 @@ test('gate: a base with a submodule is read without it; a base blob the clone la
 	assert.equal(bad_config.base.status, 'unknown');
 	assert.match(bad_config.base.reason!, /gone_key/);
 	assert.deepEqual(bad_config.failures, [{ kind: 'base-unknown', count: 2 }]);
+});
+
+const fn = (name: string): string => `export function ${name}(): number {\n\treturn 1;\n}\n`;
+
+/** A git repository at a new folder with `files` in its one commit. */
+const repo_with = (files: Record<string, string>): string => {
+	const d = temp_dir('heisenbench-gate-api-sub-');
+	commit_all(d, files);
+	return d;
+};
+
+const FILE_OK = ['-c', 'protocol.file.allow=always'];
+
+/** `dir` gets a submodule entry at `path` (a commit in its index, mode 160000) and `files` under it. */
+function fake_submodule(dir: string, path: string, files: Record<string, string>): void {
+	const head = git(dir, 'rev-parse', 'HEAD').trim();
+	git(dir, 'update-index', '--add', '--cacheinfo', `160000,${head},${path}`);
+	git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', path);
+	const under: Record<string, string> = {};
+	for (const [k, v] of Object.entries(files)) under[`${path}/${k}`] = v;
+	write_files(dir, under);
+}
+
+test('gate: files in a submodule the sources reach are left out of both trees, a nested one too, and the report names the submodule', async () => {
+	const deep = repo_with({ 'deep.ts': fn('deep') });
+	const vendor = repo_with({ 'x.ts': fn('vendored') });
+	git(vendor, ...FILE_OK, 'submodule', 'add', '-q', deep, 'inner');
+	git(vendor, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'inner');
+	// the root is apps/pkg, so the submodule's path from the top is not its path from the root
+	const apps = config_above(`['pkg/src/**/*.ts']`);
+	const top = join(apps, '..');
+	git(top, ...FILE_OK, 'submodule', 'add', '-q', vendor, 'apps/pkg/src/sub');
+	git(top, ...FILE_OK, 'submodule', 'update', '-q', '--init', '--recursive');
+	git(top, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'sub');
+	const root = join(apps, 'pkg');
+	assert.ok(existsSync(join(root, 'src/sub/inner/deep.ts')), 'the nested submodule is checked out');
+
+	const r = await gate({ root, base: 'HEAD' });
+	assert.equal(r.base.status, 'read', r.base.reason ?? '');
+	assert.deepEqual(r.new_unmeasured, []);
+	assert.deepEqual(paths(r.all), ['old_one', 'sum'], 'no function of the submodule is read');
+	assert.equal(r.pass, true, r.markdown);
+	assert.deepEqual(r.skipped_submodules, ['apps/pkg/src/sub']);
+	assert.ok(r.markdown.includes('the submodule `apps/pkg/src/sub`'), r.markdown);
+
+	// a file beside the submodule whose path starts the same is still read
+	write_files(root, { 'src/sub-x/y.ts': fn('sibling'), 'src/sub.ts': fn('next_to') });
+	const beside = await gate({ root, base: 'HEAD' });
+	assert.deepEqual(
+		beside.new_unmeasured.map((f) => f.id),
+		['src/sub-x/y.ts > sibling', 'src/sub.ts > next_to']
+	);
+	assert.deepEqual(beside.skipped_submodules, ['apps/pkg/src/sub']);
+
+	// sources that are all in a submodule: nothing to take stock of, and the gate says why
+	const only = await gate({
+		root,
+		base: 'HEAD',
+		unmeasured: { sources: ['src/sub/**/*.ts'] }
+	});
+	assert.deepEqual(only.skipped_submodules, ['apps/pkg/src/sub']);
+	assert.equal(only.functions, 0);
+	assert.equal(only.pass, true, only.markdown);
+});
+
+test('gate: skipped submodules are named in path order, not in the order their files are read', async () => {
+	// `src/a-b/x.ts` sorts before `src/a/x.ts` ('-' < '/'), but the path `src/a` sorts before `src/a-b`
+	const dir = project(BASIC);
+	fake_submodule(dir, 'src/a-b', { 'x.ts': fn('in_a_b') });
+	fake_submodule(dir, 'src/a', { 'x.ts': fn('in_a') });
+	const r = await gate({ root: dir, base: 'HEAD' });
+	assert.deepEqual(r.skipped_submodules, ['src/a', 'src/a-b']);
+	assert.deepEqual(r.new_unmeasured, []);
+	assert.ok(r.markdown.includes('the submodules `src/a`, `src/a-b`'), r.markdown);
+	assert.equal(r.pass, true, r.markdown);
+});
+
+test('gate: a root given through a symbolic link still leaves the submodule out', async () => {
+	const dir = project(BASIC);
+	fake_submodule(dir, 'src/sub', { 'x.ts': fn('vendored') });
+	const link = join(temp_dir('heisenbench-gate-api-link-'), 'project');
+	symlinkSync(dir, link, 'dir');
+	const r = await gate({ root: link, base: 'HEAD' });
+	assert.equal(r.base.status, 'read', r.base.reason ?? '');
+	assert.deepEqual(r.skipped_submodules, ['src/sub']);
+	assert.deepEqual(r.new_unmeasured, []);
+	assert.deepEqual(paths(r.all), ['old_one', 'sum']);
+	assert.equal(r.pass, true, r.markdown);
+});
+
+test("gate: when git cannot read the index, nothing is left out: a submodule's functions read as new and the gate fails", async () => {
+	const dir = project(BASIC);
+	fake_submodule(dir, 'src/sub', { 'x.ts': fn('vendored') });
+	writeFileSync(join(dir, '.git', 'index'), 'not an index\n');
+	const r = await gate({ root: dir, base: 'HEAD' });
+	assert.equal(r.base.status, 'read', r.base.reason ?? '');
+	assert.deepEqual(r.skipped_submodules, []);
+	assert.deepEqual(
+		r.new_unmeasured.map((f) => f.id),
+		['src/sub/x.ts > vendored']
+	);
+	assert.equal(r.pass, false, r.markdown);
+});
+
+test('gate: a base submodule that is plain files on HEAD reads as new and is not named; a folder that becomes a submodule drops out', async () => {
+	const dir = project(BASIC);
+	fake_submodule(dir, 'src/sub', {});
+	git(dir, 'rm', '-q', '--cached', 'src/sub');
+	write_files(dir, { 'src/sub/x.ts': fn('was_a_submodule') });
+	const unsub = await gate({ root: dir, base: 'HEAD' });
+	assert.deepEqual(unsub.skipped_submodules, []);
+	assert.deepEqual(
+		unsub.new_unmeasured.map((f) => f.id),
+		['src/sub/x.ts > was_a_submodule']
+	);
+
+	const other = project(BASIC, { 'src/dir/y.ts': fn('was_plain') });
+	git(other, 'rm', '-q', '--cached', 'src/dir/y.ts');
+	fake_submodule(other, 'src/dir', {});
+	const sub = await gate({ root: other, base: 'HEAD~1' });
+	assert.deepEqual(sub.skipped_submodules, ['src/dir']);
+	assert.deepEqual(
+		paths(sub.all),
+		['old_one', 'sum'],
+		"the folder's functions are in neither list"
+	);
+	assert.equal(sub.pass, true, sub.markdown);
 });
 
 test('gate: a base commit whose tree git cannot list makes the base unknown, never a base with no files', async () => {

@@ -624,7 +624,10 @@ const a = await affected({ root: 'packages/app', base: 'origin/main' }); // a.be
 - File descriptor 3 is the child's channel to the caller. A bench that writes on fd 3 writes on
   that channel, not on a file of its own: a line that is not a message fails the call
   (`FAILED`; `heisenbench run` prints the same message and exits 1), and a well-formed message
-  written there is not seen as forged.
+  written there is not seen as forged. Without `isolate`, which file wrote the line is not known,
+  so the report is not kept: `out` is left as it was before the call. With `isolate: 'file'`, the
+  file whose process wrote the line is a load error in the report, whatever it counted is left
+  out, and the other files still count.
 - Calls may run at once: each has its own processes. Two calls that write the same `out` or use
   the same `cache` directory can race (issue #42), as two CLI runs can.
 - `runBenches` stays as the low-level API: it counts in the calling process.
@@ -646,12 +649,18 @@ if (!g.pass) console.log(g.markdown); // g.failures, g.new_unmeasured, ... as th
   run `tests.command` with the recorder on for the functions no bench ran, replay what it
   recorded (inputs that give the same output again measure the function), and take stock of the
   base commit's sources. A step with nothing to do (no `benches`, no `tests`, nothing to record
-  or replay) is skipped.
+  or replay, no source outside a submodule) is skipped.
 - The base is `base` (`--base`), else the merge base of HEAD and `origin/HEAD`. Each tree is
   read with its own config. The base's files are chosen with the same globs, from the same
   folder, as the tree's, outside the root too, whatever the current folder. A file git moved
-  (`git mv`, staged or committed) keeps its functions old. A submodule is left out of the base:
-  its functions read as new. A base that cannot be read (no git, a ref that names no commit, a
+  (`git mv`, staged or committed) keeps its functions old. Files inside a git submodule are left
+  out of both trees (a submodule nested in it too), and `skipped_submodules` names each submodule
+  that held a source file, as a path from the repository's top, sorted (the Markdown names them
+  only when there is one). Which folders are submodules comes from the tree's git index: a
+  submodule on the base that is plain files on HEAD reads as new and is not named, and a folder
+  that becomes a submodule on HEAD drops out of both. When git cannot read the index, nothing is
+  left out, so a submodule's functions read as new and the gate fails. A git repository inside
+  the tree that is not a submodule is read like any folder. A base that cannot be read (no git, a ref that names no commit, a
   commit a shallow clone lacks, a file a partial clone lacks, a config that does not read) is
   `unknown` with the reason: unmeasured functions are then `unknown_base`, never old, and the
   gate fails. With nothing unmeasured, it passes.
