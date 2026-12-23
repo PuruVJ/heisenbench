@@ -136,3 +136,126 @@ One line per event: agent started, review verdict, merge, decision. Newest last.
 - 2026-12-21: #82 round 1 Sonnet pass at 8922ce5. Waiting on CI.
 - 2026-12-21: #76 reviewer saw test/prove.test.ts "a recording too deep to read back" fail on origin/main too (likely load). Watch for it.
 - 2026-12-21: #82 merged d1263d4. Closed #74.
+- 2026-12-21: docs PR #85 (log + decisions) opened.
+- 2026-12-21: #85 merged 6be5c0e.
+- 2026-12-21: API agent opened PR #86 (head 78b37cf). Coordinator split the #81 fix into PR #87 (head d310d97, patch changeset: watch-supervisor reaches it on main). Opus round 1 reviews started on both.
+- 2026-12-21: #87 round 1 (Opus, d310d97) pass. Waiting on CI.
+- 2026-12-21: #87 merged 94cafca. Closed #81.
+- 2026-12-21: #86 round 1 (Opus, 78b37cf) blocked (5): stale report on early exit, model merges kill + later exit listeners, isolate onEvent throw swallowed, untested guards, changeset misses kill change. Coordinator adds: paths from root (as approved), CLI keeps stdin, start cost fix. Opus fixer started. Owner asked about HeisenbenchErrorCode export.
+- 2026-12-21: owner: keep the HeisenbenchErrorCode type export (#86). Goes in decisions.md.
+- 2026-12-21: #86 fixer pushed 6ae3110 (all 9 fixed; start 473 → 347 ms; main 240). Filed #88 (isolate exit(0) file missing). Opus round 2 started.
+- 2026-12-21: #86 round 2 (Opus, 6ae3110) blocked (3): fd-3 line in isolate exits 0 silently, hand-called process.emit('exit') fires the kill early, reallyExit wrap untested. Fixer started (round 3 is the last before the stop).
+- 2026-12-21: owner: heisenbench run kills processes a bench leaves running (new default, same as the API). Goes in decisions.md.
+- 2026-12-21: #86 fixer pushed cecc865 (fd-3 bad line now FAILED exit 1, run and diff; kill only on real exit via _exiting/reallyExit, HandEmit in model; reallyExit test; channel moved to fd 99). Opus round 3 started (last before stop).
+- 2026-12-21: #86 round 3 (Opus, cecc865) blocked (2): fd hold races other threads (macOS abort/hang); held-fd close untested. Third failed round: asked owner about channel design. Filed limit-tests-under-load issue.
+- 2026-12-21: owner: #86 round 4 allowed; channel goes back to the plain pipe on fd 3 (a bench writing fd 3 gets the clear bad-channel error, not ENXIO). Goes in decisions.md.
+- 2026-12-22: #86 fixer pushed 27c125d (channel back on fd 3, race test c5ee850 fails 6/6 at cecc865). Opus round 4 started.
+- 2026-12-22: #86 round 4 (Opus, 27c125d) pass. Merged ed89368. Filed #90 (bad channel line drops isolated report). Next: gate #6.
+- 2026-12-22: Started Opus agents for gate (#6) and affected (#8), phase 1 = surface proposals for the owner. Release PR #84 held for 0.6.0.
+- 2026-12-22: owner approved affected (#8) surface: unreached changed files listed + complete false (bench states unchanged); add yaml runtime dep; can't-see benches are unknown with reason; rest as proposed (schema heisenbench-affected/1, limits.affected, exit 0, 2 PRs). Agent building PR 1. Goes in decisions.md.
+- 2026-12-22: owner approved gate (#6) surface as proposed (config keys tests/unmeasured/limits.gate, base merge-base(HEAD, origin/HEAD), --strict off, unknown base fails, schema heisenbench-gate/1) and the #18 report split (exemptions measured/unmatched). Agent: #18 PR first, then gate. Goes in decisions.md.
+- 2026-12-22: affected PR #93 opened (cc850f5). Owner kept the 'config' reason kind. Filed #94 (tinybench test under load). Opus round 1 review started.
+- 2026-12-22: gate agent opened #92 (#18 fix, ba9532f) and #95 (gate, d7e8283, on top of #92). Opus round 1 reviews started on both.
+- 2026-12-22: #93 round 1 (Opus, cc850f5) blocked (7): 5 false-unaffected paths, untested rules, config from working tree. Owner: each side's own commit config; deleted packages 'removed'; keep AFFECTED_SCHEMA export. Fixer started.
+- 2026-12-22: #92 round 1 (Opus, ba9532f) blocked (3). Owner: third list exemptions.unknown for exemptions in unreadable files. Filed #97. ogygia's glue cuts unmeasured Markdown at 'Exemptions that no longer apply': heading changes; tell ogygia at upgrade (gate replaces the glue).
+- 2026-12-22: #95 round 1 (Opus, d7e8283) blocked (4): base inventory cwd-dependent, outside-root sources new, unreadable base blob exits 1, base promises untested. Owner approved gate extras (markdown, sample_files, GATE_SCHEMA + types, unstable-only counts measured). Fixer started.
+- 2026-12-22: #93 fixer pushed fb00b38 (all 7 fixed; config per commit, INVALID_CONFIG if unreadable; unreached code files mark incomplete). Opus round 2 started.
+- 2026-12-22: #92 fixer pushed 6881a6b (exemptions.unknown, inventory_errors option, Markdown tests). Opus round 2 started.
+- 2026-12-22: #92 round 2 (Opus, 6881a6b) blocked (1): mutant A. Coordinator fixed in 46bdd24. Owner approved inventory_errors name. #93 round 2 (Opus, fb00b38) blocked (3): require forms (call/bind/main, module.require value, renamed createRequire), absolute preload paths, 3 surviving mutants.
+- 2026-12-22: #92 round 3 (Opus, 46bdd24) pass; waiting on CI. Owner: limits.affected stays from working-tree config (README says so); unreached test/script files keep complete false. Filed symlink-loop issue. #93 fixer round 2 started.
+- 2026-12-22: #92 merged 15ac594. Closed #18.
+- 2026-12-22: #95 fixer pushed 611edc3 (all 7 fixed, main with #92 merged, exemptions.unknown never fails). One unexplained verify exit 1 at b6f668d (output lost). Opus round 2 started.
+- 2026-12-22: #93 fixer pushed f3abca4 (require class closed, preload paths, M5/M8/M11 tests, README). Filed timing-test issue. Opus round 3 started (last before stop).
+- 2026-12-22: #93 round 3 (Opus, f3abca4) blocked (1): require classifier is a deny list and leaks. Third failed round: asked owner.
+- 2026-12-22: owner: #93 round 4 allowed; flip the require classifier to an allowlist (known-safe forms read, any other use of require/module/node:module/getBuiltinModule/process.mainModule, any .require(...) call, eval -> unknown). Goes in decisions.md.
+- 2026-12-22: #95 round 2 (Opus, 611edc3) blocked (1): unlistable base tree untested. Owner: submodule files skipped on both sides, report names them. Filed cat-file --batch issue. Fixer started.
+- 2026-12-22: owner: 2x Claude usage, agent cap doubled (3 -> 6). Relayed to dnd coordinator 2, TLA+ Setup for Users, ogygia 0.20 build flags, Svelte top-level await, twinkleplop/mdsvex threads. Goes in decisions.md.
+- 2026-12-22: owner: the doubled cap lasts until 2027-01-03, then back to 3. Relayed.
+- 2026-12-22: Started 4 more agents (cap 6): #7 pr proposal, #91/#94/#100 timing tests, #83 audit explained_by, #97 exemptions. Re-sent the cap change to the 5 threads with the owner's exact words.
+- 2026-12-22: owner approved pr (#7) surface and all 7 defaults (exit 1 incomplete, 60000 chars, jobs cores-1, 600 s per file, install from lockfile + pr.install, incomplete affected runs all, out heisenbench-pr). Agent building model + independent parts; waits for #93/#95. Goes in decisions.md.
+- 2026-12-22: #97 PR #102 opened (3ba5fb6): file-only exemption exempts nothing (docs rule), duplicate ids refused. Sonnet review started.
+- 2026-12-22: #95 round 2 fixes pushed (head 671050b): M16 test, submodules skipped both sides, new field skipped_submodules. Opus round 3 started.
+- 2026-12-22: #95 round 3 (Opus) blocked (3): three untested guards (md only when non-empty, sort, canonical_path). Third failed round; asked owner.
+- 2026-12-22: Owner chose "Rethink first" for #95, then "Split submodules out". 858b3d0 reverts the tree-side submodule skip (moved to #106); main merged at 58b13db. Opus round 4 started.
+- 2026-12-22: #102 Sonnet round 1 pass; merged 679ca73; closed #97.
+- 2026-12-22: #7 pr agent built model (PrPool.tla), pool, merge, section, result (head 7fd61be, unpushed); waits on #93/#95. Its choices: min --max-chars 5000; case notes rank just under tables; a file stopped by the budget counts as stopped.
+- 2026-12-22: #83 fix opened PR #103 (head 40663f5); Opus round 1 started.
+- 2026-12-22: #91/#94/#100 fix opened PR #105 (head 2b60b06, test only); #104 filed (verify time under load). Sonnet round 1 started.
+- 2026-12-22: #93 round 3 fixes (allowlist) pushed, head 5d761d6; Opus round 4 started. Owner call pending: the globalThis alias pattern makes all 3 of this repo's benches unknown.
+- 2026-12-22: filed #106 (tree-side submodule skip), #107 (model-child-build flake), #108 (isolate merge keeps last file's git.changed/cache).
+- 2026-12-22: weekly rate limit reset; resumed on the owner's word relayed by the dnd coordinator.
+- 2026-12-22: Owner: keep #93 strict (globalThis alias stays unknown); filed follow-up issue.
+- 2026-12-22: #104 Opus implementer started (verify time/slowdown under load).
+- 2026-12-22: #103 Opus round 1 blocked (1): long lines. Coordinator re-wrapped (a233d9a). Filed misfit-gate test issue. Round 2 next.
+- 2026-12-22: #103 Opus round 2 pass at a233d9a; merge when checks pass.
+- 2026-12-22: #105 Sonnet round 1 blocked (2): batching and wall-time verdict rules untested. Fixer started. Filed issue for mutants H/L/N.
+- 2026-12-22: #93 Opus round 4 blocked (7): 2 regressions (CJS top-level var require/module; node:process import) plus 4 reflection escapes and 3 untested guards. Asked owner.
+- 2026-12-22: Owner: #93 fix the 2 slips + 3 untested guards, document deliberate tricks (#112); round 5 reviews only those fixes. Fixer started.
+- 2026-12-22: #103 merged 4304fa0; closed #83.
+- 2026-12-22: #95 Opus round 4 blocked (1): duplicate exemption ids reject with plain Error after all steps. Coordinator fixed test-first (6034182, f4fd852); full checks running before push.
+- 2026-12-22: #104 fix opened PR #113 (head bdca497): planted time case judged on owned CPU clock. Opus round 1 started. Owner call queued: 'inconclusive' mark when spread hides a large gap.
+- 2026-12-22: Owner: time layer gets an 'inconclusive' mark when spread hides a gap above the floor (issue filed; design first, after 0.6.0).
+- 2026-12-22: #113 Opus round 1 blocked (1): p50 same-check dropped. Coordinator fixed (a4fe286). Round 2 started.
+- 2026-12-22: #113 Opus round 2 blocked (1): @why overstated. Coordinator fixed wording (c4af669). Round 3 started.
+- 2026-12-22: #105 round 1 fixes pushed (7e448a9): batching test, judge_time unit tests, fake performance.now for p50 vs p99. Sonnet round 2 started.
+- 2026-12-22: #113 Opus round 3 blocked (1): the named 'overlapping' test does not pin apart (vacuous). Third failed round; asked owner.
+- 2026-12-22: #105 Sonnet round 2 pass; merged a48ed2a; closed #91 #94 #100.
+- 2026-12-22: Owner: #113 comment names one test; weak test filed #117. Round 4 started (2470dff).
+- 2026-12-22: #93 round 4 fixes pushed (89a1714): CJS var require/module, node:process bindings, M5/M7/M16 tests, README. Filed #115 (exported createRequire), #116 (audit-key flake). Opus round 5 started.
+- 2026-12-22: #113 Opus round 4 pass at 2470dff; merge when checks pass.
+- 2026-12-22: #95 Opus round 5 pass at f4fd852; merge when checks pass.
+- 2026-12-22: #95 merged 61fd8b3 (closed #6); #113 merged c3d77cd (closed #104).
+- 2026-12-22: #7 pr agent resumed on gate-only parts. Started #89 (limit tests, medium) and #90 (bad channel line, Opus).
+- 2026-12-22: Owner (relayed, going to sleep): no waiting on questions; make long-term calls and list them for review. Log at scratchpad/overnight-decisions.md, goes into decisions.md in the next docs PR.
+- 2026-12-22: #93 round 5 blocked (1); coordinator test a03b9f4, merged main e4101db. Round 6 started.
+- 2026-12-22: #106 Opus implementer started (submodules both sides, from 9963bb1/671050b).
+- 2026-12-22: #93 Opus round 6 pass at e4101db; merge when checks pass.
+- 2026-12-22: Owner: "get all these done and out as 0.6.0, im anyways not gonna be here for next 16 hours". Authorized: finish #7, #89, #90, #106 (with #93), merge release PR #84 (publish 0.6.0) unattended, then tell the dnd and ogygia threads to upgrade.
+- 2026-12-22: #93 merged 42ca08f; closed #8.
+- 2026-12-22: told #7 that #93 merged; started #115 (Opus).
+- 2026-12-22: #106 agent opened PR #118 (head e619633); watching; started Opus review round 1
+- 2026-12-23: #89 agent opened PR #119 (head 993d851, test-only); watching; started Sonnet review round 1
+- 2026-12-23: #115 agent opened PR #120 (head bba3fb4); watching; started Opus review round 1
+- 2026-12-23: #90 agent opened PR #121; coordinator merged main (head 18194f6); watching; started Opus review round 1
+- 2026-12-23: #119 Sonnet round 1 pass (nits to #123); merged fa7f6bc; closed #89; filed #122 (macOS CI), #123 (supervise limit test)
+- 2026-12-23: #121 Opus round 1 blocked (2): before.json snapshot clash under isolate; rm of /dev/null (non-regular out) without isolate; plus non-atomic restore. Sent back to #90 agent
+- 2026-12-23: #7 agent opened PR #125 (head 87bf329); coordinator merged main (head e9fce26); closed #124 as fixed by #119; started Opus review round 1
+- 2026-12-23: #120 Opus round 1 blocked (2): <any>/x<T> casts and TS import-equals hide loaders; sent back to #115 agent with the class fix (type-only allowlist for TS parents)
+- 2026-12-23: #125 Opus round 1 blocked (2): same-name cases dropped (pre-existing -> #126, agent started), LimitRejectsP no planted bug; plus S1-S5, call 13. Sent back to #7 agent. Filed https://github.com/PuruVJ/heisenbench/issues/127 https://github.com/PuruVJ/heisenbench/issues/128 https://github.com/PuruVJ/heisenbench/issues/129
+- 2026-12-23: #121 fixes pushed (head 8d56dc8); started Opus review round 2
+- 2026-12-23: #118 Opus round 1 pass; merged b9921c8; closed #106
+- 2026-12-23: #126 agent opened PR #131 (head 18c13d5); filed #130 (diff result keyed by name); watching; started Opus review round 1
+- 2026-12-23: #120 fixes pushed (head c4cf740; type-only allowlist for TS nodes); agent filed #132 (verify time flake); started Opus review round 2
+- 2026-12-23: started #132 agent (Opus): verify-time steady unjudged under load
+- 2026-12-23: #125 round 1 fixes pushed (head fd80fa2) except B1 (waits on #131); round 2 held until #131 merges and B1 test is in, to review once
+- 2026-12-23: #121 Opus round 2 pass; merged a7e4d54; closed #90; filed #133 (unreadable out fails clean run, from #121)
+- 2026-12-23: started #133 agent (Opus)
+- 2026-12-23: #131 Opus round 1 blocked (1): blame regressed_cases picks head case by name; sent back to #126 agent. Added sites to #130; filed https://github.com/PuruVJ/heisenbench/issues/134 (measure base_leaked false vs unknown)
+- 2026-12-23: #132 agent opened PR #135 (head 3960728; real src bug in cpu_per_call); watching; started Opus review round 1
+- 2026-12-23: #133 agent opened PR #136 (head de15030); watching; started Opus review round 1
+- 2026-12-23: #120 Opus round 2 pass; merged 86aebba; closed #115
+- 2026-12-23: #131 fixes pushed (head abf0c00); started Opus review round 2; started #130 agent (Opus) based on #131's branch
+- 2026-12-23: #136 Opus round 1 blocked (1): inode reuse with --measure (child writes out twice); sent back to #133 agent. calibrate flake seen again (#48)
+- 2026-12-23: #131 Opus round 2 blocked (2): step match wrong after price recount; skipped regressions read as 'nothing got slower'. Design change sent to #126 agent (shared names ambiguous, no step match); told #130 agent to make blame match by the diff's file
+- 2026-12-23: #135 Opus round 1 blocked (3): CPU-bounded loop reports waiting benches' background CPU, no wall cap, preload-frozen clock hangs. Sent back with a rethink (honest null; fix verify's planted cases)
+- 2026-12-23: #136 fixes pushed (head 1ff1f82; dev+ino+ctime ns); started Opus review round 2
+- 2026-12-23: #136 Opus round 2 blocked (1): ctime identity deletes user's out after a chmod mid-run. 2nd failed round: design changed to never delete in that case, warn instead; filed https://github.com/PuruVJ/heisenbench/issues/137 (parent-owned temp path design)
+- 2026-12-23: #130 agent opened PR #138 (head 15fa867, based on #131 abf0c00); filed #139; watching; started Opus review round 1 (own commits only)
+- 2026-12-23: #135 reworked (head 1bf6f7b): src reverted, planted time key made readable in one call; now test-only, Sonnet review round 2 started
+- 2026-12-23: #131 round 2 fixes pushed (head 3e64dc4, shared names ambiguous); started Opus review round 3
+- 2026-12-23: #136 round 2 fixes pushed (head dec87f1, never touch out); started Opus review round 3
+- 2026-12-23: #131 Opus round 3 pass; merged 0b97031; closed #126
+- 2026-12-23: #136 Opus round 3 blocked (1): README line untrue for unreadable out (code passed). Coordinator pushed docs fix f97d05e; Sonnet round 4 on the docs delta. Told #130 and #7 agents #131 merged
+- 2026-12-23: #136 Sonnet round 4 blocked (1): changeset 44 words; coordinator shortened to 35 (c77a6e6); Sonnet round 5 started
+- 2026-12-23: #138 Opus round 1 pass (15fa867); conflicts with main; sent merge + blame-by-file + final public shape changes to #130 agent
+- 2026-12-23: #7 agent prepped #125 locally (af77a01, merge of 0b97031 + same-name pr test); waits for #138. Exit code: pr keeps its approved rule (slowdown alone exits 0); my brief was wrong there
+- 2026-12-23: #136 Sonnet round 5 pass; merged 5eeb29e; closed #133
+- 2026-12-23: #135 Sonnet round 2 pass; merged fe73ab5; closed #132
+- 2026-12-23: #138 final push (head 60d423c: merge main, blame by file, final shape); agent filed #140 (Ctrl-C flake); started Opus review round 2
+- 2026-12-23: #138 Opus round 2 blocked (1, docs: time result shape not in changeset/README); coordinator pushed docs fix 93feea4; Sonnet round 3 started; filed https://github.com/PuruVJ/heisenbench/issues/141 (weak namer tests)
+- 2026-12-23: #138 Sonnet round 3 pass (93feea4); waiting on CI to merge
+- 2026-12-23: #138 merged ade9ef2; closed #130
+- 2026-12-23: #125 merged (1448874), round 2 Opus pass; closed #7.
+- 2026-12-23: Release PR #84 regenerated to 0.6.0 (16 changesets); approved its bot CI runs; merged ceb343e. Release job published heisenbench@0.6.0 (npm latest 0.6.0, tag v0.6.0).
+- 2026-12-23: Told dnd coordinator 2 and TLA+ Setup for Users (ogygia) to upgrade to 0.6.0 and simplify; ogygia told its unmeasured glue's heading cut is stale and gate replaces it.
+- 2026-12-23: Filed #142 (#125 round 2 note: schema spread order in the embedded pr diff).
