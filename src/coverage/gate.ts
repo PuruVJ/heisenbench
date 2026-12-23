@@ -216,24 +216,31 @@ export function read_exemptions(path: string): Exemption[] {
 }
 
 /**
- * The exemption that covers `id`: its own, else the closest enclosing one that covers nested. An
- * exemption may name a place instead of one function (`total > reduce:0` without the shape hash,
- * identity.ts): it covers every function there, through edits to their code.
+ * The places an exemption can name to cover `id`, closest first: the id itself (`own`), then each
+ * enclosing place out to the outermost function's (`own` false; an exemption there covers only
+ * with `nested`). Each comes with and without shape hashes: an exemption may name a place instead
+ * of one function (`total > reduce:0`, identity.ts). `module > fn`: the module part is never an
+ * exemption on its own, so the walk stops at the outermost function. @why an exemption names a
+ * function or a place (docs/layers.md) (test: gate.test.ts › an exemption that names only a file
+ * exempts none of its functions and is listed as naming no function)
  */
-function exemption_for(id: string, exempt: ReadonlyMap<string, Exemption>): Exemption | undefined {
-	const named = (x: string): Exemption | undefined => exempt.get(x) ?? exempt.get(context_path(x));
-	const own = named(id);
-	if (own) return own;
-	// `module > fn`: the module part is never an exemption on its own, so the walk stops at the
-	// outermost function. @why an exemption names a function or a place (docs/layers.md) (test:
-	// gate.test.ts › an exemption that names only a file exempts none of its functions and is
-	// listed as naming no function)
+function covering_names(id: string): Array<{ names: [string, string]; own: boolean }> {
+	const out = [{ names: [id, context_path(id)] as [string, string], own: true }];
 	const module_end = id.indexOf(' > ');
 	let at = id.lastIndexOf(' > ');
 	while (at > module_end) {
-		const outer = named(id.slice(0, at));
-		if (outer && outer.nested !== false) return outer;
+		const outer = id.slice(0, at);
+		out.push({ names: [outer, context_path(outer)], own: false });
 		at = id.lastIndexOf(' > ', at - 1);
+	}
+	return out;
+}
+
+/** The exemption that covers `id`: its own, else the closest enclosing one that covers nested. */
+function exemption_for(id: string, exempt: ReadonlyMap<string, Exemption>): Exemption | undefined {
+	for (const { names, own } of covering_names(id)) {
+		const e = exempt.get(names[0]) ?? exempt.get(names[1]);
+		if (e && (own || e.nested !== false)) return e;
 	}
 	return undefined;
 }
@@ -365,14 +372,20 @@ export function gate(
 		} else if (on_base(f)) out.old_unmeasured.push(f);
 		else out.new_unmeasured.push(f);
 	}
-	// every id an exemption can name: a function of the tree, or its place (an outer function is
-	// in the tree itself). @why a typo and a win read the same in one list (test: gate.test.ts ›
-	// the gate tells an exemption that names no function from one whose function is measured now)
-	const named = new Set<string>();
+	// every id an exemption can name and cover a function of the tree by, with the matcher's own
+	// rule: a function or its place, or (with `nested`) a place around it, function or not. @why a
+	// typo and a win read the same in one list (test: gate.test.ts › the gate tells an exemption
+	// that names no function from one whose function is measured now; gate.test.ts › an exemption
+	// naming an enclosing place that is not a function is listed as measured once its functions
+	// are, and a typo still names nothing)
+	const own_names = new Set<string>();
+	const outer_names = new Set<string>();
 	for (const f of head) {
-		named.add(f.id);
-		named.add(context_path(f.id));
+		for (const { names, own } of covering_names(f.id))
+			for (const n of names) (own ? own_names : outer_names).add(n);
 	}
+	const named = (e: Exemption): boolean =>
+		own_names.has(e.id) || (e.nested !== false && outer_names.has(e.id));
 	// @why the gate never read these files, so a name in one is not a typo (test: gate.test.ts ›
 	// the gate lists an exemption in a file it could not read as unknown, not as a typo)
 	const unread = new Set(
@@ -382,7 +395,7 @@ export function gate(
 		if (used.has(e.id)) continue;
 		const at = e.id.indexOf(' > ');
 		const file = at === -1 ? e.id : e.id.slice(0, at);
-		if (named.has(e.id)) out.exemptions.measured.push(e);
+		if (named(e)) out.exemptions.measured.push(e);
 		else if (unread.has(file)) out.exemptions.unknown.push({ ...e, file });
 		else out.exemptions.unmatched.push(e);
 	}
