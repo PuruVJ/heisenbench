@@ -386,6 +386,11 @@ export async function upgrade_diff(o: UpgradeOptions): Promise<UpgradeResult> {
 		...new Set(pr_cases.filter((c) => touched.has(case_key(c))).map((c) => c.file))
 	].sort();
 	const counted = pr_cases.filter((c) => bench_files.includes(c.file));
+	// @why the recount takes names and files apart; every case of these files is counted anyway,
+	// and each is read back by its file and name (`pick` below). Not safe further down: an entry's
+	// `diff.changes` and `diff.packages` are picked by case name alone, so with two bench files
+	// that have a case of one name, each entry also lists the other's changes. The diff result
+	// has no bench file to pick by (#130).
 	const case_names = [...new Set(counted.map((c) => c.name))].sort();
 	result.spent.files = bench_files.length;
 	result.spent.cases = counted.length;
