@@ -136,6 +136,8 @@ export interface RankedChange {
 	/** `change`: a changed function; `growth`: a case whose curve class changed; `recorded growth`. */
 	kind?: 'change' | 'growth' | 'recorded growth';
 	case: string;
+	/** The case's bench file (absent for a recorded growth, which is no case). */
+	file?: string;
 	module: string;
 	function: string;
 	/** Canonical id the weights were looked up under. */
@@ -202,7 +204,10 @@ function by_basis(basis: Basis): (a: RankedChange, b: RankedChange) => number {
 			const d = k(b) - k(a);
 			if (d !== 0) return d;
 		}
-		return a.key < b.key ? -1 : a.key > b.key ? 1 : a.case < b.case ? -1 : a.case > b.case ? 1 : 0;
+		if (a.key !== b.key) return a.key < b.key ? -1 : 1;
+		if (a.case !== b.case) return a.case < b.case ? -1 : 1;
+		const [fa, fb] = [a.file ?? '', b.file ?? ''];
+		return fa < fb ? -1 : fa > fb ? 1 : 0;
 	};
 }
 
@@ -248,6 +253,7 @@ export function rank_changes(
 		out.push({
 			kind: 'change',
 			case: c.case,
+			file: c.file,
 			module: c.module,
 			function: c.function,
 			key,
@@ -314,6 +320,7 @@ export function rank_growth(
 		out.push({
 			kind: 'growth',
 			case: f.case,
+			file: p.file,
 			module,
 			function: fn,
 			key,

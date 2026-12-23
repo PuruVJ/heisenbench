@@ -280,7 +280,7 @@ function entries_of(
 	old_case: CaseReport,
 	new_case: CaseReport,
 	diff: DiffResult,
-	case_name: string
+	of: { file: string; name: string }
 ): UpgradeEntry[] {
 	const in_pkg = (id: string) => package_of(id)?.name === name;
 	const called = new Map<string, number>();
@@ -296,7 +296,7 @@ function entries_of(
 	// the old tree's function for each new one, as the diff paired them
 	const old_of = new Map<string, number>();
 	for (const c of diff.changes) {
-		if (c.case !== case_name || !c.pr || !c.base) continue;
+		if (c.file !== of.file || c.case !== of.name || !c.pr || !c.base) continue;
 		old_of.set(c.pr.id, c.base.inclusive_steps);
 	}
 	const old_by_id = new Map(old_case.functions.map((f) => [f.id, f.inclusive_steps]));
@@ -387,10 +387,9 @@ export async function upgrade_diff(o: UpgradeOptions): Promise<UpgradeResult> {
 	].sort();
 	const counted = pr_cases.filter((c) => bench_files.includes(c.file));
 	// @why the recount takes names and files apart; every case of these files is counted anyway,
-	// and each is read back by its file and name (`pick` below). Not safe further down: an entry's
-	// `diff.changes` and `diff.packages` are picked by case name alone, so with two bench files
-	// that have a case of one name, each entry also lists the other's changes. The diff result
-	// has no bench file to pick by (#130).
+	// and each is read back by its file and name (`pick` below), and so are its `diff.changes`
+	// and `diff.packages` (test: diff-case-identity.test.ts › an upgrade lists, for each case
+	// called words, only the changes and packages of its own bench file)
 	const case_names = [...new Set(counted.map((c) => c.name))].sort();
 	result.spent.files = bench_files.length;
 	result.spent.cases = counted.length;
@@ -506,14 +505,16 @@ export async function upgrade_diff(o: UpgradeOptions): Promise<UpgradeResult> {
 				});
 			continue;
 		}
-		const changes = diff.changes.filter((c) => c.case === b.name);
+		// a case is its bench file and its name (cases.ts): another file may have one of this name
+		const own = (c: { file: string; case: string }) => c.file === b.file && c.case === b.name;
+		const changes = diff.changes.filter(own);
 		const by_package = diff.packages
-			.filter((p) => p.case === b.name)
+			.filter(own)
 			.map((p) => ({ package: p.package, delta: round(p.pr_steps - p.base_steps) }))
 			.filter((p) => Math.abs(p.delta) > 1e-6)
 			.sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta) || (x.package < y.package ? -1 : 1));
 		const entries: Record<string, UpgradeEntry[]> = {};
-		for (const p of pkgs) entries[p] = entries_of(p, a, b, diff, b.name);
+		for (const p of pkgs) entries[p] = entries_of(p, a, b, diff, b);
 		result.cases.push({
 			case: b.name,
 			file: b.file,

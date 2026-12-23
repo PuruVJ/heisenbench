@@ -125,7 +125,7 @@ test('without git, lines are compared as they are; unstable cases are reported',
 	const base = report([fn('a.ts', 'f', 10), fn('a.ts', 'gone', 4, 20)]);
 	const pr = report([fn('a.ts', 'f', 10), fn('a.ts', 'brand_new', 7, 30)], false);
 	const d = diff_reports(base, pr);
-	assert.deepEqual(d.unstable, ['case']);
+	assert.deepEqual(d.unstable, [{ file: 'x.bench.ts', name: 'case' }]);
 	assert.deepEqual(
 		d.findings.map((f) => [f.kind, f.function, f.line, f.delta.steps]),
 		[
@@ -140,7 +140,7 @@ test('a case that failed on one side is listed as failed, not as a 100% change',
 	const pr = report([]);
 	pr.cases[0] = { ...pr.cases[0], error: 'boom', stable: false };
 	const d = diff_reports(base, pr);
-	assert.deepEqual(d.failed, ['case']);
+	assert.deepEqual(d.failed, [{ file: 'x.bench.ts', name: 'case' }]);
 	assert.deepEqual(d.unstable, []);
 	assert.deepEqual(d.changes, []);
 	assert.ok(render_markdown(d).includes('No function changed'));
@@ -314,7 +314,7 @@ test('a bench file that did not load on one side: its cases did not run, they ar
 		['brand new', 'b.bench.ts', [fn('b.ts', 'k', 5)]]
 	]);
 	const d = diff_reports(base, pr);
-	assert.deepEqual(d.missing, { base: ['brand new'], pr: [] });
+	assert.deepEqual(d.missing, { base: [{ file: 'b.bench.ts', name: 'brand new' }], pr: [] });
 	assert.deepEqual(d.did_not_run, {
 		base: [
 			{
@@ -336,7 +336,7 @@ test('a bench file that did not load on one side: its cases did not run, they ar
 		{ ...pr, load_errors: undefined },
 		{ ...base, load_errors: [{ file: 'safe.bench.ts', error: 'boom' }] }
 	);
-	assert.deepEqual(back.missing.pr, ['brand new']);
+	assert.deepEqual(back.missing.pr, [{ file: 'b.bench.ts', name: 'brand new' }]);
 	assert.deepEqual(back.did_not_run?.pr[0].cases, ['safe walk', 'safe map']);
 });
 

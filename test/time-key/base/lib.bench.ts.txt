@@ -2,7 +2,7 @@ import { bench } from 'HEISENBENCH_BENCH';
 import { steady, work } from './lib.ts';
 
 // The time layer reads CPU per call from process.cpuUsage. Here that clock is the code's own: lib.ts
-// adds a microsecond to it each loop turn, so what the layer reads is what the code does, not
+// adds 20 µs to it each loop turn, so what the layer reads is what the code does, not
 // what share of the CPU a loaded machine gives the process (#104).
 const clock = globalThis as { used_us?: number };
 process.cpuUsage = () => ({ user: clock.used_us ?? 0, system: 0 });

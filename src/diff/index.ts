@@ -35,8 +35,19 @@ export type FindingKind =
 	| 'new function'
 	| 'removed function';
 
+/**
+ * A case: its bench file and its name (cases.ts). Two bench files may each have a case of one
+ * name, so a name alone does not say which case it is.
+ */
+export interface CaseRef {
+	file: string;
+	name: string;
+}
+
 export interface Finding {
 	case: string;
+	/** The case's bench file: the PR's (the base's for a removed case). */
+	file: string;
 	kind: FindingKind;
 	module: string;
 	function: string;
@@ -67,6 +78,8 @@ export interface MovedCode {
 
 export interface FunctionChange {
 	case: string;
+	/** The case's bench file (Finding `file`). */
+	file: string;
 	module: string;
 	function: string;
 	renamed_from: string | null;
@@ -88,21 +101,24 @@ export interface FunctionChange {
 export interface DiffResult {
 	changes: FunctionChange[];
 	findings: Finding[];
-	renames: Array<{ case: string; from: string; to: string }>;
-	unstable: string[];
-	failed: string[];
+	renames: Array<{ case: string; file: string; from: string; to: string }>;
+	/** The compared cases counted differently by two identical runs, on either side. */
+	unstable: CaseRef[];
+	/** The cases that failed on either side: not compared. */
+	failed: CaseRef[];
 	/**
 	 * Cases one side has and the other does not: `base` lists the PR's new cases, `pr` the removed
 	 * ones. A case of a bench file that did not load on the other side is in `did_not_run`, not here.
 	 */
-	missing: { base: string[]; pr: string[] };
+	missing: { base: CaseRef[]; pr: CaseRef[] };
 	/**
 	 * Bench files that did not load on one side (its report's `load_errors`), with the cases the
 	 * other side has in them: those cases are not compared, and are not new or removed either.
 	 * Absent in diffs from before it was kept.
 	 */
 	did_not_run?: { base: NotRun[]; pr: NotRun[] };
-	cases: Array<{ name: string; base_steps: number; pr_steps: number }>;
+	/** Each compared case, by its file (the PR's) and name. */
+	cases: CaseRow[];
 	/**
 	 * The PR's own numbers, heaviest case first: what a comment shows when no function changed.
 	 * Absent in diffs from before it was kept.
@@ -121,8 +137,8 @@ export interface DiffResult {
 	/** Leaks, elided allocations, time-led cases, estimated ns (measure/diff.ts). */
 	measure?: MeasureDiff;
 	/**
-	 * The odds each case's step change shows up on the clock (models/feel.ts), keyed by case
-	 * name: words next to the exact numbers, never pass or fail. Absent: no model, the prices did
+	 * The model that guessed the odds on the `cases` rows (CaseRow `odds`): words next to the
+	 * exact numbers, never pass or fail. Absent: no model, the prices did
 	 * not match, or a diff from before it was kept.
 	 */
 	feel?: FeelOdds;
@@ -134,8 +150,17 @@ export interface FeelOdds {
 	/** The dataset the model was fitted on: its version and its timed pairs. */
 	dataset: number;
 	pairs: number;
-	/** Case name -> odds (0..1), for the cases whose steps changed. */
-	odds: Record<string, number>;
+}
+
+/** A compared case: its bench file (the PR's) and name, and its steps on each side. */
+export interface CaseRow extends CaseRef {
+	base_steps: number;
+	pr_steps: number;
+	/**
+	 * The odds its step change shows up on the clock (models/feel.ts, DiffResult `feel`), 0..1.
+	 * Absent: its steps did not change, no model, or the prices did not match.
+	 */
+	odds?: number;
 }
 
 export interface NotRun {
@@ -147,6 +172,7 @@ export interface NotRun {
 
 export interface CaseSummary {
 	name: string;
+	file: string;
 	steps: number;
 	allocations: number;
 	/** The function with the most self steps, and its share of the case's steps (0..1). */
@@ -183,6 +209,7 @@ export function summarize_cases(report: Report): CaseSummary[] {
 		const g = growth.get(case_key(c));
 		const s: CaseSummary = {
 			name: c.name,
+			file: c.file,
 			steps: total,
 			allocations: c.totals.allocations,
 			top_function: fn ? { id: fn.id, share: share(fn.self_steps) } : null,
@@ -196,11 +223,16 @@ export function summarize_cases(report: Report): CaseSummary[] {
 		}
 		out.push(s);
 	}
-	return out.sort((a, b) => b.steps - a.steps || (a.name < b.name ? -1 : 1));
+	return out.sort(
+		(a, b) =>
+			b.steps - a.steps || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.file < b.file ? -1 : 1)
+	);
 }
 
 export interface PackageSteps {
 	case: string;
+	/** The case's bench file (Finding `file`). */
+	file: string;
 	/** `acorn@8.15.0`, or `own code`. */
 	package: string;
 	base_steps: number;
@@ -222,7 +254,7 @@ function steps_by_package(c: CaseReport): Map<string, { label: string; steps: nu
 	return out;
 }
 
-function package_rows(name: string, base: CaseReport, pr: CaseReport): PackageSteps[] {
+function package_rows(of: CaseRef, base: CaseReport, pr: CaseReport): PackageSteps[] {
 	const b = steps_by_package(base);
 	const p = steps_by_package(pr);
 	if ([...b.keys(), ...p.keys()].every((k) => k === '')) return [];
@@ -232,7 +264,8 @@ function package_rows(name: string, base: CaseReport, pr: CaseReport): PackageSt
 	for (const key of new Set([...b.keys(), ...p.keys()])) {
 		const pr_steps = round(p.get(key)?.steps ?? 0);
 		rows.push({
-			case: name,
+			case: of.name,
+			file: of.file,
 			package: (p.get(key) ?? b.get(key))!.label,
 			base_steps: round(b.get(key)?.steps ?? 0),
 			pr_steps,
@@ -344,7 +377,7 @@ class Paths {
 }
 
 function function_change(
-	case_name: string,
+	of: CaseRef,
 	b: FunctionReport | null,
 	p: FunctionReport | null,
 	renamed_from: string | null
@@ -357,7 +390,8 @@ function function_change(
 	) => (f ? f[k] : 0);
 	const ref = (fp ?? fb)!;
 	return {
-		case: case_name,
+		case: of.name,
+		file: of.file,
 		module: ref.module,
 		function: ref.path,
 		renamed_from,
@@ -376,16 +410,12 @@ function function_change(
 }
 
 /** Put the change of one matched function on lines. */
-function localize(
-	case_name: string,
-	b: FunctionReport,
-	p: FunctionReport,
-	lmap: LineMap
-): Finding[] {
+function localize(of: CaseRef, b: FunctionReport, p: FunctionReport, lmap: LineMap): Finding[] {
 	const out: Finding[] = [];
 	const finding = (kind: FindingKind, line: number, base: Stats | null, pr: Stats | null): void => {
 		out.push({
-			case: case_name,
+			case: of.name,
+			file: of.file,
 			kind,
 			module: p.module,
 			function: p.path,
@@ -472,7 +502,7 @@ function costly(l: LineReport): boolean {
 }
 
 function diff_case(
-	name: string,
+	of: CaseRef,
 	base: CaseReport,
 	pr: CaseReport,
 	paths: Paths,
@@ -480,10 +510,10 @@ function diff_case(
 	inclusive = true
 ): {
 	changes: FunctionChange[];
-	renames: Array<{ case: string; from: string; to: string }>;
+	renames: DiffResult['renames'];
 } {
 	const changes: FunctionChange[] = [];
-	const renames: Array<{ case: string; from: string; to: string }> = [];
+	const renames: DiffResult['renames'] = [];
 	const pr_by_id = new Map(pr.functions.map((f) => [f.id, f]));
 	const matched_pr = new Set<string>();
 	const pairs: Array<[FunctionReport, FunctionReport, string | null]> = [];
@@ -526,7 +556,7 @@ function diff_case(
 		matched_base.add(b.id);
 		matched_pr.add(p.id);
 		pr_path_of.set(b.id, p.path);
-		if (moved) renames.push({ case: name, from: b.id, to: p.id });
+		if (moved) renames.push({ case: of.name, file: of.file, from: b.id, to: p.id });
 		const inside = `${b.path} > `;
 		for (const c of unmatched_base) {
 			if (matched_base.has(c.id) || !c.path.startsWith(inside)) continue;
@@ -581,7 +611,7 @@ function diff_case(
 	const still_base = unmatched_base.filter((b) => !matched_base.has(b.id));
 
 	for (const [b, p, renamed_from] of pairs) {
-		const change = function_change(name, b, p, renamed_from);
+		const change = function_change(of, b, p, renamed_from);
 		// After a recount inclusive steps still carry the old prices (recount.ts): not compared.
 		if (!inclusive) change.delta.inclusive_steps = 0;
 		const own_same =
@@ -594,10 +624,11 @@ function diff_case(
 			}
 			continue;
 		}
-		change.findings = localize(name, b, p, paths.lines(p.module));
+		change.findings = localize(of, b, p, paths.lines(p.module));
 		if (change.findings.length === 0) {
 			change.findings.push({
-				case: name,
+				case: of.name,
+				file: of.file,
 				kind: 'changed',
 				module: p.module,
 				function: p.path,
@@ -615,11 +646,12 @@ function diff_case(
 	}
 	for (const p of unmatched_pr) {
 		if (matched_pr.has(p.id)) continue;
-		const change = function_change(name, null, p, null);
+		const change = function_change(of, null, p, null);
 		if (p.self_steps !== 0 || p.allocations !== 0) {
 			const s = { steps: p.self_steps, allocations: p.allocations, bytes: p.bytes };
 			change.findings.push({
-				case: name,
+				case: of.name,
+				file: of.file,
 				kind: 'new function',
 				module: p.module,
 				function: p.path,
@@ -632,10 +664,11 @@ function diff_case(
 		changes.push(change);
 	}
 	for (const b of still_base) {
-		const change = function_change(name, b, null, null);
+		const change = function_change(of, b, null, null);
 		const s = { steps: b.self_steps, allocations: b.allocations, bytes: b.bytes };
 		change.findings.push({
-			case: name,
+			case: of.name,
+			file: of.file,
 			kind: 'removed function',
 			module: b.module,
 			function: b.path,
@@ -778,24 +811,40 @@ export function diff_reports(
 	const failed_on = (list: NotRun[]) => new Set(list.map((n) => n.file));
 	const base_failed = failed_on(did_not_run.base);
 	const pr_failed = failed_on(did_not_run.pr);
-	for (const bc of paired.only_base) if (!pr_failed.has(bc.file)) result.missing.pr.push(bc.name);
-	for (const pc of paired.only_pr) if (!base_failed.has(pc.file)) result.missing.base.push(pc.name);
+	const ref = (c: CaseReport): CaseRef => ({ file: c.file, name: c.name });
+	for (const bc of paired.only_base) {
+		if (pr_failed.has(bc.file)) continue;
+		result.missing.pr.push(ref(bc));
+	}
+	for (const pc of paired.only_pr) {
+		if (base_failed.has(pc.file)) continue;
+		result.missing.base.push(ref(pc));
+	}
 	result.summary = summarize_cases(pr_report);
 	for (const [bc, pc] of paired.pairs) {
 		// A case that failed on either side has no counts to compare: listed, not diffed.
+		// A pair is named by the PR's file: a case whose file moved is paired by its name (cases.ts).
+		const of = ref(pc);
 		if (bc.error || pc.error) {
-			result.failed.push(bc.name);
+			result.failed.push(of);
 			continue;
 		}
-		if (!bc.stable || !pc.stable) result.unstable.push(bc.name);
-		result.cases.push({ name: bc.name, base_steps: bc.totals.steps, pr_steps: pc.totals.steps });
-		result.packages.push(...package_rows(bc.name, bc, pc));
-		const d = diff_case(bc.name, bc, pc, paths, threshold, aligned.recounted === null);
+		if (!bc.stable || !pc.stable) {
+			result.unstable.push(of);
+		}
+		result.cases.push({
+			name: of.name,
+			file: of.file,
+			base_steps: bc.totals.steps,
+			pr_steps: pc.totals.steps
+		});
+		result.packages.push(...package_rows(of, bc, pc));
+		const d = diff_case(of, bc, pc, paths, threshold, aligned.recounted === null);
 		result.changes.push(...d.changes);
 		result.renames.push(...d.renames);
 	}
 	for (const c of result.changes) result.findings.push(...c.findings);
-	result.measure = measure_diff(result, base, pr);
+	result.measure = measure_diff(result, base, pr, undefined, paired.pairs);
 	const feel = case_odds(paired.pairs, result, opts);
 	if (feel) result.feel = feel;
 	return result;
@@ -816,12 +865,13 @@ function case_odds(
 	}
 	if (!model || !result.prices_match) return null;
 	const prices = (opts.prices ?? load_prices()).prices;
-	const odds: Record<string, number> = {};
+	const rows = new Map(result.cases.map((c) => [case_key(c), c]));
 	for (const [bc, pc] of pairs) {
 		if (bc.error || pc.error || bc.totals.steps === pc.totals.steps) continue;
 		const input = feel_input(bc, pc, prices);
 		const p = input ? feel_probability(model, input) : null;
-		if (p !== null) odds[bc.name] = Math.round(p * 1000) / 1000;
+		const row = rows.get(case_key(pc));
+		if (p !== null && row) row.odds = Math.round(p * 1000) / 1000;
 	}
-	return { dataset: model.dataset.version, pairs: model.dataset.pairs, odds };
+	return { dataset: model.dataset.version, pairs: model.dataset.pairs };
 }
