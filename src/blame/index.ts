@@ -3,7 +3,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { case_key } from '../cases.ts';
 import { diff_reports } from '../diff/index.ts';
-import type { DiffResult } from '../diff/index.ts';
+import type { CaseRef, DiffResult } from '../diff/index.ts';
 import type { LoaderConfig } from '../loader/register.ts';
 import { one_line } from '../report.ts';
 import { recount } from './recount.ts';
@@ -110,41 +110,42 @@ export function regressed_split(
 ): { cases: RegressedCase[]; ambiguous: string[] } {
 	const min_ratio = o.min_ratio ?? BLAME_MIN_RATIO;
 	const min_steps = o.min_steps ?? BLAME_MIN_STEPS;
-	const tally = (names: Iterable<string>) => {
-		const n = new Map<string, number>();
-		for (const name of names) n.set(name, (n.get(name) ?? 0) + 1);
-		return n;
-	};
+	// @why a diff read back from JSON written before rows named their file has no `file` on its
+	// rows and names, not { file, name }, in its lists (test: case-identity.test.ts › a diff
+	// without bench files falls back on names: a shared name is ambiguous, never placed on one
+	// file)
+	type Listed = CaseRef | string;
+	const name_of = (x: Listed): string => (typeof x === 'string' ? x : x.name);
+	const unstable = new Set(
+		(diff.unstable as Listed[]).map((x) => (typeof x === 'string' ? x : case_key(x)))
+	);
 	// every case of a name: the head's, and the base's the head no longer has (removed, or in a
 	// file that did not load on the head); read only for rows without a file
-	const cases_of = tally([
-		...head.cases.map((c) => c.name),
-		...diff.missing.pr,
-		...(diff.did_not_run?.pr ?? []).flatMap((n) => n.cases)
-	]);
-	const unstable_keys = new Set((diff.unstable_cases ?? []).map(case_key));
-	const unstable_names = new Set(diff.unstable);
+	const cases_of = (name: string): number =>
+		[
+			...head.cases.map((c) => c.name),
+			...((diff.missing?.pr ?? []) as Listed[]).map(name_of),
+			...(diff.did_not_run?.pr ?? []).flatMap((n) => n.cases)
+		].filter((n) => n === name).length;
 	const out: RegressedCase[] = [];
 	const ambiguous = new Set<string>();
 	for (const c of diff.cases) {
 		const grew = c.pr_steps - c.base_steps;
 		if (grew < min_steps || grew < min_ratio * c.base_steps) continue;
-		// @why a diff read back from JSON written before rows named their file has no `file`
-		// (test: case-identity.test.ts › a diff without bench files falls back on names: a shared
-		// name is ambiguous, never placed on one file)
 		const file: string | undefined = c.file;
 		if (file !== undefined) {
-			if (unstable_keys.has(case_key(c))) continue;
+			// exact: the head case of this bench file and name
+			if (unstable.has(case_key(c))) continue;
 			const hc = head.cases.find((x) => x.file === file && x.name === c.name && x.error === null);
 			if (hc) out.push({ name: c.name, file, base_steps: c.base_steps, pr_steps: c.pr_steps });
 			else ambiguous.add(case_key({ file, name: c.name }));
 			continue;
 		}
-		if ((cases_of.get(c.name) ?? 0) > 1) {
+		if (cases_of(c.name) > 1) {
 			ambiguous.add(c.name);
 			continue;
 		}
-		if (unstable_names.has(c.name)) continue;
+		if (unstable.has(c.name)) continue;
 		const hc = head.cases.find((x) => x.name === c.name && x.error === null);
 		if (hc)
 			out.push({ name: c.name, file: hc.file, base_steps: c.base_steps, pr_steps: c.pr_steps });

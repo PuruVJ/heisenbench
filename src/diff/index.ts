@@ -102,21 +102,15 @@ export interface DiffResult {
 	changes: FunctionChange[];
 	findings: Finding[];
 	renames: Array<{ case: string; file: string; from: string; to: string }>;
-	/** Names only; `unstable_cases` says which bench file each is in. */
-	unstable: string[];
-	/** Names only; `failed_cases` says which bench file each is in. */
-	failed: string[];
-	/** The cases counted differently by two identical runs, on either side, by file and name. */
-	unstable_cases: CaseRef[];
-	/** The cases that failed on either side (not compared), by file and name. */
-	failed_cases: CaseRef[];
+	/** The compared cases counted differently by two identical runs, on either side. */
+	unstable: CaseRef[];
+	/** The cases that failed on either side: not compared. */
+	failed: CaseRef[];
 	/**
 	 * Cases one side has and the other does not: `base` lists the PR's new cases, `pr` the removed
 	 * ones. A case of a bench file that did not load on the other side is in `did_not_run`, not here.
 	 */
-	missing: { base: string[]; pr: string[] };
-	/** `missing`, by file and name. */
-	missing_cases: { base: CaseRef[]; pr: CaseRef[] };
+	missing: { base: CaseRef[]; pr: CaseRef[] };
 	/**
 	 * Bench files that did not load on one side (its report's `load_errors`), with the cases the
 	 * other side has in them: those cases are not compared, and are not new or removed either.
@@ -124,7 +118,7 @@ export interface DiffResult {
 	 */
 	did_not_run?: { base: NotRun[]; pr: NotRun[] };
 	/** Each compared case, by its file (the PR's) and name. */
-	cases: Array<{ name: string; file: string; base_steps: number; pr_steps: number }>;
+	cases: CaseRow[];
 	/**
 	 * The PR's own numbers, heaviest case first: what a comment shows when no function changed.
 	 * Absent in diffs from before it was kept.
@@ -143,8 +137,8 @@ export interface DiffResult {
 	/** Leaks, elided allocations, time-led cases, estimated ns (measure/diff.ts). */
 	measure?: MeasureDiff;
 	/**
-	 * The odds each case's step change shows up on the clock (models/feel.ts), keyed by the case's
-	 * file and name: words next to the exact numbers, never pass or fail. Absent: no model, the prices did
+	 * The model that guessed the odds on the `cases` rows (CaseRow `odds`): words next to the
+	 * exact numbers, never pass or fail. Absent: no model, the prices did
 	 * not match, or a diff from before it was kept.
 	 */
 	feel?: FeelOdds;
@@ -156,11 +150,17 @@ export interface FeelOdds {
 	/** The dataset the model was fitted on: its version and its timed pairs. */
 	dataset: number;
 	pairs: number;
+}
+
+/** A compared case: its bench file (the PR's) and name, and its steps on each side. */
+export interface CaseRow extends CaseRef {
+	base_steps: number;
+	pr_steps: number;
 	/**
-	 * `file > name` of a case (its `cases` row) -> odds (0..1), for the cases whose steps changed.
-	 * Keyed by the file too: two bench files may each have a case of one name.
+	 * The odds its step change shows up on the clock (models/feel.ts, DiffResult `feel`), 0..1.
+	 * Absent: its steps did not change, no model, or the prices did not match.
 	 */
-	odds: Record<string, number>;
+	odds?: number;
 }
 
 export interface NotRun {
@@ -787,10 +787,7 @@ export function diff_reports(
 		renames: [],
 		unstable: [],
 		failed: [],
-		unstable_cases: [],
-		failed_cases: [],
 		missing: { base: [], pr: [] },
-		missing_cases: { base: [], pr: [] },
 		cases: [],
 		packages: [],
 		prices_match: aligned.comparable,
@@ -817,13 +814,11 @@ export function diff_reports(
 	const ref = (c: CaseReport): CaseRef => ({ file: c.file, name: c.name });
 	for (const bc of paired.only_base) {
 		if (pr_failed.has(bc.file)) continue;
-		result.missing.pr.push(bc.name);
-		result.missing_cases.pr.push(ref(bc));
+		result.missing.pr.push(ref(bc));
 	}
 	for (const pc of paired.only_pr) {
 		if (base_failed.has(pc.file)) continue;
-		result.missing.base.push(pc.name);
-		result.missing_cases.base.push(ref(pc));
+		result.missing.base.push(ref(pc));
 	}
 	result.summary = summarize_cases(pr_report);
 	for (const [bc, pc] of paired.pairs) {
@@ -831,13 +826,11 @@ export function diff_reports(
 		// A pair is named by the PR's file: a case whose file moved is paired by its name (cases.ts).
 		const of = ref(pc);
 		if (bc.error || pc.error) {
-			result.failed.push(of.name);
-			result.failed_cases.push(of);
+			result.failed.push(of);
 			continue;
 		}
 		if (!bc.stable || !pc.stable) {
-			result.unstable.push(of.name);
-			result.unstable_cases.push(of);
+			result.unstable.push(of);
 		}
 		result.cases.push({
 			name: of.name,
@@ -872,12 +865,13 @@ function case_odds(
 	}
 	if (!model || !result.prices_match) return null;
 	const prices = (opts.prices ?? load_prices()).prices;
-	const odds: Record<string, number> = {};
+	const rows = new Map(result.cases.map((c) => [case_key(c), c]));
 	for (const [bc, pc] of pairs) {
 		if (bc.error || pc.error || bc.totals.steps === pc.totals.steps) continue;
 		const input = feel_input(bc, pc, prices);
 		const p = input ? feel_probability(model, input) : null;
-		if (p !== null) odds[case_key(pc)] = Math.round(p * 1000) / 1000;
+		const row = rows.get(case_key(pc));
+		if (p !== null && row) row.odds = Math.round(p * 1000) / 1000;
 	}
-	return { dataset: model.dataset.version, pairs: model.dataset.pairs, odds };
+	return { dataset: model.dataset.version, pairs: model.dataset.pairs };
 }

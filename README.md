@@ -596,6 +596,14 @@ const a = await affected({ root: 'packages/app', base: 'origin/main' }); // a.be
   rejects only when there is no report to give.
 - `diff` resolves with what `heisenbench diff --json` writes, plus `markdown`, the section it
   prints. Both are equal to the CLI's, byte for byte.
+- A case is its bench file plus its name: two bench files may each have a case called `small`.
+  So in the diff JSON every `cases[]`, `findings[]`, `changes[]`, `renames[]`, `packages[]` and
+  `summary[]` row carries `file` next to its case name; `unstable`, `failed`, `missing.base`,
+  `missing.pr` and `measure.time_led` list `{ file, name }`; each `cases[]` row carries its own
+  `odds` (`feel` says only which model guessed them); and `measure.ns` and `measure.ranges` are
+  keyed `file > case > module > function`. The markdown shows `file > name` only where two files
+  share a case name. Blame's `groups[]` carry `files[]` beside `cases[]`, and `mutate`'s
+  `failed_cases` lists `{ file, name }`.
 - `affected` resolves with what `heisenbench affected --json` writes
   ([which benches a change reaches](#which-benches-a-change-reaches)). It takes `root`, `base`,
   `head`, `signal`, and the config keys it reads: `benches`, `alias`, `conditions` and `limits`.

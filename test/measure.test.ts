@@ -201,7 +201,6 @@ bench('1 ms with a costly setup', () => {
 			}
 		],
 		missing: { base: [], pr: [] },
-		missing_cases: { base: [], pr: [] },
 		errors: []
 	});
 	assert.ok(md.includes('below resolution'), md);

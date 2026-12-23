@@ -2,4 +2,4 @@
 'heisenbench': minor
 ---
 
-The diff result names each case by bench file and name: rows, findings and packages gain `file`, new `*_cases` lists sit beside the name lists, and `feel.odds` and `measure.ns` are keyed by file too.
+Breaking: diff results name cases by bench file: rows gain `file`; `unstable`, `failed`, `missing`, `time_led` and mutate's `failed_cases` list `{ file, name }`; odds moved onto case rows; `measure.ns`/`ranges` keys include the file; blame groups gain `files`.

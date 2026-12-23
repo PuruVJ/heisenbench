@@ -224,8 +224,11 @@ export interface MutationReport {
 	 * as unreached. Absent when every file loaded.
 	 */
 	load_errors?: Array<{ file: string; error: string }>;
-	/** Cases that threw on the root, by name: what only they reach reads as unreached. */
-	failed_cases?: string[];
+	/**
+	 * Cases that threw on the root, by bench file and name: what only they reach reads as
+	 * unreached.
+	 */
+	failed_cases?: Array<{ file: string; name: string }>;
 	/** The recount budget ran out before every sampled function was evaluated. */
 	exhausted: boolean;
 	cost: {
@@ -1204,7 +1207,11 @@ export async function mutation_score(o: MutationOptions): Promise<MutationReport
 				? { load_errors: base.load_errors!.map((e) => ({ file: e.file, error: e.error })) }
 				: {}),
 			...(base.cases.some((c) => c.error)
-				? { failed_cases: base.cases.filter((c) => c.error).map((c) => c.name) }
+				? {
+						failed_cases: base.cases
+							.filter((c) => c.error)
+							.map((c) => ({ file: c.file, name: c.name }))
+					}
 				: {}),
 			exhausted,
 			cost: { ms: Date.now() - started, ...cost }

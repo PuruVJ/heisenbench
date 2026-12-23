@@ -1,4 +1,5 @@
 import { cell, code } from '../md.ts';
+import { case_namer } from '../cases.ts';
 import type { UpgradeCase, UpgradeFunction, UpgradeResult } from './index.ts';
 
 /** Cases given a line of their own; the rest are counted. */
@@ -66,8 +67,22 @@ export function main_function(c: UpgradeCase): UpgradeFunction | null {
  * `upgrading svelte 5.56.8 → 5.57.3 makes `case` +12.0% (+3.50M steps; all in `fn` L151)`: the
  * case's change and where it is.
  */
+/**
+ * How the comment names a case: `file > name` where two bench files of the upgrade have a case of
+ * that name (cases.ts `case_namer`), its name alone otherwise.
+ */
+function namer(r: UpgradeResult): (c: { file: string; case: string }) => string {
+	const named = case_namer(
+		[...r.cases, ...r.unexplained, ...r.order_dependent, ...r.failed].map((c) => ({
+			file: c.file,
+			name: c.case
+		}))
+	);
+	return (c) => code(named({ file: c.file, name: c.case }));
+}
+
 export function headline(r: UpgradeResult, c: UpgradeCase): string {
-	const head = `upgrading ${bumps_text(r, c)} makes ${code(c.case)} **${pct(c.delta, c.old_steps)}** (${steps(c.delta)} steps`;
+	const head = `upgrading ${bumps_text(r, c)} makes ${namer(r)(c)} **${pct(c.delta, c.old_steps)}** (${steps(c.delta)} steps`;
 	const f = main_function(c);
 	if (!f || c.delta === 0) return `${head})`;
 	const share = f.delta_self_steps / c.delta;
@@ -79,7 +94,11 @@ export function headline(r: UpgradeResult, c: UpgradeCase): string {
 	return `${head}; ${share >= 0.995 ? 'all' : `${Math.round(share * 100)}%`} in ${at})`;
 }
 
-function function_row(c: UpgradeCase, f: UpgradeFunction): string {
+function function_row(
+	c: UpgradeCase,
+	f: UpgradeFunction,
+	name: (c: { file: string; case: string }) => string
+): string {
 	const lines = f.lines
 		.map((l) => `L${l.line} ${steps(l.delta_steps)}${l.upstream ? ' (changed upstream)' : ''}`)
 		.join(', ');
@@ -88,7 +107,7 @@ function function_row(c: UpgradeCase, f: UpgradeFunction): string {
 		f.calls.old !== f.calls.new
 			? `${f.calls.old.toLocaleString('en-US')} → ${f.calls.new.toLocaleString('en-US')}`
 			: '';
-	return `| ${code(c.case)} | ${code(`${f.module} > ${f.function}`)}${only} | ${steps(f.delta_self_steps)} | ${calls} | ${cell(lines)} |`;
+	return `| ${name(c)} | ${code(`${f.module} > ${f.function}`)}${only} | ${steps(f.delta_self_steps)} | ${calls} | ${cell(lines)} |`;
 }
 
 export function render_upgrade(r: UpgradeResult): string {
@@ -110,6 +129,7 @@ export function render_upgrade(r: UpgradeResult): string {
 		`${list(upgraded)}. The PR's own code is counted twice, once with each side's install, so what changes here is the upgrade's alone.`,
 		''
 	);
+	const name = namer(r);
 	const moved = r.cases.filter((c) => c.delta !== 0);
 	const still = r.cases.length - moved.length;
 	for (const c of moved.slice(0, MAX_CASES)) out.push(`- ${headline(r, c)}`);
@@ -123,7 +143,7 @@ export function render_upgrade(r: UpgradeResult): string {
 		);
 	const rows = moved
 		.slice(0, MAX_CASES)
-		.flatMap((c) => c.functions.slice(0, MAX_ROWS).map((f) => function_row(c, f)));
+		.flatMap((c) => c.functions.slice(0, MAX_ROWS).map((f) => function_row(c, f, name)));
 	if (rows.length > 0) {
 		out.push(
 			'',
@@ -139,15 +159,15 @@ export function render_upgrade(r: UpgradeResult): string {
 	const notes: string[] = [];
 	if (r.unexplained.length > 0)
 		notes.push(
-			`${r.unexplained.length} case(s) that count none of the upgraded packages changed too (${list(r.unexplained.slice(0, 3).map((u) => `${code(u.case)} ${steps(u.new_steps - u.old_steps)}`))}): their code is the same on both installs, so the count depends on something else (module state left by earlier cases, or a package that changed uncounted). Not blamed on the upgrade.`
+			`${r.unexplained.length} case(s) that count none of the upgraded packages changed too (${list(r.unexplained.slice(0, 3).map((u) => `${name(u)} ${steps(u.new_steps - u.old_steps)}`))}): their code is the same on both installs, so the count depends on something else (module state left by earlier cases, or a package that changed uncounted). Not blamed on the upgrade.`
 		);
 	if (r.order_dependent.length > 0)
 		notes.push(
-			`${r.order_dependent.length} case(s) count differently here than in the PR's report (${list(r.order_dependent.slice(0, 3).map((u) => `${code(u.case)} ${steps(u.recount - u.report)}`))}): the count depends on which cases ran before it.`
+			`${r.order_dependent.length} case(s) count differently here than in the PR's report (${list(r.order_dependent.slice(0, 3).map((u) => `${name(u)} ${steps(u.recount - u.report)}`))}): the count depends on which cases ran before it.`
 		);
 	if (r.failed.length > 0)
 		notes.push(
-			`${r.failed.length} case(s) did not count on one install (${list(r.failed.slice(0, 3).map((f) => `${code(f.case)} on the ${f.side === 'old' ? "base's" : "PR's"}: ${cell(f.error)}`))}).`
+			`${r.failed.length} case(s) did not count on one install (${list(r.failed.slice(0, 3).map((f) => `${name(f)} on the ${f.side === 'old' ? "base's" : "PR's"}: ${cell(f.error)}`))}).`
 		);
 	if (r.added.length > 0) notes.push(`New dependencies counted: ${list(r.added.map(code))}.`);
 	if (r.removed.length > 0) notes.push(`No longer counted: ${list(r.removed.map(code))}.`);

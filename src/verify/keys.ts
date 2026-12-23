@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { diff_reports } from '../diff/index.ts';
+import { case_key } from '../cases.ts';
 import { context_path } from '../identity.ts';
 import type { Finding } from '../diff/index.ts';
 import { git_diff } from '../diff/git.ts';
@@ -740,7 +741,9 @@ function same_name_both_check(): Check {
 			const row = (file: string) => d.cases.find((c) => c.file === file && c.name === 'small');
 			const a = row('a.bench.ts');
 			const b = row('b.bench.ts');
-			const odds = d.feel?.odds ?? {};
+			const odds = Object.fromEntries(
+				d.cases.filter((c) => c.odds !== undefined).map((c) => [case_key(c), c.odds])
+			);
 			const got = [
 				`rows: ${d.cases.map((c) => `${String(c.file)} > ${c.name} ${c.base_steps} -> ${c.pr_steps}`).join(', ')}`,
 				`findings: ${[...new Set(d.findings.map((f) => `${String(f.file)} in ${f.module}`))].join(', ') || 'none'}`,

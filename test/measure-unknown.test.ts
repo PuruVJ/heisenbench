@@ -253,8 +253,8 @@ function adds_bytes(): DiffResult {
 		],
 		findings: [finding],
 		cases: [],
-		failed_cases: [],
-		missing_cases: { base: [], pr: [] }
+		failed: [],
+		missing: { base: [], pr: [] }
 	} as unknown as DiffResult;
 }
 

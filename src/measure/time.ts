@@ -212,9 +212,8 @@ export interface TimeComparison {
 	repeats: number;
 	node: string;
 	cases: TimeCase[];
-	/** Cases only one side has, by name only; `missing_cases` says which bench file each is in. */
-	missing: { base: string[]; pr: string[] };
-	missing_cases: {
+	/** Cases only one side has, by bench file and name. */
+	missing: {
 		base: Array<{ file: string; name: string }>;
 		pr: Array<{ file: string; name: string }>;
 	};
@@ -275,10 +274,6 @@ export async function compare_time(
 		node: process.version,
 		cases: [],
 		missing: {
-			base: paired.only_pr.map((c) => c.name),
-			pr: paired.only_base.map((c) => c.name)
-		},
-		missing_cases: {
 			base: paired.only_pr.map((c) => ({ file: c.file, name: c.name })),
 			pr: paired.only_base.map((c) => ({ file: c.file, name: c.name }))
 		},

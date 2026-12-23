@@ -191,13 +191,10 @@ export function render_markdown(d: DiffResult): string {
 	}
 	lines.push(...render_measure(d, label));
 	const named = (list: CaseRef[]) => list.map((c) => code(label(c))).join(', ');
-	if (d.unstable_cases.length > 0) {
-		lines.push(
-			`**Unstable** (counts differ between two identical runs): ${named(d.unstable_cases)}`,
-			''
-		);
+	if (d.unstable.length > 0) {
+		lines.push(`**Unstable** (counts differ between two identical runs): ${named(d.unstable)}`, '');
 	}
-	if (d.failed_cases.length > 0) lines.push(`**Failed**: ${named(d.failed_cases)}`, '');
+	if (d.failed.length > 0) lines.push(`**Failed**: ${named(d.failed)}`, '');
 	if (d.renames.length > 0) {
 		lines.push(
 			`Renamed: ${d.renames.map((r) => `${code(r.from)} → ${code(r.to)}`).join(', ')}`,
@@ -205,8 +202,8 @@ export function render_markdown(d: DiffResult): string {
 		);
 	}
 	lines.push(...not_run_lines(d));
-	if (d.missing_cases.base.length > 0) lines.push(`New cases: ${named(d.missing_cases.base)}`, '');
-	if (d.missing_cases.pr.length > 0) lines.push(`Removed cases: ${named(d.missing_cases.pr)}`, '');
+	if (d.missing.base.length > 0) lines.push(`New cases: ${named(d.missing.base)}`, '');
+	if (d.missing.pr.length > 0) lines.push(`Removed cases: ${named(d.missing.pr)}`, '');
 	return lines.join('\n');
 }
 
@@ -223,13 +220,13 @@ function case_table(d: DiffResult, keys: ReadonlySet<string>, label: Namer): str
 	const sorted = [...rows].sort(
 		(a, b) => Math.abs(b.pr_steps - b.base_steps) - Math.abs(a.pr_steps - a.base_steps)
 	);
-	const feel = d.feel && Object.keys(d.feel.odds).length > 0 ? d.feel : null;
+	const feel = d.feel && d.cases.some((c) => c.odds !== undefined) ? d.feel : null;
 	const out = feel
 		? ['| Case | Steps | Δ | Odds it shows on the clock |', '| --- | ---: | ---: | ---: |']
 		: ['| Case | Steps | Δ |', '| --- | ---: | ---: |'];
 	for (const c of sorted.slice(0, MAX_ROWS)) {
 		const delta = c.pr_steps - c.base_steps;
-		const p = feel?.odds[case_key(c)];
+		const p = feel ? c.odds : undefined;
 		const odds = feel ? ` ${p === undefined ? '' : odds_text(p)} |` : '';
 		out.push(
 			`| ${cell(label(c))} | ${fmt(c.base_steps)} → ${fmt(c.pr_steps)} | ${signed(delta)}${pct(c.base_steps, delta)} |${odds}`

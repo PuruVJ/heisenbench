@@ -33,13 +33,9 @@ export interface LeakFinding {
 
 export interface MeasureDiff {
 	leaks: LeakFinding[];
-	/** Names only; `time_led_cases` says which bench file each is in. */
-	time_led: string[];
-	time_led_cases: CaseRef[];
-	/**
-	 * Estimated ns delta per changed function: `file > case > function id` -> ns, where `file` is
-	 * the change's bench file (FunctionChange `file`).
-	 */
+	/** PR cases whose steps do not predict their time well (the estimate's `time_led`). */
+	time_led: CaseRef[];
+	/** Estimated ns delta per changed function, keyed by `change_key`. */
 	ns: Record<string, number>;
 	weights_version: number | null;
 	/** The range model's estimate of the same changes, with its 10-90% range, keyed as `ns`. */
@@ -63,14 +59,17 @@ function real_bytes(c: CaseReport | undefined, id: string): number | null {
 	return m.functions.find((f) => f.id === id)?.real ?? 0;
 }
 
-/** The key of a changed function in `ns` and `ranges`. */
+/**
+ * The key of a changed function in `ns` and `ranges`: its case's key (cases.ts `case_key`, the
+ * bench file and the case name), then the function id: `file > case > module > function`.
+ */
 export function change_key(ch: {
 	file: string;
 	case: string;
 	module: string;
 	function: string;
 }): string {
-	return `${ch.file} > ${ch.case} > ${ch.module} > ${ch.function}`;
+	return `${case_key({ file: ch.file, name: ch.case })} > ${ch.module} > ${ch.function}`;
 }
 
 /**
@@ -102,8 +101,7 @@ export function measure_diff(
 		for (const f of ch.findings) if (f.delta.allocations > 0 || f.delta.bytes > 0) f.elided = true;
 	}
 	const leaks: LeakFinding[] = [];
-	const time_led: string[] = [];
-	const time_led_cases: CaseRef[] = [];
+	const time_led: CaseRef[] = [];
 	const notes: NonNullable<MeasureDiff['notes']> = [];
 	for (const c of pr.cases) {
 		for (const [layer, note] of Object.entries(c.measure?.notes ?? {}))
@@ -113,10 +111,7 @@ export function measure_diff(
 			const b = base_of.get(case_key(c))?.measure?.leak;
 			leaks.push({ case: c.name, file: c.file, pr: l, base_leaked: b?.leaked ?? false });
 		}
-		if (c.measure?.estimate?.time_led) {
-			time_led.push(c.name);
-			time_led_cases.push({ file: c.file, name: c.name });
-		}
+		if (c.measure?.estimate?.time_led) time_led.push({ file: c.file, name: c.name });
 	}
 	const w = load_weights();
 	const ns: Record<string, number> = {};
@@ -133,7 +128,6 @@ export function measure_diff(
 	const out: MeasureDiff = {
 		leaks,
 		time_led,
-		time_led_cases,
 		ns,
 		weights_version: w?.version ?? null
 	};

@@ -54,9 +54,9 @@ export function render_measure(
 		for (const n of m.notes) lines.push(`- ${name(n)} (${n.layer}): ${cell(n.note)}`);
 		lines.push('');
 	}
-	if (m.time_led_cases.length > 0) {
+	if (m.time_led.length > 0) {
 		lines.push(
-			`Time-led (steps do not predict time well here; trust the time layer): ${m.time_led_cases.map((c) => code(label(c))).join(', ')}`,
+			`Time-led (steps do not predict time well here; trust the time layer): ${m.time_led.map((c) => code(label(c))).join(', ')}`,
 			''
 		);
 	}
@@ -82,7 +82,7 @@ export function render_time(t: TimeComparison): string {
 		return lines.join('\n');
 	}
 	const metrics: TimeMetric[] = ['p50_ns', 'p99_ns', 'throughput', 'cpu_ns'];
-	const label = case_namer([...t.cases, ...t.missing_cases.base, ...t.missing_cases.pr]);
+	const label = case_namer([...t.cases, ...t.missing.base, ...t.missing.pr, ...t.errors]);
 	const moved = t.cases.filter((c) =>
 		metrics.some((m) => c.verdicts[m].regressed || c.verdicts[m].improved)
 	).length;
