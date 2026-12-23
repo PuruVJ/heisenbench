@@ -229,8 +229,8 @@ test('each case called small gets its own odds and its own estimated ns, never t
 	const md = render_markdown(both);
 	const row = (file: string) =>
 		md.split('\n').find((l) => l.startsWith(`| ${key(file)} | `) && l.includes('%'));
-	assert.ok(row(A)?.endsWith(` ${odds_text(odds_a)} |`), row(A));
-	assert.ok(row(B)?.endsWith(` ${odds_text(odds_b)} |`), row(B));
+	assert.ok(row(A)?.endsWith(` ${odds_text(odds_a)} |`), String(row(A)));
+	assert.ok(row(B)?.endsWith(` ${odds_text(odds_b)} |`), String(row(B)));
 });
 
 test('a leak, a layer note and an elided allocation are read from the case of the same bench file', () => {
@@ -238,7 +238,7 @@ test('a leak, a layer note and an elided allocation are read from the case of th
 	const bytes = (real: number) => ({
 		real,
 		estimated: 100,
-		functions: [{ id: 'lib.ts > f', estimated: 100, real, elided: false }]
+		functions: [{ id: 'lib.ts > f', estimated: 100, real, elided: false, lines: [] }]
 	});
 	const base = report([
 		bench_case(A, [fn('lib.ts', 'f', 10)], { measure: { leak, bytes: bytes(0) } }),

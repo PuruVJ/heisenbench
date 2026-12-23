@@ -270,6 +270,7 @@ function change(
 ): FunctionChange {
 	return {
 		case: 'bench',
+		file: 'bench.ts',
 		module,
 		function: path,
 		renamed_from: null,
@@ -286,6 +287,7 @@ function change(
 		findings: [
 			{
 				case: 'bench',
+				file: 'bench.ts',
 				kind: 'changed',
 				module,
 				function: path,

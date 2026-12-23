@@ -84,11 +84,11 @@ export function regressed_cases(
 }
 
 /**
- * `regressed_cases`, and the names of the cases that grew past the threshold but could not be
- * placed on one bench file. The diff names a case by its name alone (#130), and two bench files
- * may each have a case of that name (cases.ts): its head case is the one of that name whose steps
- * are the diff's PR steps. When two are, or when the diff calls the name unstable and it cannot
- * be told whose pair that is, the name is ambiguous: left out, never guessed.
+ * `regressed_cases`, and the cases that grew past the threshold but that the head report does not
+ * have by their bench file and name (a diff of another head): named as `file > name`, left out,
+ * never guessed. Each diff row names its case by file and name (#130), so a case of another bench
+ * file with the same name is never taken for it. A case the diff calls unstable on either side is
+ * left out.
  */
 export function regressed_split(
 	diff: DiffResult,
@@ -97,40 +97,26 @@ export function regressed_split(
 ): { cases: RegressedCase[]; ambiguous: string[] } {
 	const min_ratio = o.min_ratio ?? BLAME_MIN_RATIO;
 	const min_steps = o.min_steps ?? BLAME_MIN_STEPS;
-	const count = <T>(list: readonly T[], f: (x: T) => boolean) =>
-		list.reduce((n, x) => n + (f(x) ? 1 : 0), 0);
+	const unstable = new Set(diff.unstable_cases.map(case_key));
 	const out: RegressedCase[] = [];
-	const ambiguous = new Set<string>();
+	const ambiguous: string[] = [];
 	for (const c of diff.cases) {
 		const grew = c.pr_steps - c.base_steps;
 		if (grew < min_steps || grew < min_ratio * c.base_steps) continue;
-		const named = head.cases.filter((x) => x.name === c.name && x.error === null);
-		const by_steps = named.filter((x) => x.totals.steps === c.pr_steps);
-		// steps recounted with other prices (diff/recount.ts) match no head case: a unique name still does
-		const hc = by_steps.length === 1 ? by_steps[0] : named.length === 1 ? named[0] : null;
-		if (hc === null) {
-			if (named.length > 1) ambiguous.add(c.name);
+		if (unstable.has(case_key(c))) continue;
+		const hc = head.cases.find((x) => x.file === c.file && x.name === c.name && x.error === null);
+		if (hc === undefined) {
+			ambiguous.push(case_key(c));
 			continue;
 		}
-		const unstable = count(diff.unstable, (n) => n === c.name);
-		if (unstable > 0) {
-			if (!hc.stable) continue;
-			// each unstable pair is listed once; a pair whose head case is unstable is one of them
-			const paired = named.filter((x) =>
-				diff.cases.some((d) => d.name === c.name && d.pr_steps === x.totals.steps)
-			);
-			if (unstable > count(paired, (x) => !x.stable)) {
-				// an unstable base: this case's, when no other case has the name
-				if (named.length > 1) ambiguous.add(c.name);
-				continue;
-			}
-		}
-		out.push({ name: c.name, file: hc.file, base_steps: c.base_steps, pr_steps: c.pr_steps });
+		out.push({ name: c.name, file: c.file, base_steps: c.base_steps, pr_steps: c.pr_steps });
 	}
 	out.sort(
-		(a, b) => b.pr_steps - b.base_steps - (a.pr_steps - a.base_steps) || (a.name < b.name ? -1 : 1)
+		(a, b) =>
+			b.pr_steps - b.base_steps - (a.pr_steps - a.base_steps) ||
+			(a.name < b.name ? -1 : a.name > b.name ? 1 : a.file < b.file ? -1 : 1)
 	);
-	return { cases: out, ambiguous: [...ambiguous].sort() };
+	return { cases: out, ambiguous: ambiguous.sort() };
 }
 
 export interface BlameOptions {
@@ -282,8 +268,11 @@ export interface BlameResult {
 	/** Every hunk the search ran over (the text only for the named ones). */
 	units: BlameUnit[];
 	cases: CaseBlame[];
-	/** Cases that share their cause, as one group. */
-	groups: Array<{ cases: string[]; revert: number[]; apply: number[] }>;
+	/**
+	 * Cases that share their cause, as one group. `files[i]` is the bench file of `cases[i]`: two
+	 * files may each have a case of one name.
+	 */
+	groups: Array<{ cases: string[]; files: string[]; revert: number[]; apply: number[] }>;
 	spent: { recounts: number; reused: number; ms: number };
 	exhausted: boolean;
 	recounts: Recount[];
@@ -336,8 +325,8 @@ export async function blame_regressions(o: BlameOptions): Promise<BlameResult> {
 	// @why a recount picks cases by file and by name apart (the job has no pairs), so it may count
 	// a case of the same name in another of these files too: only time. Every read of a recount
 	// below is by file and name, and `o.cases` names each case's own file: `regressed_split`
-	// leaves out a name it cannot place on one file (test: case-identity.test.ts › a regression
-	// blame cannot place on one bench file is named as ambiguous, never guessed)
+	// takes it from the diff row (test: case-identity.test.ts › blame recounts the bench file
+	// whose case grew, not another file with a case of the same name)
 	const names = [...new Set(o.cases.map((c) => c.name))].sort();
 	log(`blame: ${o.cases.length} case(s), ${all.length} hunk(s) in ${units.paths.length} file(s)`);
 
@@ -628,12 +617,18 @@ export async function blame_regressions(o: BlameOptions): Promise<BlameResult> {
 		}
 
 		// Cases with the same answer are one cause.
-		const groups = new Map<string, { cases: string[]; revert: number[]; apply: number[] }>();
+		const groups = new Map<string, BlameResult['groups'][number]>();
 		for (const c of result.cases) {
 			if (c.status !== 'found' && c.status !== 'narrowed') continue;
 			const k = `${c.revert.units.join(',')}|${c.apply.units.join(',')}`;
-			const g = groups.get(k) ?? { cases: [], revert: c.revert.units, apply: c.apply.units };
+			const g = groups.get(k) ?? {
+				cases: [],
+				files: [],
+				revert: c.revert.units,
+				apply: c.apply.units
+			};
 			g.cases.push(c.case);
+			g.files.push(c.file);
 			groups.set(k, g);
 		}
 		result.groups = [...groups.values()];

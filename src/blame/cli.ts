@@ -32,9 +32,9 @@ export async function blame_command(
 	const num = (k: string) => (flags.has(k) ? Number(flags.get(k)) : undefined);
 	const diff = diff_reports(base, pr, { files: git_diff(repo, base_sha, head_sha) });
 	const split = regressed_split(diff, pr, { min_ratio: num('min-ratio') });
-	for (const name of split.ambiguous)
+	for (const key of split.ambiguous)
 		console.log(
-			`heisenbench blame: \`${name}\` got slower, but more than one bench file has a case of that name and the diff does not say which one: not blamed`
+			`heisenbench blame: \`${key}\` got slower, but the head report has no case of that bench file and name: not blamed`
 		);
 	let cases = split.cases;
 	const filter = flags.get('filter');

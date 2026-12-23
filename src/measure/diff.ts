@@ -1,6 +1,7 @@
 import { load_prices } from '../prices.ts';
 import type { CaseReport, Report } from '../report.ts';
-import type { DiffResult } from '../diff/index.ts';
+import type { CaseRef, DiffResult } from '../diff/index.ts';
+import { case_key, pair_cases } from '../cases.ts';
 import { load_weights, units_ns } from '../calibrate/weights.ts';
 import type { LeakResult } from './leak.ts';
 import { change_range, usable } from '../ranges/apply.ts';
@@ -23,6 +24,8 @@ import type { RangeValue } from '../ranges/text.ts';
 
 export interface LeakFinding {
 	case: string;
+	/** The case's bench file. */
+	file: string;
 	pr: LeakResult;
 	/** The base leaked too (the leak is not new). */
 	base_leaked: boolean;
@@ -30,18 +33,23 @@ export interface LeakFinding {
 
 export interface MeasureDiff {
 	leaks: LeakFinding[];
+	/** Names only; `time_led_cases` says which bench file each is in. */
 	time_led: string[];
-	/** Estimated ns delta per changed function: `case > function id` -> ns. */
+	time_led_cases: CaseRef[];
+	/**
+	 * Estimated ns delta per changed function: `file > case > function id` -> ns, where `file` is
+	 * the change's bench file (FunctionChange `file`).
+	 */
 	ns: Record<string, number>;
 	weights_version: number | null;
-	/** The range model's estimate of the same changes, with its 10-90% range (ranges/). */
+	/** The range model's estimate of the same changes, with its 10-90% range, keyed as `ns`. */
 	ranges?: Record<string, RangeValue>;
 	ranges_version?: number;
 	/**
 	 * PR cases whose result a layer could not give (the case's `measure.notes`), by case and layer:
 	 * unknown, never a measured 0, an elided allocation or "no leak". Absent when there are none.
 	 */
-	notes?: Array<{ case: string; layer: string; note: string }>;
+	notes?: Array<{ case: string; file: string; layer: string; note: string }>;
 }
 
 /** Real bytes grew by less than this share of the estimated growth: the engine elided it. */
@@ -55,32 +63,36 @@ function real_bytes(c: CaseReport | undefined, id: string): number | null {
 	return m.functions.find((f) => f.id === id)?.real ?? 0;
 }
 
-/** Cases by name; a name two files share is left out (its findings cannot say which file). */
-function by_unique_name(cases: CaseReport[]): Map<string, CaseReport> {
-	const out = new Map<string, CaseReport>();
-	const seen = new Set<string>();
-	for (const c of cases) {
-		if (seen.has(c.name)) out.delete(c.name);
-		else out.set(c.name, c);
-		seen.add(c.name);
-	}
-	return out;
+/** The key of a changed function in `ns` and `ranges`. */
+export function change_key(ch: {
+	file: string;
+	case: string;
+	module: string;
+	function: string;
+}): string {
+	return `${ch.file} > ${ch.case} > ${ch.module} > ${ch.function}`;
 }
 
+/**
+ * `pairs`: the cases of the two reports as the diff paired them (cases.ts `pair_cases`); each PR
+ * case reads its base side from its own pair, never from another file's case of the same name.
+ */
 export function measure_diff(
 	d: DiffResult,
 	base: Report,
 	pr: Report,
-	ranges?: RangesModel | null
+	ranges?: RangesModel | null,
+	pairs: Array<[CaseReport, CaseReport]> = pair_cases(base.cases, pr.cases).pairs
 ): MeasureDiff {
-	const base_cases = by_unique_name(base.cases);
-	const pr_cases = by_unique_name(pr.cases);
+	const pr_cases = new Map(pr.cases.map((c) => [case_key(c), c]));
+	const base_of = new Map(pairs.map(([b, p]) => [case_key(p), b]));
 	for (const ch of d.changes) {
 		if (ch.delta.bytes <= 0 || ch.findings.length === 0) continue;
 		const id = `${ch.module} > ${ch.function}`;
-		const pr_real = real_bytes(pr_cases.get(ch.case), id);
+		const key = case_key({ file: ch.file, name: ch.case });
+		const pr_real = real_bytes(pr_cases.get(key), id);
 		if (pr_real === null) continue;
-		const base_case = base_cases.get(ch.case);
+		const base_case = base_of.get(key);
 		// the base's real bytes are unknown: there is nothing to tell an elided allocation from
 		if (base_case?.measure?.notes?.bytes !== undefined) continue;
 		const base_id = ch.base ? ch.base.id : id;
@@ -91,16 +103,20 @@ export function measure_diff(
 	}
 	const leaks: LeakFinding[] = [];
 	const time_led: string[] = [];
+	const time_led_cases: CaseRef[] = [];
 	const notes: NonNullable<MeasureDiff['notes']> = [];
 	for (const c of pr.cases) {
 		for (const [layer, note] of Object.entries(c.measure?.notes ?? {}))
-			notes.push({ case: c.name, layer, note });
+			notes.push({ case: c.name, file: c.file, layer, note });
 		const l = c.measure?.leak;
 		if (l?.leaked) {
-			const b = base_cases.get(c.name)?.measure?.leak;
-			leaks.push({ case: c.name, pr: l, base_leaked: b?.leaked ?? false });
+			const b = base_of.get(case_key(c))?.measure?.leak;
+			leaks.push({ case: c.name, file: c.file, pr: l, base_leaked: b?.leaked ?? false });
 		}
-		if (c.measure?.estimate?.time_led) time_led.push(c.name);
+		if (c.measure?.estimate?.time_led) {
+			time_led.push(c.name);
+			time_led_cases.push({ file: c.file, name: c.name });
+		}
 	}
 	const w = load_weights();
 	const ns: Record<string, number> = {};
@@ -109,19 +125,25 @@ export function measure_diff(
 		for (const ch of d.changes) {
 			const a = ch.pr?.units ? units_ns(ch.pr.units, w, prices) : 0;
 			const b = ch.base?.units ? units_ns(ch.base.units, w, prices) : 0;
-			if (a !== b) ns[`${ch.case} > ${ch.module} > ${ch.function}`] = Math.round((a - b) * 10) / 10;
+			if (a !== b) ns[change_key(ch)] = Math.round((a - b) * 10) / 10;
 		}
 	}
 	// the range model's estimate of the same changes, next to the weights' (ranges/)
 	const m = ranges === undefined ? load_ranges() : ranges;
-	const out: MeasureDiff = { leaks, time_led, ns, weights_version: w?.version ?? null };
+	const out: MeasureDiff = {
+		leaks,
+		time_led,
+		time_led_cases,
+		ns,
+		weights_version: w?.version ?? null
+	};
 	if (notes.length > 0) out.notes = notes;
 	if (usable(m, hash)) {
 		const r: Record<string, RangeValue> = {};
 		for (const ch of d.changes) {
 			if (!ch.pr?.units && !ch.base?.units) continue;
 			const v = change_range(m, ch.base?.units, ch.pr?.units, prices);
-			if (v) r[`${ch.case} > ${ch.module} > ${ch.function}`] = v;
+			if (v) r[change_key(ch)] = v;
 		}
 		out.ranges = r;
 		out.ranges_version = m.version;

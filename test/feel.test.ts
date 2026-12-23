@@ -164,7 +164,9 @@ test('the PR comment shows the odds next to each changed case; the diff finds th
 
 	const d = diff_reports(base, slower);
 	assert.equal(d.feel?.dataset, 2);
-	assert.ok(d.feel!.odds.walk > 0.8, `4x the steps: ${d.feel!.odds.walk}`);
+	// keyed by the case's bench file and name: two files may each have a `walk`
+	const odds = d.feel!.odds['walk.bench.ts > walk'];
+	assert.ok(odds > 0.8, `4x the steps: ${JSON.stringify(d.feel!.odds)}`);
 	const md = render_markdown(d);
 	assert.match(md, /\| Case \| Steps \| Δ \| Odds it shows on the clock \|/);
 	assert.match(md, /\| walk \| [\d,]+ → [\d,]+ \| \+[\d,]+ \(\+300\.0%\) \| (over )?\d+% \|/);

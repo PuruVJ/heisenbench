@@ -1,4 +1,14 @@
-import type { CaseSummary, DiffResult, Finding, FunctionChange, MovedCode } from './index.ts';
+import type {
+	CaseRef,
+	CaseSummary,
+	DiffResult,
+	Finding,
+	FunctionChange,
+	MovedCode
+} from './index.ts';
+import { diff_case_namer } from './names.ts';
+import { case_key } from '../cases.ts';
+import { change_key } from '../measure/diff.ts';
 import { growth_label, is_superlinear } from '../growth/fit.ts';
 import { pct as odds_pct } from '../growth/odds.ts';
 import type { GrowthClass } from '../growth/fit.ts';
@@ -63,7 +73,13 @@ function rank_steps(c: FunctionChange): number {
 	return Math.abs(c.moved ? c.moved.net_steps : c.delta.self_steps);
 }
 
-function change_row(c: FunctionChange, ns?: number, model?: RangeValue): string {
+/** How the comment names a case (names.ts). */
+type Namer = (c: CaseRef) => string;
+
+/** The case of a change or a finding, as a reference. */
+const ref_of = (c: { file: string; case: string }): CaseRef => ({ file: c.file, name: c.case });
+
+function change_row(c: FunctionChange, label: Namer, ns?: number, model?: RangeValue): string {
 	const base = c.base ? c.base.self_steps : 0;
 	const pr = c.pr ? c.pr.self_steps : 0;
 	const name = c.renamed_from ? `${c.function} (was ${c.renamed_from})` : c.function;
@@ -74,16 +90,16 @@ function change_row(c: FunctionChange, ns?: number, model?: RangeValue): string 
 		(ns === undefined ? '' : ` ≈ ${signed(ns, ' ns')}`) +
 		(model ? `${ns === undefined ? ' ≈' : ';'} model ${range_text(model, true)}` : '');
 	const elided = c.findings.some((f) => f.elided);
-	return `| ${cell(c.case)} | ${code(`${c.module} > ${name}`)}${moved} | ${fmt(base)} → ${fmt(pr)} | ${signed(c.delta.self_steps)}${pct(base, c.delta.self_steps)}${net}${est} | ${signed(c.delta.allocations)} | ${bytes_cell(c.delta.bytes, elided)} | ${signed(c.delta.inclusive_steps)} |`;
+	return `| ${cell(label(ref_of(c)))} | ${code(`${c.module} > ${name}`)}${moved} | ${fmt(base)} → ${fmt(pr)} | ${signed(c.delta.self_steps)}${pct(base, c.delta.self_steps)}${net}${est} | ${signed(c.delta.allocations)} | ${bytes_cell(c.delta.bytes, elided)} | ${signed(c.delta.inclusive_steps)} |`;
 }
 
 /**
  * Self steps by package for the changed cases that count a dependency: which package the case's
  * work is in, and which package the change is in. Packages that did not change are left out.
  */
-function package_table(d: DiffResult, cases: ReadonlySet<string>): string[] {
+function package_table(d: DiffResult, cases: ReadonlySet<string>, label: Namer): string[] {
 	const rows = d.packages.filter(
-		(p) => cases.has(p.case) && Math.abs(p.pr_steps - p.base_steps) >= 1e-6
+		(p) => cases.has(case_key(ref_of(p))) && Math.abs(p.pr_steps - p.base_steps) >= 1e-6
 	);
 	if (rows.length === 0) return [];
 	const out = [
@@ -98,7 +114,7 @@ function package_table(d: DiffResult, cases: ReadonlySet<string>): string[] {
 	for (const p of sorted.slice(0, MAX_ROWS)) {
 		const delta = p.pr_steps - p.base_steps;
 		out.push(
-			`| ${cell(p.case)} | ${code(p.package)} | ${fmt(p.base_steps)} → ${fmt(p.pr_steps)} | ${signed(delta)}${pct(p.base_steps, delta)} | ${Math.round(p.pr_share * 100)}% |`
+			`| ${cell(label(ref_of(p)))} | ${code(p.package)} | ${fmt(p.base_steps)} → ${fmt(p.pr_steps)} | ${signed(delta)}${pct(p.base_steps, delta)} | ${Math.round(p.pr_share * 100)}% |`
 		);
 	}
 	if (sorted.length > MAX_ROWS)
@@ -112,9 +128,11 @@ export function render_markdown(d: DiffResult): string {
 	const lines: string[] = [SECTION_MARKER, '### Heisenbench: steps per function', ''];
 	// Elision qualifies bytes only: a function whose steps changed always shows.
 	const flagged = d.changes.filter((c) => c.findings.some(shown));
-	const ns_of = (c: FunctionChange) => d.measure?.ns[`${c.case} > ${c.module} > ${c.function}`];
-	const model_of = (c: FunctionChange) =>
-		d.measure?.ranges?.[`${c.case} > ${c.module} > ${c.function}`];
+	const ns_of = (c: FunctionChange) => d.measure?.ns[change_key(c)];
+	const model_of = (c: FunctionChange) => d.measure?.ranges?.[change_key(c)];
+	const label = diff_case_namer(d);
+	// a case is its bench file and its name (cases.ts)
+	const changed = new Set(flagged.map((c) => case_key(ref_of(c))));
 	if (d.env && d.env.length > 0) {
 		lines.push(
 			`> ⚠️ The two reports come from different environments (${d.env.join('; ')}). Steps are compared; engine health is not.`,
@@ -131,17 +149,18 @@ export function render_markdown(d: DiffResult): string {
 	}
 	if (flagged.length === 0) {
 		lines.push('No function changed its own steps, allocations or bytes.', '');
-		lines.push(...summary_lines(d));
+		lines.push(...summary_lines(d, label));
 	} else {
 		lines.push(
-			`**${flagged.length}** function${flagged.length === 1 ? '' : 's'} changed in ${new Set(flagged.map((c) => c.case)).size} case(s). Steps are exact counts, not timings.`,
+			`**${flagged.length}** function${flagged.length === 1 ? '' : 's'} changed in ${changed.size} case(s). Steps are exact counts, not timings.`,
 			'',
-			...case_table(d, new Set(flagged.map((c) => c.case))),
+			...case_table(d, changed, label),
 			'| Case | Function | Self steps | Δ | Δ allocs | Δ bytes | Δ inclusive |',
 			'| --- | --- | ---: | ---: | ---: | ---: | ---: |'
 		);
 		const sorted = [...flagged].sort((a, b) => rank_steps(b) - rank_steps(a));
-		for (const c of sorted.slice(0, MAX_ROWS)) lines.push(change_row(c, ns_of(c), model_of(c)));
+		for (const c of sorted.slice(0, MAX_ROWS))
+			lines.push(change_row(c, label, ns_of(c), model_of(c)));
 		if (sorted.length > MAX_ROWS)
 			lines.push('', `${sorted.length - MAX_ROWS} more changed functions are in the JSON result.`);
 		lines.push(
@@ -157,9 +176,10 @@ export function render_markdown(d: DiffResult): string {
 			for (const f of c.findings) {
 				if (!shown(f)) continue;
 				const key = finding_cells(f);
+				const name = label(ref_of(c));
 				const cases = rows.get(key);
-				if (!cases) rows.set(key, [c.case]);
-				else if (!cases.includes(c.case)) cases.push(c.case);
+				if (!cases) rows.set(key, [name]);
+				else if (!cases.includes(name)) cases.push(name);
 			}
 		}
 		const where = [...rows].map(([cells, cases]) => `| ${cases_cell(cases)} | ${cells}`);
@@ -167,16 +187,17 @@ export function render_markdown(d: DiffResult): string {
 		if (where.length > MAX_ROWS)
 			lines.push('', `${where.length - MAX_ROWS} more lines are in the JSON result.`);
 		lines.push('', '</details>', '');
-		lines.push(...package_table(d, new Set(flagged.map((c) => c.case))));
+		lines.push(...package_table(d, changed, label));
 	}
-	lines.push(...render_measure(d));
-	if (d.unstable.length > 0) {
+	lines.push(...render_measure(d, label));
+	const named = (list: CaseRef[]) => list.map((c) => code(label(c))).join(', ');
+	if (d.unstable_cases.length > 0) {
 		lines.push(
-			`**Unstable** (counts differ between two identical runs): ${d.unstable.map(code).join(', ')}`,
+			`**Unstable** (counts differ between two identical runs): ${named(d.unstable_cases)}`,
 			''
 		);
 	}
-	if (d.failed.length > 0) lines.push(`**Failed**: ${d.failed.map(code).join(', ')}`, '');
+	if (d.failed_cases.length > 0) lines.push(`**Failed**: ${named(d.failed_cases)}`, '');
 	if (d.renames.length > 0) {
 		lines.push(
 			`Renamed: ${d.renames.map((r) => `${code(r.from)} → ${code(r.to)}`).join(', ')}`,
@@ -184,10 +205,8 @@ export function render_markdown(d: DiffResult): string {
 		);
 	}
 	lines.push(...not_run_lines(d));
-	if (d.missing.base.length > 0)
-		lines.push(`New cases: ${d.missing.base.map(code).join(', ')}`, '');
-	if (d.missing.pr.length > 0)
-		lines.push(`Removed cases: ${d.missing.pr.map(code).join(', ')}`, '');
+	if (d.missing_cases.base.length > 0) lines.push(`New cases: ${named(d.missing_cases.base)}`, '');
+	if (d.missing_cases.pr.length > 0) lines.push(`Removed cases: ${named(d.missing_cases.pr)}`, '');
 	return lines.join('\n');
 }
 
@@ -198,8 +217,8 @@ const TOP_CASES = 10;
  * The changed cases as a whole: steps base to PR, and the percent. A function's percent says how
  * much its own steps moved; this says how much more work the case does.
  */
-function case_table(d: DiffResult, names: ReadonlySet<string>): string[] {
-	const rows = d.cases.filter((c) => names.has(c.name) && c.base_steps !== c.pr_steps);
+function case_table(d: DiffResult, keys: ReadonlySet<string>, label: Namer): string[] {
+	const rows = d.cases.filter((c) => keys.has(case_key(c)) && c.base_steps !== c.pr_steps);
 	if (rows.length === 0) return [];
 	const sorted = [...rows].sort(
 		(a, b) => Math.abs(b.pr_steps - b.base_steps) - Math.abs(a.pr_steps - a.base_steps)
@@ -210,10 +229,10 @@ function case_table(d: DiffResult, names: ReadonlySet<string>): string[] {
 		: ['| Case | Steps | Δ |', '| --- | ---: | ---: |'];
 	for (const c of sorted.slice(0, MAX_ROWS)) {
 		const delta = c.pr_steps - c.base_steps;
-		const p = feel?.odds[c.name];
+		const p = feel?.odds[case_key(c)];
 		const odds = feel ? ` ${p === undefined ? '' : odds_text(p)} |` : '';
 		out.push(
-			`| ${cell(c.name)} | ${fmt(c.base_steps)} → ${fmt(c.pr_steps)} | ${signed(delta)}${pct(c.base_steps, delta)} |${odds}`
+			`| ${cell(label(c))} | ${fmt(c.base_steps)} → ${fmt(c.pr_steps)} | ${signed(delta)}${pct(c.base_steps, delta)} |${odds}`
 		);
 	}
 	if (sorted.length > MAX_ROWS)
@@ -232,7 +251,7 @@ function share(n: number): string {
 	return `${Math.round(n * 100)}%`;
 }
 
-function summary_row(s: CaseSummary): string {
+function summary_row(s: CaseSummary, name: Namer): string {
 	const fn = s.top_function ? `${code(s.top_function.id)} ${share(s.top_function.share)}` : '';
 	const line = s.top_line ? `${code(s.top_line.where)} ${share(s.top_line.share)}` : '';
 	const label = s.growth ? growth_label(s.growth.class as GrowthClass, s.growth.power) : '';
@@ -241,7 +260,7 @@ function summary_row(s: CaseSummary): string {
 		: s.growth.odds
 			? `${s.growth.odds.shape} by the odds (${odds_pct(s.growth.odds.p)}; exponent ${s.growth.exponent} alone reads ${label})`
 			: `${label} (exponent ${s.growth.exponent})`;
-	return `| ${cell(s.name)} | ${fmt(s.steps)} | ${fmt(s.allocations)} | ${fn} | ${line} | ${g} |`;
+	return `| ${cell(name(s))} | ${fmt(s.steps)} | ${fmt(s.allocations)} | ${fn} | ${line} | ${g} |`;
 }
 
 /**
@@ -249,8 +268,9 @@ function summary_row(s: CaseSummary): string {
  * is, where its work sits and how it grows. The heaviest cases, every case that grows faster than
  * linear, and every case collapsed.
  */
-function summary_lines(d: DiffResult): string[] {
+function summary_lines(d: DiffResult, label: Namer): string[] {
 	const all = d.summary ?? [];
+	const row = (s: CaseSummary) => summary_row(s, label);
 	if (all.length === 0) return [];
 	const head = [
 		'| Case | Steps | Allocations | Most self steps | Heaviest line | Growth |',
@@ -260,7 +280,7 @@ function summary_lines(d: DiffResult): string[] {
 		`The PR's own counts, ${all.length} case${all.length === 1 ? '' : 's'}${all.length > TOP_CASES ? `, the ${TOP_CASES} heaviest` : ''}:`,
 		'',
 		...head,
-		...all.slice(0, TOP_CASES).map(summary_row),
+		...all.slice(0, TOP_CASES).map(row),
 		''
 	];
 	const fast = all.filter((s) => s.growth && is_superlinear(s.growth.class as GrowthClass));
@@ -269,7 +289,7 @@ function summary_lines(d: DiffResult): string[] {
 			`**Grows faster than linear** (${fast.length}):`,
 			'',
 			...head,
-			...fast.slice(0, MAX_ROWS).map(summary_row),
+			...fast.slice(0, MAX_ROWS).map(row),
 			''
 		);
 	}
@@ -278,7 +298,7 @@ function summary_lines(d: DiffResult): string[] {
 			`<details><summary>Every case (${all.length})</summary>`,
 			'',
 			...head,
-			...all.slice(0, MAX_ROWS * 4).map(summary_row),
+			...all.slice(0, MAX_ROWS * 4).map(row),
 			'',
 			'</details>',
 			''

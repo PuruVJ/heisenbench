@@ -1,6 +1,10 @@
 import { cell, code } from '../md.ts';
 import { calls_text, cost_text } from '../weight/cost.ts';
 import type { BlameResult, BlameUnit, CaseBlame } from './index.ts';
+import { case_key, case_namer } from '../cases.ts';
+
+/** How the comment names a case: `file > name` where two bench files have a case of that name. */
+type Namer = (c: CaseBlame) => string;
 
 /** Causes shown; the rest are in the JSON. */
 const MAX_GROUPS = 5;
@@ -76,17 +80,17 @@ function units_list(
 	return list([...by_file].map(([file, ls]) => `${code(file)} ${list(ls)}`));
 }
 
-function cases_text(cs: CaseBlame[]): string {
+function cases_text(cs: CaseBlame[], label: Namer): string {
 	const first = cs[0];
 	const growth = first.anchors.base ? pct(first.extra, first.anchors.base) : steps(first.extra);
 	const more =
 		cs.length > 1
 			? ` (and ${cs.length - 1} more case${cs.length === 2 ? '' : 's'}: ${cs
 					.slice(1, 4)
-					.map((c) => code(c.case))
+					.map((c) => code(label(c)))
 					.join(', ')}${cs.length > 4 ? ', …' : ''})`
 			: '';
-	return `**${growth}** in ${code(first.case)} (${steps(first.extra)} steps)${more}`;
+	return `**${growth}** in ${code(label(first))} (${steps(first.extra)} steps)${more}`;
 }
 
 function where_table(c: CaseBlame, units: Map<number, BlameUnit>): string[] {
@@ -143,7 +147,7 @@ function cost_lines(c: CaseBlame, units: Map<number, BlameUnit>): string[] {
 	];
 }
 
-function group_lines(cs: CaseBlame[], units: Map<number, BlameUnit>): string[] {
+function group_lines(cs: CaseBlame[], units: Map<number, BlameUnit>, label: Namer): string[] {
 	const c = cs[0];
 	const names = (ids: number[], extra?: (id: number) => string) => units_list(ids, units, extra);
 	const revert = c.revert.units;
@@ -163,7 +167,7 @@ function group_lines(cs: CaseBlame[], units: Map<number, BlameUnit>): string[] {
 	const these = (n: number) => (n === 1 ? 'this change in' : `these ${n} changes:`);
 	if (c.status === 'narrowed') {
 		out.push(
-			`${cases_text(cs)} is narrowed to ${these(revert.length)} ${names(revert)}, before the budget ran out${rest ? ` (${rest})` : ''}.`
+			`${cases_text(cs, label)} is narrowed to ${these(revert.length)} ${names(revert)}, before the budget ran out${rest ? ` (${rest})` : ''}.`
 		);
 	} else if (!c.interacts) {
 		const notes = [
@@ -172,13 +176,16 @@ function group_lines(cs: CaseBlame[], units: Map<number, BlameUnit>): string[] {
 		].filter(Boolean);
 		const each = revert.length > 1 ? (u: number) => (own(u) ? ` (${own(u)})` : '') : undefined;
 		out.push(
-			`${cases_text(cs)} comes from ${these(revert.length)} ${names(revert, each)}${notes.length > 0 ? ` (${notes.join('; ')})` : ''}.`
+			`${cases_text(cs, label)} comes from ${these(revert.length)} ${names(revert, each)}${notes.length > 0 ? ` (${notes.join('; ')})` : ''}.`
 		);
 		if (revert.length > 1 && c.shares.length > 0 && c.shares.every((x) => !x.runs_alone)) {
 			out.push('', 'None of them loads or runs without the others, so they are one change.');
 		}
 	} else {
-		out.push(`${cases_text(cs)} comes from changes that only cost together: ${names(named)}.`, '');
+		out.push(
+			`${cases_text(cs, label)} comes from changes that only cost together: ${names(named)}.`,
+			''
+		);
 		const alone = names(
 			c.shares.map((x) => x.unit),
 			(u) => ` ${share(c.shares.find((x) => x.unit === u)!.apply)}`
@@ -220,17 +227,22 @@ export function render_blame(r: BlameResult): string {
 		`Each tree is this PR with some of its ${r.units.length} hunks undone, counted exactly: ${budget}.${r.exhausted ? ' The budget ran out, so some answers are narrowed, not exact.' : ''}`,
 		''
 	);
-	const by_case = new Map(r.cases.map((c) => [c.case, c]));
+	// a case is its bench file and its name (cases.ts): two files may each have a `small`
+	const by_case = new Map(r.cases.map((c) => [case_key({ file: c.file, name: c.case }), c]));
+	const named = case_namer(r.cases.map((c) => ({ file: c.file, name: c.case })));
+	const label: Namer = (c) => named({ file: c.file, name: c.case });
 	for (const g of r.groups.slice(0, MAX_GROUPS)) {
-		const cs = g.cases.map((n) => by_case.get(n)!).sort((a, b) => b.extra - a.extra);
-		lines.push(...group_lines(cs, units));
+		const cs = g.cases
+			.map((name, i) => by_case.get(case_key({ file: g.files[i], name }))!)
+			.sort((a, b) => b.extra - a.extra);
+		lines.push(...group_lines(cs, units, label));
 	}
 	if (r.groups.length > MAX_GROUPS)
 		lines.push(`${r.groups.length - MAX_GROUPS} more causes are in the JSON result.`, '');
 	for (const c of r.cases) {
 		if (c.status === 'found' || c.status === 'narrowed') continue;
 		lines.push(
-			`- ${code(c.case)}: ${c.status === 'outside' ? 'not from these hunks' : c.status}${c.note ? `, ${cell(c.note)}` : ''}.`
+			`- ${code(label(c))}: ${c.status === 'outside' ? 'not from these hunks' : c.status}${c.note ? `, ${cell(c.note)}` : ''}.`
 		);
 	}
 	return lines.join('\n').trimEnd() + '\n';

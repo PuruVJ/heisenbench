@@ -46,3 +46,19 @@ export function pair_cases<T extends { file: string; name: string }>(
 	}
 	return { pairs, only_base, only_pr: pr.filter((c) => !used.has(c)) };
 }
+
+/**
+ * How a comment names a case: by its name alone, or as `file > name` (case_key) when another of
+ * `cases` has the same name in another bench file, so two rows never read the same.
+ */
+export function case_namer(
+	cases: Iterable<{ file: string; name: string }>
+): (c: { file: string; name: string }) => string {
+	const files = new Map<string, Set<string>>();
+	for (const c of cases) {
+		const set = files.get(c.name) ?? new Set<string>();
+		set.add(c.file);
+		files.set(c.name, set);
+	}
+	return (c) => ((files.get(c.name)?.size ?? 0) > 1 ? case_key(c) : c.name);
+}

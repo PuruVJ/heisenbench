@@ -193,6 +193,7 @@ bench('1 ms with a costly setup', () => {
 		cases: [
 			{
 				name: 'tiny with a costly setup',
+				file: 'tiny.bench.ts',
 				order: ['base', 'pr'],
 				base: [row(null), row(380)],
 				pr: [row(370), row(390)],
@@ -200,6 +201,7 @@ bench('1 ms with a costly setup', () => {
 			}
 		],
 		missing: { base: [], pr: [] },
+		missing_cases: { base: [], pr: [] },
 		errors: []
 	});
 	assert.ok(md.includes('below resolution'), md);

@@ -196,6 +196,8 @@ export async function time_case(c: BenchCase, o: TimeOptions = {}): Promise<Time
 
 export interface TimeCase {
 	name: string;
+	/** The case's bench file: the PR's (cases.ts pairs a case whose file moved by its name). */
+	file: string;
 	/** Which side ran first in each repeat. */
 	order: Array<'base' | 'pr'>;
 	base: TimeStats[];
@@ -210,9 +212,13 @@ export interface TimeComparison {
 	repeats: number;
 	node: string;
 	cases: TimeCase[];
-	/** Cases only one side has. */
+	/** Cases only one side has, by name only; `missing_cases` says which bench file each is in. */
 	missing: { base: string[]; pr: string[] };
-	errors: Array<{ name: string; side: 'base' | 'pr'; error: string }>;
+	missing_cases: {
+		base: Array<{ file: string; name: string }>;
+		pr: Array<{ file: string; name: string }>;
+	};
+	errors: Array<{ name: string; file: string; side: 'base' | 'pr'; error: string }>;
 }
 
 export function judge_time(base: TimeStats[], pr: TimeStats[]): Record<TimeMetric, Verdict> {
@@ -272,6 +278,10 @@ export async function compare_time(
 			base: paired.only_pr.map((c) => c.name),
 			pr: paired.only_base.map((c) => c.name)
 		},
+		missing_cases: {
+			base: paired.only_pr.map((c) => ({ file: c.file, name: c.name })),
+			pr: paired.only_base.map((c) => ({ file: c.file, name: c.name }))
+		},
 		errors: []
 	};
 	// A pair is known by its index; each side finds its own case again (by its file and name) in
@@ -279,8 +289,15 @@ export async function compare_time(
 	const names = paired.pairs.map((_, i) => i);
 	const cases = new Map<number, TimeCase>();
 	for (const i of names) {
-		const name = paired.pairs[i][0].name;
-		cases.set(i, { name, order: [], base: [], pr: [], verdicts: {} as TimeCase['verdicts'] });
+		const { name, file } = paired.pairs[i][1];
+		cases.set(i, {
+			name,
+			file,
+			order: [],
+			base: [],
+			pr: [],
+			verdicts: {} as TimeCase['verdicts']
+		});
 	}
 	const failed = new Set<number>();
 	let round = 0;
@@ -306,7 +323,12 @@ export async function compare_time(
 					if (!c) throw new Error(`heisenbench: ${name} is gone from a fresh copy of ${side}`);
 					tc[side].push(await time_case(c, o));
 				} catch (e) {
-					out.errors.push({ name, side, error: e instanceof Error ? e.message : String(e) });
+					out.errors.push({
+						name,
+						file: tc.file,
+						side,
+						error: e instanceof Error ? e.message : String(e)
+					});
 					failed.add(i);
 					break;
 				}
