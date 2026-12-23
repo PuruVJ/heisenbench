@@ -221,6 +221,12 @@ function group_lines(cs: CaseBlame[], units: Map<number, BlameUnit>, label: Name
 export function render_blame(r: BlameResult): string {
 	const units = new Map(r.units.map((u) => [u.id, u]));
 	const lines: string[] = ['#### Which change made it slower', ''];
+	for (const name of r.ambiguous ?? [])
+		lines.push(
+			`- ${code(name)} got slower, but could not be placed on one bench file: not blamed.`
+		);
+	if ((r.ambiguous ?? []).length > 0) lines.push('');
+	if (r.cases.length === 0) return lines.join('\n').trimEnd() + '\n';
 	const broken = r.recounts.filter((x) => Object.values(x.steps).some((s) => s === null)).length;
 	const budget = `${r.spent.recounts} tree${r.spent.recounts === 1 ? '' : 's'} recounted (${r.spent.reused} reused${broken > 0 ? `, ${broken} did not load or run` : ''}) in ${seconds(r.spent.ms)}, of a budget of ${r.budget.recounts} recounts and ${seconds(r.budget.ms)}`;
 	lines.push(
