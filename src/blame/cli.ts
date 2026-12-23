@@ -54,7 +54,7 @@ export async function blame_command(
 	if (ambiguous.length > 0) {
 		const n = ambiguous.length;
 		console.log(
-			`heisenbench blame: ${n} regressed case${n === 1 ? '' : 's'} could not be placed on one bench file (more than one has a case of that name): ${ambiguous.map((a) => `\`${a}\``).join(', ')}; nothing was blamed for ${n === 1 ? 'it' : 'them'}`
+			`heisenbench blame: ${n} regressed case${n === 1 ? '' : 's'} could not be placed on one bench file of the head report: ${ambiguous.map((a) => `\`${a}\``).join(', ')}; nothing was blamed for ${n === 1 ? 'it' : 'them'}`
 		);
 	}
 	if (cases.length === 0 && ambiguous.length === 0) {

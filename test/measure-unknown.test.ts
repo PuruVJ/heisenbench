@@ -243,6 +243,7 @@ function adds_bytes(): DiffResult {
 		changes: [
 			{
 				case: 'make',
+				file: 'lib.bench.ts',
 				module: 'lib.ts',
 				function: 'make',
 				base: null,
@@ -250,7 +251,10 @@ function adds_bytes(): DiffResult {
 				findings: [finding]
 			}
 		],
-		findings: [finding]
+		findings: [finding],
+		cases: [],
+		failed: [],
+		missing: { base: [], pr: [] }
 	} as unknown as DiffResult;
 }
 
@@ -259,7 +263,9 @@ test('a diff shows a case whose real bytes are unknown as unknown, never elided'
 	// PR unknown
 	const d = adds_bytes();
 	d.measure = measure_diff(d, noted(undefined, 0), noted({ bytes: why }, 0), null);
-	assert.deepEqual(d.measure.notes, [{ case: 'make', layer: 'bytes', note: why }]);
+	assert.deepEqual(d.measure.notes, [
+		{ case: 'make', file: 'lib.bench.ts', layer: 'bytes', note: why }
+	]);
 	assert.equal(d.findings[0].elided, undefined);
 	const md = render_measure(d).join('\n');
 	assert.match(md, /\*\*Unknown\*\*/);

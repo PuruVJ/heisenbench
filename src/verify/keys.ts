@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { diff_reports } from '../diff/index.ts';
+import { case_key } from '../cases.ts';
 import { context_path } from '../identity.ts';
 import type { Finding } from '../diff/index.ts';
 import { git_diff } from '../diff/git.ts';
@@ -45,7 +46,8 @@ const exec = promisify(execFile);
  * real bytes are unknown, with a note, never 0 B elided. And real work that a case's setup or teardown
  * leaves pending, due inside the window: held back until it closes, or the case fails. And two
  * bench files that each have a case called `small`, merged with `--append`: both are kept, and
- * only the one that changed is flagged.
+ * only the one that changed is flagged. And the same two files where both cases change by different
+ * amounts: each row, finding and odds names its own file.
  */
 
 const variants = (key: string): string[] =>
@@ -701,6 +703,73 @@ function same_name_check(): Check {
 	};
 }
 
+/**
+ * Two bench files that each have a case called `small`, and the PR makes both slower by different
+ * amounts (a's 3x, b's 2x). The diff result names each case by its file and name, so each row,
+ * finding and odds is its own file's, and the PR comment tells the two rows apart (#130).
+ */
+function same_name_both_check(): Check {
+	return {
+		layer: 'steps',
+		name: 'same-case-name-both-changed',
+		what: 'two bench files each with a case called small; the PR makes a > small 3x and b > small 2x slower',
+		planted: true,
+		expect:
+			'two case rows, each with its own file and step change; findings of a in a.ts, of b in b.ts; odds per file; both rows told apart in the comment',
+		exclusive: false,
+		run: async () => {
+			const side = (a: number, b: number): Promise<Report> => {
+				const dir = temp_dir('heisenbench-verify-same-name-both-');
+				const work = (n: number) =>
+					`export function work(xs: number[]): number {\n\tlet s = 0;\n\tfor (let r = 0; r < ${n}; r++) for (const x of xs) s += x;\n\treturn s;\n}\n`;
+				const bench = (from: string) =>
+					`import { bench } from ${JSON.stringify(BENCH_API)};\nimport { work } from './${from}.ts';\nbench('small', () => work([1, 2, 3, 4, 5, 6, 7, 8]));\n`;
+				write_all(dir, {
+					'package.json': JSON.stringify({ name: 'same-name', private: true, type: 'module' }),
+					'a.ts': work(a),
+					'b.ts': work(b),
+					'a.bench.ts': bench('a'),
+					'b.bench.ts': bench('b')
+				});
+				return cli(dir, ['run'], 'a.bench.ts').then(() =>
+					cli(dir, ['run', '--append'], 'b.bench.ts')
+				);
+			};
+			const [base, pr] = await Promise.all([side(1, 1), side(3, 2)]);
+			const d = diff_reports(base, pr);
+			const md = render_markdown(d);
+			const row = (file: string) => d.cases.find((c) => c.file === file && c.name === 'small');
+			const a = row('a.bench.ts');
+			const b = row('b.bench.ts');
+			const odds = Object.fromEntries(
+				d.cases.filter((c) => c.odds !== undefined).map((c) => [case_key(c), c.odds])
+			);
+			const got = [
+				`rows: ${d.cases.map((c) => `${String(c.file)} > ${c.name} ${c.base_steps} -> ${c.pr_steps}`).join(', ')}`,
+				`findings: ${[...new Set(d.findings.map((f) => `${String(f.file)} in ${f.module}`))].join(', ') || 'none'}`,
+				`odds: ${Object.keys(odds).join(', ') || 'none'}`
+			].join('; ');
+			const grew = (c: typeof a) => c !== undefined && c.pr_steps > c.base_steps;
+			const pass =
+				d.cases.length === 2 &&
+				grew(a) &&
+				grew(b) &&
+				a!.pr_steps - a!.base_steps > b!.pr_steps - b!.base_steps &&
+				d.findings.length > 0 &&
+				d.findings.every(
+					(f) =>
+						(f.file === 'a.bench.ts' && f.module === 'a.ts') ||
+						(f.file === 'b.bench.ts' && f.module === 'b.ts')
+				) &&
+				d.findings.some((f) => f.file === 'b.bench.ts') &&
+				Object.keys(odds).sort().join(', ') === 'a.bench.ts > small, b.bench.ts > small' &&
+				md.includes('| a.bench.ts > small |') &&
+				md.includes('| b.bench.ts > small |');
+			return { pass, got };
+		}
+	};
+}
+
 export function key_checks(): Check[] {
 	return [
 		...variants('answer-key').map((name) => steps_check('answer-key', name)),
@@ -708,6 +777,7 @@ export function key_checks(): Check[] {
 		workspace_check(),
 		outside_check(),
 		same_name_check(),
+		same_name_both_check(),
 		...variants('bytes-key').map((name) => steps_check('bytes-key', name)),
 		...variants('size-key').map((name) => steps_check('size-key', name)),
 		...engine_checks(),

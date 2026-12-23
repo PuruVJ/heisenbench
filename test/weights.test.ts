@@ -159,6 +159,7 @@ function change(
 	const p = fn(module, path, pr[0], pr[1]);
 	return {
 		case: 'bench',
+		file: 'bench.ts',
 		module,
 		function: path,
 		renamed_from: null,
@@ -175,6 +176,7 @@ function change(
 		findings: [
 			{
 				case: 'bench',
+				file: 'bench.ts',
 				kind: 'changed',
 				module,
 				function: path,
