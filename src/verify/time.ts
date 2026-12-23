@@ -14,7 +14,7 @@ import type { Check } from './types.ts';
  * verdicts (more steps where it got slower, none changed where nothing did).
  *
  * The verdict checked is CPU per call, on a CPU clock the key's code owns: its bench file replaces
- * `process.cpuUsage` with a counter that each loop turn adds a microsecond to. Every round then
+ * `process.cpuUsage` with a counter that each loop turn adds 20 µs to. Every round then
  * reads exactly what the code does, so the verdicts hang on the layer (turns, fresh copies,
  * batching, the rule, confirming rounds), not on the machine's load. Wall-time p50 is not: on a
  * loaded runner the rounds of one side spread wider than a fourfold gap, and the rule rightly says

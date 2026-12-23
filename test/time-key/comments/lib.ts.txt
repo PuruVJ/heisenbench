@@ -1,9 +1,15 @@
-/** The CPU clock the bench file gives the time layer (lib.bench.ts): a microsecond a loop turn. */
+/** The CPU clock the bench file gives the time layer (lib.bench.ts): TURN_US a loop turn. */
 const clock = globalThis as { used_us?: number };
+/**
+ * Microseconds a loop turn: 20, so the cheapest planted call (steady, 2000 turns) reads 40 ms,
+ * above what the time layer's CPU clock reads (20 ms) in one call. A loaded machine may leave the
+ * reading only one call (#132).
+ */
+const TURN_US = 20;
 
 // The loop the cases share.
 function spin(n: number): number {
-	clock.used_us = (clock.used_us ?? 0) + n;
+	clock.used_us = (clock.used_us ?? 0) + n * TURN_US;
 	let s = 0;
 	// a running sum, kept small
 	for (let i = 0; i < n; i++) s = (s + i * 7) % 1013;

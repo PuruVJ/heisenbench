@@ -633,9 +633,11 @@ const a = await affected({ root: 'packages/app', base: 'origin/main' }); // a.be
   that channel, not on a file of its own: a line that is not a message fails the call
   (`FAILED`; `heisenbench run` prints the same message and exits 1), and a well-formed message
   written there is not seen as forged. Without `isolate`, which file wrote the line is not known,
-  so the report is not kept: `out` is left as it was before the call. With `isolate: 'file'`, the
-  file whose process wrote the line is a load error in the report, whatever it counted is left
-  out, and the other files still count.
+  so the report is not kept: `out` is left as it was before the call. If `out` could not be read
+  before the call, it cannot be put back, so it is left as it is: it may hold this call's report,
+  which must not be trusted, and stderr says so. With `isolate: 'file'`, the file whose process
+  wrote the line is a load error in the report, whatever it counted is left out, and the other
+  files still count.
 - Calls may run at once: each has its own processes. Two calls that write the same `out` or use
   the same `cache` directory can race (issue #42), as two CLI runs can.
 - `runBenches` stays as the low-level API: it counts in the calling process.
