@@ -40,3 +40,32 @@ The owner's rulings. Read before asking anything. Newest last.
 - 2026-12-21: The full programmatic API ships as `run` and `diff` from the package root, then
   `gate`, `pr` and `affected`, released together as 0.6.0. Inline options replace the config
   file's value for the same key, paths resolve from `root`, and both calls run in a child process.
+- 2026-12-21: `HeisenbenchErrorCode` stays a type export (#86).
+- 2026-12-21: `heisenbench run` kills processes a bench leaves running when it ends, the same as the
+  API (#86).
+- 2026-12-21: The API's channel is the plain pipe on fd 3. A bench that writes fd 3 gets the clear
+  bad-channel error (#86).
+- 2026-12-22: `affected` (#8): schema `heisenbench-affected/1`, `limits.affected`, exit 0. Changed
+  files no bench reaches are listed with `complete: false`; a bench whose imports cannot be followed
+  is `unknown` with a reason; each side reads its own commit's config; deleted packages are
+  `removed`; the `config` reason kind and `AFFECTED_SCHEMA` export stay. `yaml` is a runtime dep.
+- 2026-12-22: `affected` reads `require` by an allowlist: known-safe forms are followed; any other
+  use of `require`, `module`, `node:module`, `getBuiltinModule`, `process.mainModule`, any
+  `.require(...)` call and `eval` make the bench unknown. The `globalThis` alias stays unknown.
+  Deliberate tricks it cannot see are documented, not chased (#93, #112).
+- 2026-12-22: `gate` (#6): config keys `tests`, `unmeasured`, `limits.gate`; base is
+  merge-base(HEAD, origin/HEAD); `--strict` off by default; an unknown base fails; schema
+  `heisenbench-gate/1`; extras `markdown`, `sample_files`, `GATE_SCHEMA` and types, and
+  `inventory_errors`. Submodule files are skipped on both sides and named in the report (#106).
+- 2026-12-22: `unmeasured` splits unused exemptions into `exemptions.measured`, `.unmatched` and
+  `.unknown` (#92).
+- 2026-12-22: `pr` (#7) defaults: exit 1 only when a picked file was not counted, a 60000-character
+  section cap, jobs = cores - 1, 600 s per file, install from the lockfile plus `pr.install`, an
+  incomplete `affected` runs every bench, output folder `heisenbench-pr`.
+- 2026-12-22: The time layer gets an `inconclusive` mark when spread hides a gap above the floor.
+  Design first, after 0.6.0.
+- 2026-12-22: Agent cap is 6 until 2027-01-03, then 3 again (2x usage).
+- 2026-12-22: While the owner is away, agents do not wait on questions: they make the long-term
+  call and list it for review. The calls made on the night of 2026-12-22 are in
+  `.agents/overnight-2026-12-22.md`.
+- 2026-12-23: 0.6.0 released with run, diff, gate, affected and pr.
