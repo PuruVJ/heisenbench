@@ -11,7 +11,12 @@ import { app_lines } from '../src/app/diff.ts';
 import type { AppReport } from '../src/app/types.ts';
 import { render_blame } from '../src/blame/markdown.ts';
 import type { BlameResult, CaseBlame } from '../src/blame/index.ts';
-import { compare_time } from '../src/measure/time.ts';
+import { compare_time, judge_time } from '../src/measure/time.ts';
+import type { TimeComparison } from '../src/measure/time.ts';
+import { render_time } from '../src/measure/markdown.ts';
+import { change_key } from '../src/measure/diff.ts';
+import { case_key } from '../src/cases.ts';
+import { headline, render_upgrade } from '../src/upgrade/markdown.ts';
 import type { BenchCase } from '../src/bench.ts';
 import { odds_text } from '../src/models/feel.ts';
 import { load_prices } from '../src/prices.ts';
@@ -27,7 +32,7 @@ import { load_module, measure, temp_dir, write_files } from './helpers.ts';
 
 const A = 'a.bench.ts';
 const B = 'b.bench.ts';
-const key = (file: string, name = 'small') => `${file} > ${name}`;
+const key = (file: string, name = 'small') => case_key({ file, name });
 
 function fn(module: string, path: string, self: number, bytes = 0): FunctionReport {
 	return {
@@ -144,13 +149,12 @@ test('every row of the diff names its case by bench file and name, so two cases 
 		]
 	);
 	assert.deepEqual(d.renames, [{ file: A, case: 'small', from: 'lib.ts > h', to: 'lib.ts > h2' }]);
-	assert.deepEqual(d.unstable_cases, [{ file: B, name: 'small' }]);
-	assert.deepEqual(d.failed_cases, [{ file: 'c.bench.ts', name: 'small' }]);
-	assert.deepEqual(d.missing_cases, { base: [], pr: [{ file: 'd.bench.ts', name: 'small' }] });
-	// the name lists are kept as they were: names only
-	assert.deepEqual(d.unstable, ['small']);
-	assert.deepEqual(d.failed, ['small']);
-	assert.deepEqual(d.missing, { base: [], pr: ['small'] });
+	// one list per fact, each case by its file and name
+	assert.deepEqual(d.unstable, [{ file: B, name: 'small' }]);
+	assert.deepEqual(d.failed, [{ file: 'c.bench.ts', name: 'small' }]);
+	assert.deepEqual(d.missing, { base: [], pr: [{ file: 'd.bench.ts', name: 'small' }] });
+	for (const doubled of ['unstable_cases', 'failed_cases', 'missing_cases'])
+		assert.equal(doubled in d, false, doubled);
 	assert.deepEqual(
 		(d.summary ?? []).map((s) => [s.file, s.name]),
 		[
@@ -192,6 +196,44 @@ test('a case whose name no other bench file has keeps its bare name in the PR co
 	assert.doesNotMatch(md, /a\.bench\.ts > small/);
 });
 
+test('a compared case and a failed case of one name each show their bench file in the PR comment', () => {
+	const base = report([
+		bench_case(A, [fn('lib.ts', 'f', 10)]),
+		bench_case('c.bench.ts', [fn('lib.ts', 'f', 10)])
+	]);
+	const pr = report([
+		bench_case(A, [fn('lib.ts', 'f', 12)]),
+		bench_case('c.bench.ts', [], { error: 'boom' })
+	]);
+	const md = render_markdown(diff_reports(base, pr, { feel: null }));
+	assert.match(md, /\| a\.bench\.ts > small \| 10 → 12 \|/);
+	assert.match(md, /\*\*Failed\*\*: `c\.bench\.ts > small`/);
+});
+
+test('the time table shows the bench file of a timed case whose name a missing or failed case also has', () => {
+	const stats = { p50_ns: 10, p99_ns: 12, mean_ns: 10, throughput: 1e8, cpu_ns: 10, samples: 64 };
+	const t = {
+		schema: 'heisenbench-time/1',
+		repeats: 1,
+		node: process.version,
+		cases: [
+			{
+				name: 'small',
+				file: A,
+				order: ['base'],
+				base: [stats],
+				pr: [stats],
+				verdicts: judge_time([stats], [stats])
+			}
+		],
+		missing: { base: [], pr: [{ file: 'c.bench.ts', name: 'small' }] },
+		errors: [{ name: 'small', file: 'd.bench.ts', side: 'pr', error: 'boom' }]
+	} as unknown as TimeComparison;
+	const md = render_time(t);
+	assert.match(md, /\| `a\.bench\.ts > small` \|/);
+	assert.match(md, /\*\*Failed\*\*: `d\.bench\.ts > small` \(pr\)/);
+});
+
 function wrap(cases: Array<[string, CaseReport]>): Report {
 	const p = load_prices();
 	return {
@@ -221,21 +263,36 @@ test('each case called small gets its own odds and its own estimated ns, never t
 	);
 	const only_a = diff_reports(wrap([[A, a0]]), wrap([[A, a1]]));
 	const only_b = diff_reports(wrap([[B, b0]]), wrap([[B, b1]]));
-	const odds_a = only_a.feel!.odds[key(A)];
-	const odds_b = only_b.feel!.odds[key(B)];
-	assert.ok(odds_a !== undefined && odds_b !== undefined, JSON.stringify(only_a.feel));
+	// the odds sit on each case's own row; `feel` says only which model guessed them
+	const odds_a = only_a.cases[0].odds;
+	const odds_b = only_b.cases[0].odds;
+	assert.ok(odds_a !== undefined && odds_b !== undefined, JSON.stringify(only_a.cases));
 	assert.notEqual(odds_text(odds_a), odds_text(odds_b), 'the two changes read differently');
-	assert.deepEqual(both.feel!.odds, { [key(A)]: odds_a, [key(B)]: odds_b });
+	assert.deepEqual(
+		both.cases.map((c) => [c.file, c.odds]),
+		[
+			[A, odds_a],
+			[B, odds_b]
+		]
+	);
+	assert.deepEqual(Object.keys(both.feel!).sort(), ['dataset', 'pairs']);
 
 	// the weights' estimate per changed function, keyed by its case's file and name
 	const ns_a = Object.entries(only_a.measure!.ns);
 	const ns_b = Object.entries(only_b.measure!.ns);
 	assert.equal(ns_a.length, 1, JSON.stringify(only_a.measure!.ns));
-	assert.ok(ns_a[0][0].startsWith(`${key(A)} > `), ns_a[0][0]);
+	const changed = (d: DiffResult) => d.changes.find((c) => c.delta.self_steps !== 0)!;
+	assert.deepEqual(
+		ns_a.map(([k]) => k),
+		[change_key(changed(only_a))]
+	);
+	assert.ok(change_key(changed(only_a)).startsWith(`${case_key({ file: A, name: 'small' })} > `));
 	assert.notEqual(ns_a[0][1], ns_b[0][1]);
 	assert.deepEqual(both.measure!.ns, Object.fromEntries([...ns_a, ...ns_b]));
+	// the committed ranges.json loads for the current prices: never an empty comparison
 	const ranges = (d: DiffResult) => Object.keys(d.measure!.ranges ?? {});
-	assert.deepEqual(ranges(both), [...ranges(only_a), ...ranges(only_b)]);
+	assert.ok(ranges(both).length === 2, `the range model keys both changes: ${ranges(both)}`);
+	assert.deepEqual(ranges(both), [change_key(changed(only_a)), change_key(changed(only_b))]);
 
 	const md = render_markdown(both);
 	const row = (file: string) =>
@@ -278,7 +335,7 @@ test('a leak, a layer note and an elided allocation are read from the case of th
 		d.measure!.notes?.map((n) => [n.file, n.case, n.layer]),
 		[[B, 'small', 'leaks']]
 	);
-	assert.deepEqual(d.measure!.time_led_cases, [{ file: B, name: 'small' }]);
+	assert.deepEqual(d.measure!.time_led, [{ file: B, name: 'small' }]);
 	// a's real bytes did not grow (elided), b's did
 	assert.deepEqual(
 		d.findings.map((f) => [f.file, f.elided === true]),
@@ -393,8 +450,8 @@ test(
 			t.cases.map((x) => [x.file, x.name]),
 			[[B, 'small']]
 		);
-		assert.deepEqual(t.missing_cases, { base: [], pr: [{ file: A, name: 'small' }] });
-		assert.deepEqual(t.missing, { base: [], pr: ['small'] });
+		assert.deepEqual(t.missing, { base: [], pr: [{ file: A, name: 'small' }] });
+		assert.equal('missing_cases' in t, false);
 	}
 );
 
@@ -474,6 +531,14 @@ test(
 			);
 			const self = c.functions.reduce((n, f) => n + f.delta_self_steps, 0);
 			assert.ok(Math.abs(self - c.delta) < 1e-6, `${c.file}: ${self} is ${c.delta}`);
+		}
+		// the comment names each `words` by its file: two rows that read the same say nothing
+		const md = render_upgrade(result);
+		for (const file of [A, B]) {
+			const c = result.cases.find((x) => x.file === file)!;
+			assert.ok(md.includes(headline(result, c)), md);
+			assert.ok(headline(result, c).includes(`makes \`${file} > words\``), headline(result, c));
+			assert.ok(md.includes(`| \`${file} > words\` | \`slowdep`), md);
 		}
 	}
 );

@@ -164,9 +164,9 @@ test('the PR comment shows the odds next to each changed case; the diff finds th
 
 	const d = diff_reports(base, slower);
 	assert.equal(d.feel?.dataset, 2);
-	// keyed by the case's bench file and name: two files may each have a `walk`
-	const odds = d.feel!.odds['walk.bench.ts > walk'];
-	assert.ok(odds > 0.8, `4x the steps: ${JSON.stringify(d.feel!.odds)}`);
+	// on the case's own row: two bench files may each have a `walk`
+	const odds = d.cases[0].odds!;
+	assert.ok(odds > 0.8, `4x the steps: ${JSON.stringify(d.cases)}`);
 	const md = render_markdown(d);
 	assert.match(md, /\| Case \| Steps \| Δ \| Odds it shows on the clock \|/);
 	assert.match(md, /\| walk \| [\d,]+ → [\d,]+ \| \+[\d,]+ \(\+300\.0%\) \| (over )?\d+% \|/);
@@ -177,11 +177,15 @@ test('the PR comment shows the odds next to each changed case; the diff finds th
 	const plain = diff_reports(base, slower, { feel: null });
 	assert.equal(plain.feel, undefined);
 	const { feel: _, ...rest } = d;
-	assert.deepEqual(rest, plain);
+	assert.deepEqual({ ...rest, cases: rest.cases.map(({ odds: _o, ...c }) => c) }, plain);
 	assert.match(render_markdown(plain), /\| Case \| Steps \| Δ \|\n/);
 
 	// a case whose steps did not move gets no odds and no column
 	const same = diff_reports(base, wrap(await measure(() => m.walk(20000))));
-	assert.deepEqual(same.feel?.odds, {});
+	assert.ok(same.feel !== undefined);
+	assert.deepEqual(
+		same.cases.map((c) => c.odds),
+		[undefined]
+	);
 	assert.doesNotMatch(render_markdown(same), /Odds it shows/);
 });

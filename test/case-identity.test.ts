@@ -253,8 +253,9 @@ function regressions(
 			base_steps,
 			pr_steps
 		})),
-		unstable: unstable.map(() => 'small'),
-		unstable_cases: unstable.map((file) => ({ file, name: 'small' }))
+		unstable: unstable.map((file) => ({ file, name: 'small' })),
+		failed: [],
+		missing: { base: [], pr: [] }
 	} as unknown as DiffResult;
 	const report = { cases: head } as unknown as Report;
 	const cases = blame.regressed_cases(diff, report);
@@ -325,8 +326,8 @@ test('a regression is still found when its steps were recounted with other price
 });
 
 /**
- * The same, from a diff without bench files (one written before rows named their file): blame
- * falls back on names (regressed_split).
+ * The same, from a diff without bench files (one written before rows named their file, whose
+ * lists are names): blame falls back on names (regressed_split).
  */
 function regressions_by_name(
 	pairs: Array<[number, number]>,
@@ -549,4 +550,38 @@ test('mutate counts a mutant loud when the case it slows has a name another benc
 		.mutants.find((m) => m.operator === 'double')!;
 	assert.equal(double.status, 'caught');
 	assert.equal(double.loud, true, 'a > small grew past blame’s threshold');
+});
+
+test('mutate names each case that threw on the root by its bench file and name', () => {
+	const dir = temp_dir('heisenbench-same-name-failed-');
+	const head = `import { bench } from ${BENCH_API};\nimport { spin } from './lib/work.ts';\nconst xs = [1, 2, 3];\n`;
+	write_files(dir, {
+		'package.json': JSON.stringify({ name: 'planted', type: 'module' }),
+		'lib/work.ts': `export function spin(xs: number[]): number {\n\tlet s = 0;\n\tfor (const x of xs) s += x;\n\treturn s;\n}\n`,
+		'a.bench.ts': `${head}bench('small', () => spin(xs));\n`,
+		'b.bench.ts': `${head}bench('small', () => {\n\tspin(xs);\n\tthrow new Error('boom');\n});\n`,
+		'sources.txt': 'lib/work.ts\n'
+	});
+	const out = join(dir, '..', 'failed.mutation.json');
+	const r = spawnSync(
+		process.execPath,
+		[
+			CLI,
+			'mutate',
+			'a.bench.ts',
+			'b.bench.ts',
+			'--root',
+			dir,
+			'--list',
+			join(dir, 'sources.txt'),
+			'--sample',
+			'all',
+			'--out',
+			out
+		],
+		{ cwd: dir, encoding: 'utf8', timeout: 300_000 }
+	);
+	assert.equal(r.status, 1, `a case threw: mutate exits 1\n${r.stdout}\n${r.stderr}`);
+	const report = JSON.parse(readFileSync(out, 'utf8')) as MutationReport;
+	assert.deepEqual(report.failed_cases, [{ file: 'b.bench.ts', name: 'small' }]);
 });
