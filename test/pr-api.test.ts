@@ -450,6 +450,51 @@ test('heisenbench pr: its default out folder is in the outDir of the config at -
 	assert.deepEqual(readdirSync(elsewhere), []);
 });
 
+test('pr: two bench files with a case of the same name are two cases; the one that got slower is the change', async () => {
+	const work = (
+		name: string,
+		times: number
+	): string => `export function ${name}(xs: number[]): number {
+	let s = 0;
+	for (let k = 0; k < ${times}; k++) for (const x of xs) s += x;
+	return s;
+}
+`;
+	const small = (fn: string): string => `import { bench } from ${BENCH_API};
+import { ${fn} } from './src/${fn}.ts';
+bench('small', ({ xs }) => ${fn}(xs), { setup: () => ({ xs: [1, 2, 3, 4] }) });
+`;
+	const dir = project(
+		{ 'src/slow.ts': work('slow', 50) },
+		{
+			'src/slow.ts': work('slow', 1),
+			'src/fast.ts': work('fast', 1),
+			'x.bench.ts': small('slow'),
+			'y.bench.ts': small('fast')
+		}
+	);
+	const out = join(temp_dir('heisenbench-pr-outs-'), 'out');
+	// every file, so both cases called small run on both sides (affected would skip y)
+	const r = await pr({ root: dir, base: 'main', out, all: true });
+	assert.deepEqual(r.layers, [{ layer: 'counts', status: 'done' }]);
+	for (const side of ['base', 'head']) {
+		const report = JSON.parse(readFileSync(join(out, `${side}.json`), 'utf8'));
+		const smalls = report.cases
+			.filter((c: { name: string }) => c.name === 'small')
+			.map((c: { file: string }) => c.file)
+			.sort();
+		assert.deepEqual(smalls, ['x.bench.ts', 'y.bench.ts'], `${side}: both cases called small`);
+	}
+	assert.ok(r.diff !== null);
+	const slow = r.diff.changes.filter((c) => c.function === 'slow');
+	assert.ok(
+		slow.length > 0 && slow.every((c) => c.case === 'small' && c.delta.self_steps > 0),
+		JSON.stringify(r.diff.changes.map((c) => [c.case, c.module, c.function, c.delta.self_steps]))
+	);
+	assert.ok(!r.diff.changes.some((c) => c.function === 'fast'), 'fast did not change');
+	assert.ok(r.markdown.includes('slow'), r.markdown);
+});
+
 test('heisenbench pr: the same out folder and stdout for jobs 1 and jobs 4, in fresh processes', () => {
 	const dir = project();
 	// outside the repository: an out folder inside it would make the next run's tree dirty
