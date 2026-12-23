@@ -602,8 +602,11 @@ const a = await affected({ root: 'packages/app', base: 'origin/main' }); // a.be
   `missing.pr` and `measure.time_led` list `{ file, name }`; each `cases[]` row carries its own
   `odds` (`feel` says only which model guessed them); and `measure.ns` and `measure.ranges` are
   keyed `file > case > module > function`. The markdown shows `file > name` only where two files
-  share a case name. Blame's `groups[]` carry `files[]` beside `cases[]`, and `mutate`'s
-  `failed_cases` lists `{ file, name }`.
+  share a case name. Blame's `groups[]` carry `files[]` beside `cases[]`, its `ambiguous` list
+  names a case as `file > name` when the diff row has a file, and `mutate`'s `failed_cases` lists
+  `{ file, name }`. The time comparison (`heisenbench-time.json`, the `TimeComparison` type that
+  `diff({ time })` reads) lists `missing.base` and `missing.pr` as `{ file, name }`, and each of
+  its `errors[]` carries `file`.
 - `affected` resolves with what `heisenbench affected --json` writes
   ([which benches a change reaches](#which-benches-a-change-reaches)). It takes `root`, `base`,
   `head`, `signal`, and the config keys it reads: `benches`, `alias`, `conditions` and `limits`.
