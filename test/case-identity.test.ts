@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -240,29 +240,22 @@ function head_case(file: string, steps: number, stable = true) {
 function regressions(
 	pairs: Array<[number, number]>,
 	head: ReturnType<typeof head_case>[],
-	unstable: string[] = []
+	o: { unstable?: string[]; removed?: string[]; recounted?: boolean } = {}
 ): { cases: blame.RegressedCase[]; ambiguous: string[] } {
 	const diff = {
 		cases: pairs.map(([base_steps, pr_steps]) => ({ name: 'small', base_steps, pr_steps })),
-		unstable
+		unstable: o.unstable ?? [],
+		failed: [],
+		missing: { base: [], pr: o.removed ?? [] },
+		recounted: o.recounted ? { prices: 'other' } : null
 	} as unknown as DiffResult;
 	const report = { cases: head } as unknown as Report;
-	const cases = blame.regressed_cases(diff, report);
-	const split = (
-		blame as unknown as {
-			regressed_split?: (
-				d: DiffResult,
-				r: Report
-			) => { cases: blame.RegressedCase[]; ambiguous: string[] };
-		}
-	).regressed_split;
-	if (split === undefined) return { cases, ambiguous: ['(regressed_split is missing)'] };
-	const got = split(diff, report);
-	assert.deepEqual(got.cases, cases, 'regressed_cases is regressed_split less the ambiguous names');
+	const got = blame.regressed_split(diff, report);
+	assert.deepEqual(blame.regressed_cases(diff, report), got.cases, 'the public call agrees');
 	return got;
 }
 
-test('blame recounts the bench file whose case grew, not another file with a case of the same name', () => {
+test('a regression whose case name two bench files share is named as ambiguous, never placed on one file', () => {
 	const got = regressions(
 		[
 			[63, 63],
@@ -270,58 +263,42 @@ test('blame recounts the bench file whose case grew, not another file with a cas
 		],
 		[head_case('a.bench.ts', 63), head_case('b.bench.ts', 6500)]
 	);
-	assert.deepEqual(got, {
-		cases: [{ name: 'small', file: 'b.bench.ts', base_steps: 65, pr_steps: 6500 }],
-		ambiguous: []
-	});
+	assert.deepEqual(got, { cases: [], ambiguous: ['small'] });
 });
 
-test('a case that is unstable in one bench file does not hide a stable regression of the same name in another', () => {
+test('a shared case name stays ambiguous when one of its cases is unstable', () => {
 	const got = regressions(
 		[
 			[63, 63],
 			[65, 6500]
 		],
 		[head_case('a.bench.ts', 63, false), head_case('b.bench.ts', 6500)],
-		['small']
+		{ unstable: ['small'] }
 	);
-	assert.deepEqual(got, {
-		cases: [{ name: 'small', file: 'b.bench.ts', base_steps: 65, pr_steps: 6500 }],
-		ambiguous: []
-	});
+	assert.deepEqual(got, { cases: [], ambiguous: ['small'] });
 });
 
-test('a regression blame cannot place on one bench file is named as ambiguous, never guessed', () => {
-	// both head cases count 6500: which one grew from 65 cannot be read from the diff
-	const same_steps = regressions(
+test("after a price recount, a regression of a shared name is ambiguous, never read from the other file's steps", () => {
+	// b's recounted 6300 equals a's head count at the report's own prices
+	const got = regressions(
 		[
-			[6500, 6500],
-			[65, 6500]
+			[6000, 6000],
+			[65, 6300]
 		],
-		[head_case('a.bench.ts', 6500), head_case('b.bench.ts', 6500)]
+		[head_case('a.bench.ts', 6300), head_case('b.bench.ts', 6500)],
+		{ recounted: true }
 	);
-	assert.deepEqual(same_steps, { cases: [], ambiguous: ['small'] });
-	// a pair is unstable, and either file's could be the one that is (on the base)
-	const unstable = regressions(
-		[
-			[60, 6000],
-			[65, 6500]
-		],
-		[head_case('a.bench.ts', 6000), head_case('b.bench.ts', 6500)],
-		['small']
-	);
-	assert.deepEqual(unstable, { cases: [], ambiguous: ['small'] });
-	// a's case is new (no pair) and unstable: it is not the unstable pair the diff names
-	const new_unstable = regressions(
-		[[65, 6500]],
-		[head_case('a.bench.ts', 10, false), head_case('b.bench.ts', 6500)],
-		['small']
-	);
-	assert.deepEqual(new_unstable.cases, []);
+	assert.deepEqual(got, { cases: [], ambiguous: ['small'] });
+});
+
+test('a case name two bench files shared on the base is ambiguous, even when the head has one', () => {
+	// a's `small` was removed: the base had two cases of that name
+	const got = regressions([[65, 6500]], [head_case('b.bench.ts', 6500)], { removed: ['small'] });
+	assert.deepEqual(got, { cases: [], ambiguous: ['small'] });
 });
 
 test('a regression whose name is unique is still found when its steps were recounted with other prices', () => {
-	const got = regressions([[65, 6500]], [head_case('b.bench.ts', 6400)]);
+	const got = regressions([[65, 6500]], [head_case('b.bench.ts', 6400)], { recounted: true });
 	assert.deepEqual(got, {
 		cases: [{ name: 'small', file: 'b.bench.ts', base_steps: 65, pr_steps: 6500 }],
 		ambiguous: []
@@ -330,13 +307,128 @@ test('a regression whose name is unique is still found when its steps were recou
 
 test('a regression of a unique name is left out, not ambiguous, when its head or its base count is unstable', () => {
 	// unstable on the head
-	assert.deepEqual(regressions([[65, 6500]], [head_case('b.bench.ts', 6500, false)], ['small']), {
+	const unstable = { unstable: ['small'] };
+	assert.deepEqual(regressions([[65, 6500]], [head_case('b.bench.ts', 6500, false)], unstable), {
 		cases: [],
 		ambiguous: []
 	});
 	// stable on the head, so unstable on the base
-	assert.deepEqual(regressions([[65, 6500]], [head_case('b.bench.ts', 6500)], ['small']), {
+	assert.deepEqual(regressions([[65, 6500]], [head_case('b.bench.ts', 6500)], unstable), {
 		cases: [],
 		ambiguous: []
 	});
+});
+
+function git(dir: string, ...args: string[]): string {
+	return execFileSync('git', args, {
+		cwd: dir,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		env: {
+			...process.env,
+			GIT_AUTHOR_NAME: 't',
+			GIT_AUTHOR_EMAIL: 't@t',
+			GIT_COMMITTER_NAME: 't',
+			GIT_COMMITTER_EMAIL: 't@t'
+		}
+	}).trim();
+}
+
+test('blame names the regressed cases it could not place on one bench file, in its text, --md and --out, and never says nothing got slower', () => {
+	const dir = temp_dir('heisenbench-same-name-blame-');
+	const lib = (rounds: number) =>
+		`export function work(xs: number[]): number {\n\tlet s = 0;\n\tfor (let r = 0; r < ${rounds}; r++) for (const x of xs) s += x;\n\treturn s;\n}\n`;
+	const bench = (f: string) =>
+		`import { bench } from ${BENCH_API};\nimport { work } from './${f}.ts';\nconst xs = Array.from({ length: 200 }, (_, i) => i);\nbench('small', () => work(xs));\n`;
+	git(dir, 'init', '-q');
+	const counted = (sha: string, side: string): string => {
+		const out = join(dir, '..', `${sha}.${side}.json`);
+		heisenbench(dir, ['run', 'a.bench.ts', 'b.bench.ts', '--out', out]);
+		return out;
+	};
+	write_files(dir, {
+		'package.json': JSON.stringify({ name: 'same-name', private: true, type: 'module' }),
+		'a.ts': lib(1),
+		'b.ts': lib(1),
+		'a.bench.ts': bench('a'),
+		'b.bench.ts': bench('b')
+	});
+	git(dir, 'add', '-A');
+	git(dir, 'commit', '-q', '-m', 'base');
+	const b = git(dir, 'rev-parse', 'HEAD');
+	const base = counted(b, 'base');
+	// only b's `small` gets slower
+	write_files(dir, { 'b.ts': lib(10) });
+	git(dir, 'commit', '-q', '-am', 'head');
+	const h = git(dir, 'rev-parse', 'HEAD');
+	const pr = counted(h, 'pr');
+	const out = join(dir, '..', `${h}.blame.json`);
+	const md = join(dir, '..', `${h}.blame.md`);
+	const blamed = (...extra: string[]) =>
+		spawnSync(
+			process.execPath,
+			[CLI, 'blame', base, pr, '--root', dir, '--base', b, '--head', h, ...extra],
+			{ cwd: dir, encoding: 'utf8', timeout: 120_000 }
+		);
+	const r = blamed('--out', out, '--md', md);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.match(
+		r.stdout,
+		/1 regressed case could not be placed on one bench file \(more than one has a case of that name\): `small`; nothing was blamed for it/
+	);
+	assert.doesNotMatch(r.stdout, /no case got slower/);
+	const result = JSON.parse(readFileSync(out, 'utf8')) as blame.BlameResult & {
+		ambiguous?: string[];
+	};
+	assert.deepEqual(result.cases, []);
+	assert.deepEqual(result.ambiguous, ['small']);
+	assert.match(
+		readFileSync(md, 'utf8'),
+		/`small` got slower, but more than one bench file has a case of that name: not blamed/
+	);
+	// --filter applies to them too
+	const other = blamed('--filter', 'other');
+	assert.equal(other.status, 0, other.stdout + other.stderr);
+	assert.doesNotMatch(other.stdout, /could not be placed/);
+	assert.match(other.stdout, /no case got slower past the threshold/);
+});
+
+test('mutate counts a mutant loud when the case it slows has a name another bench file shares', () => {
+	const dir = temp_dir('heisenbench-same-name-loud-');
+	const head = `import { bench } from ${BENCH_API};\nconst xs = Array.from({ length: 2000 }, (_, i) => i);\n`;
+	write_files(dir, {
+		'package.json': JSON.stringify({ name: 'planted', type: 'module' }),
+		'lib/work.ts': `export function spin(xs: number[]): number {\n\tlet s = 0;\n\tfor (const x of xs) s += x;\n\treturn s;\n}\n`,
+		'a.bench.ts': `${head}import { spin } from './lib/work.ts';\nbench('small', () => spin(xs));\n`,
+		'b.bench.ts': `${head}bench('small', () => xs.length);\n`,
+		'sources.txt': 'lib/work.ts\n'
+	});
+	const out = join(dir, '..', 'loud.mutation.json');
+	const r = spawnSync(
+		process.execPath,
+		[
+			CLI,
+			'mutate',
+			'a.bench.ts',
+			'b.bench.ts',
+			'--root',
+			dir,
+			'--list',
+			join(dir, 'sources.txt'),
+			'--sample',
+			'all',
+			'--jobs',
+			'2',
+			'--out',
+			out
+		],
+		{ cwd: dir, encoding: 'utf8', timeout: 300_000 }
+	);
+	assert.equal(r.status, 0, `heisenbench mutate exited ${r.status}\n${r.stdout}\n${r.stderr}`);
+	const report = JSON.parse(readFileSync(out, 'utf8')) as MutationReport;
+	const double = report.functions
+		.find((f) => f.path === 'spin')!
+		.mutants.find((m) => m.operator === 'double')!;
+	assert.equal(double.status, 'caught');
+	assert.equal(double.loud, true, 'a > small grew past blame’s threshold');
 });
