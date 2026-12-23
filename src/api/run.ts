@@ -467,8 +467,7 @@ function keep_out(out: string, kept: string): () => string {
 				return KEPT_NOT;
 			};
 		}
-		st = statSync(real);
-		if (!st.isFile()) return () => KEPT_NOT;
+		if (!statSync(real).isFile()) return () => KEPT_NOT;
 		file = real;
 	} else if (!st.isFile()) return () => KEPT_NOT;
 	try {
