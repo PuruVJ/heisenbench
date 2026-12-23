@@ -20,6 +20,8 @@ node formal/run.ts --trace       # every expected failure's trace, state by stat
   end their processes (model 2).
 - `GateStepsPromise.tla` and `GateSteps.tla`: the same pair for how `gate` runs its steps one
   after another (model 3).
+- `PrPoolPromise.tla` and `PrPool.tla`: the same pair for how `pr` runs bench files at once and
+  ends (model 4).
 - `Planted.tla`: `Bug("name")`, how a check plants a bug.
 - `run.ts`: every check and what it must give.
 
@@ -513,3 +515,82 @@ The design, as the model runs it:
 - The git commands that read the base run to their end in the calling process, between steps.
   They start no process that outlives them and are not modelled.
 - Three steps, two kinds. More steps repeat the same rules.
+
+## Model 4: how `pr` runs bench files at once, and how it ends
+
+The code: `src/pr/pool.ts` (`run_pool`, in the caller), `src/api/pr.ts` (the stop, the budget,
+the merge, and the base tree's removal in `finally`), and each job's child through
+`src/api/launch.ts` (`start_child`, model 2). Files: `PrPoolPromise.tla` (the README's promises)
+and `PrPool.tla` (the steps).
+
+A job is one bench file on one side. The design, as the model runs it:
+
+1. The pool starts a job while fewer than `jobs` run. In one stretch of code it checks the stop,
+   sends the job's `start` event, checks the stop again, and calls `start_child`, which checks its
+   own signal before it spawns (`Launch`). An `onEvent` that throws on that event stops the call,
+   and the job does not start (`LaunchThrow`).
+2. Each job has its own limit, `limits.run.timeoutMs` (start_child's timer, `FileLimit`).
+3. A stop (the signal, an `onEvent` throw, `limits.pr`, the budget) aborts one signal that every
+   running job's child listens to: all are killed in one stretch of code (`Abort`, `Limit`,
+   `Budget`).
+4. A job ends when `start_child` settles, which it does only once the child's whole tree is gone
+   (model 2). Only then is its status written and its slot freed (`Record`). A killed job may
+   still have sent its report: it is `stopped` all the same.
+5. The pool resolves once no job runs, and every job has started or the call is stopped
+   (`Drain`).
+6. Unless aborted or past the limit, the merge: jobs never started are `budget`, and every
+   report is read (`Merge`).
+7. `finally` removes the base tree and the scratch files (`Remove`), then the promise settles: an
+   abort first, then the limit, then the result (`Settle`).
+
+### Properties
+
+| Property            | Promise (quoted in `PrPoolPromise.tla`)                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `Gone`              | README: "When the promise settles, every process the call started has ended, and the base tree it wrote is gone."       |
+| `RemovedAfterGoneP` | README: "The base tree is removed only after every process that could read it has ended."                               |
+| `NoLateStart`       | README: "No bench file starts after `signal` aborts, after `limits.pr.timeoutMs` passes, or after the budget runs out." |
+| `AtMostJobsP`       | README: "At most `jobs` bench files run at once."                                                                       |
+| `EveryJobEndedP`    | README: "Every picked bench file is in `files` once for each side, with one status ..."                                 |
+| `OkInTime`          | README: "A file is `ok` only when its own run sent its report before its limit passed ..."                              |
+| `MergeAfterEndP`    | README: "The result is merged only after every file has ended ..."                                                      |
+| `AbortRejectsP`     | README: "If `signal` aborts before the promise settles, ... rejects with `ABORTED` ..."                                 |
+| `LimitRejectsP`     | README: "Past `limits.pr.timeoutMs` the same happens, and the promise rejects with `LIMIT_EXCEEDED`."                   |
+
+`NeverResult`, `NeverAborted`, `NeverLimit`, `NeverOk`, `NeverFailed`, `NeverStopped`,
+`NeverBudget` and `NeverFull` (every slot in use at once) must each fail where a check names them.
+
+### Planted bugs
+
+| Bug                  | The broken design                                                                     | Fails               |
+| -------------------- | ------------------------------------------------------------------------------------- | ------------------- |
+| `no_stop_check`      | no stop check before a job starts (the pool's and start_child's)                      | `NoLateStart`       |
+| `record_on_timer`    | a file's limit writes `stopped` and frees its slot before its tree is gone            | `AtMostJobsP`       |
+| `settle_on_stop`     | the pool resolves at once on a stop, with jobs still running                          | `RemovedAfterGoneP` |
+| `merge_early`        | the pool resolves once every job has started                                          | `MergeAfterEndP`    |
+| `timeout_reads_sent` | a report sent by a job its limit killed is `ok`                                       | `OkInTime`          |
+| `drop_unstarted`     | jobs the budget kept from starting are left out of the result                         | `EveryJobEndedP`    |
+| `no_finally`         | the base tree is removed only after a merge                                           | `Gone`              |
+| `budget_wins`        | a call whose budget ran out resolves with its result even if aborted after            | `AbortRejectsP`     |
+| `budget_beats_limit` | a call whose budget ran out resolves with its result even if `limits.pr` passed after | `LimitRejectsP`     |
+
+`no_stop_check` is planted twice: once with the budget, once with an `onEvent` that throws on a
+job's `start` event.
+
+### Bounds, and what they cannot see
+
+- Two jobs, run one at a time or both at once. More jobs use the same steps; the pool has no
+  rule that depends on the number past two (a third job is one more `wait` that `Launch` takes).
+- A job's processes are one unit, `alive`. Model 2 checks that `start_child` settles only once
+  the child's whole tree is gone, with its bounds (issue #43, a detached grandchild of a child
+  killed from outside). Those bounds hold here for each job.
+- The caller exits, or is killed, while the call runs: each job's processes go (model 2), but the
+  base tree stays in the temp folder. Not modelled.
+- The budget's timer and `limits.pr` are each one step. The time they take is not modelled, only
+  the orders they can come in.
+- What the merge computes (the reports, the diff, the section) is checked by tests
+  (`test/pr-merge.test.ts`, `test/pr-section.test.ts`), not here.
+- The steps before the pool (writing the trees from git, the installs) are steps like `gate`'s:
+  each checks the stop signal before it starts, and an install is one `start_child` with the stop
+  signal (model 3's pattern). They are not modelled again here; `test/pr-api.test.ts` checks that
+  a stop during them leaves no process and no temp folder.

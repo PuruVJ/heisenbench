@@ -1172,6 +1172,158 @@ CHECKS.push(
 	}
 );
 
+// ---------------------------------------------------------------- the pr pool
+
+/** A configuration of PrPool: how many jobs, how many at once, the outside events, planted bugs. */
+const pool = (
+	jobs: number,
+	slots: number,
+	events: readonly string[],
+	bugs: readonly string[] = []
+): Record<string, string> => ({
+	Jobs: `{${Array.from({ length: jobs }, (_, i) => i + 1).join(', ')}}`,
+	Slots: String(slots),
+	Events: `{${events.map((s) => `"${s}"`).join(', ')}}`,
+	Bugs: `{${bugs.map((s) => `"${s}"`).join(', ')}}`
+});
+
+const POOL = [
+	'Gone',
+	'RemovedAfterGoneP',
+	'NoLateStart',
+	'AtMostJobsP',
+	'EveryJobEndedP',
+	'OkInTime',
+	'MergeAfterEndP',
+	'AbortRejectsP',
+	'LimitRejectsP'
+];
+
+/** A planted bug of the pool, with 2 jobs run 1 at a time: one property must fail. */
+const pool_bug = (
+	name: string,
+	bug: string,
+	events: readonly string[],
+	invariant: string,
+	why: string
+): Check => ({
+	name: `pr pool planted ${bug}: ${name}`,
+	model: 'PrPool',
+	constants: pool(2, 1, events, [bug]),
+	holds: [],
+	states: 0,
+	fails: [{ invariant, why }]
+});
+
+CHECKS.push(
+	{
+		name: 'pr pool: 2 jobs, 1 at a time; abort, limits.pr and the budget',
+		model: 'PrPool',
+		constants: pool(2, 1, ['abort', 'limit', 'budget']),
+		holds: POOL,
+		states: 756,
+		reach: [
+			'NeverResult',
+			'NeverAborted',
+			'NeverLimit',
+			'NeverOk',
+			'NeverFailed',
+			'NeverStopped',
+			'NeverBudget',
+			'NeverFull'
+		],
+		fails: []
+	},
+	{
+		name: 'pr pool: 2 jobs, 2 at once; abort and the budget',
+		model: 'PrPool',
+		constants: pool(2, 2, ['abort', 'budget']),
+		holds: POOL,
+		states: 725,
+		reach: ['NeverResult', 'NeverAborted', 'NeverOk', 'NeverStopped', 'NeverFull'],
+		fails: []
+	},
+	{
+		name: 'pr pool: 2 jobs, 1 at a time; a file past its own limit, onEvent throws on a start',
+		model: 'PrPool',
+		constants: pool(2, 1, ['filelimit', 'throw']),
+		holds: POOL,
+		states: 205,
+		reach: ['NeverResult', 'NeverAborted', 'NeverOk', 'NeverFailed', 'NeverStopped', 'NeverFull'],
+		fails: []
+	},
+	pool_bug(
+		'no stop check before a job starts',
+		'no_stop_check',
+		['budget'],
+		'NoLateStart',
+		'a job starts after the budget ran out'
+	),
+	pool_bug(
+		'onEvent throws on a start, and the job starts anyway',
+		'no_stop_check',
+		['throw'],
+		'NoLateStart',
+		'the job whose start event threw starts after the stop'
+	),
+	pool_bug(
+		"a file's limit writes its status and frees its slot before its tree is gone",
+		'record_on_timer',
+		['filelimit'],
+		'AtMostJobsP',
+		'the next job starts while the killed one still runs: two at once with jobs 1'
+	),
+	pool_bug(
+		'the pool resolves at once on a stop',
+		'settle_on_stop',
+		['abort'],
+		'RemovedAfterGoneP',
+		'the base tree is removed while a job still reads it'
+	),
+	pool_bug(
+		'the merge runs once every job has started',
+		'merge_early',
+		[],
+		'MergeAfterEndP',
+		'the merge reads a job that is still running'
+	),
+	pool_bug(
+		'a report sent by a job its limit killed is ok',
+		'timeout_reads_sent',
+		['filelimit'],
+		'OkInTime',
+		'a job killed by its limit is ok'
+	),
+	pool_bug(
+		'jobs the budget kept from starting are left out',
+		'drop_unstarted',
+		['budget'],
+		'EveryJobEndedP',
+		'a picked file has no status in the result'
+	),
+	pool_bug(
+		'the base tree is removed only after a merge',
+		'no_finally',
+		['abort'],
+		'Gone',
+		'an aborted call settles with the base tree still there'
+	),
+	pool_bug(
+		'a call whose budget ran out resolves even if aborted after',
+		'budget_wins',
+		['budget', 'abort'],
+		'AbortRejectsP',
+		'an abort before the promise settles resolves it'
+	),
+	pool_bug(
+		'a call whose budget ran out resolves even if limits.pr passed after',
+		'budget_beats_limit',
+		['budget', 'limit'],
+		'LimitRejectsP',
+		'limits.pr passed before the promise settled, and it resolved'
+	)
+);
+
 // ---------------------------------------------------------------- running
 
 /** A root module MC that fixes `Work` (records cannot be written in a .cfg), and the .cfg. */

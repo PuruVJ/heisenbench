@@ -17,6 +17,7 @@ export type Command =
 	| 'run'
 	| 'diff'
 	| 'gate'
+	| 'pr'
 	| 'blame'
 	| 'upgrade'
 	| 'upstream'
@@ -120,6 +121,13 @@ export interface HeisenbenchConfig {
 		readonly sources: readonly string[];
 		readonly exempt?: readonly UnmeasuredExemption[];
 	};
+	/**
+	 * `pr`: `install`, the command that installs a tree `pr` writes from git (the base, and the
+	 * head when it is not the working tree), run through the shell where its lockfile is. Without
+	 * it, the lockfile picks one: `pnpm install --frozen-lockfile --prefer-offline`, `npm ci` or
+	 * `yarn install --immutable`; with no lockfile, nothing is installed.
+	 */
+	readonly pr?: { readonly install?: string };
 }
 
 /** Types a `heisenbench.config.ts` default export; hands back what it is given. */

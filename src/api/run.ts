@@ -94,6 +94,8 @@ const LAYERS: readonly string[] = ['time', 'bytes', 'leaks'];
 export interface CallMode {
 	/** The CLI: the child writes to its stdout and stderr, and the call answers with an exit code. */
 	readonly cli: boolean;
+	/** The children's environment in place of `process.env` (`pr`: without git's repository variables). */
+	readonly env?: NodeJS.ProcessEnv;
 }
 
 /** How a call ended, for the CLI. */
@@ -149,7 +151,7 @@ export async function run_command(options: RunCommandOptions, mode: CallMode): P
 		});
 		const common = {
 			env: {
-				...process.env,
+				...(mode.env ?? process.env),
 				[CHANNEL_ENV]: '1',
 				[CONFIG_ENV]: call.config_json
 			} as NodeJS.ProcessEnv,
