@@ -1,5 +1,13 @@
 # heisenbench
 
+## 0.6.1
+
+### Patch Changes
+
+- [#149](https://github.com/PuruVJ/heisenbench/pull/149) [`9c8aca1`](https://github.com/PuruVJ/heisenbench/commit/9c8aca1ac9ff2c11334cf80d610a6e59ce97dd58) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `gate` and `unmeasured` list an exemption naming an enclosing place, such as an object passed to a call or a class, under measured once its functions are measured, instead of as a typo that fails `--strict`.
+
+- [#151](https://github.com/PuruVJ/heisenbench/pull/151) [`fe99668`](https://github.com/PuruVJ/heisenbench/commit/fe99668f50a66e1b944ff1b8d4e88109d8846cbb) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `run`, `diff`, `gate` and `pr` no longer fail with "not a multiple of 1/64 below 2^47" from a time estimate, or from a big `slice` or regex `test` whose unpriced n^2 size passes 2^47.
+
 ## 0.6.0
 
 ### Minor Changes
