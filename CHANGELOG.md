@@ -1,5 +1,43 @@
 # heisenbench
 
+## 0.6.0
+
+### Minor Changes
+
+- [#93](https://github.com/PuruVJ/heisenbench/pull/93) [`42ca08f`](https://github.com/PuruVJ/heisenbench/commit/42ca08fbea4f436f4d45aa3aabf0e2080c8514e5) Thanks [@PuruVJ](https://github.com/PuruVJ)! - New `heisenbench affected --base <rev>` and `affected()` from the package root: which bench files and workspace packages a change reaches, with the import chain or package.json and lockfile rule behind each, and `unknown` where an import cannot be followed.
+
+- [#138](https://github.com/PuruVJ/heisenbench/pull/138) [`ade9ef2`](https://github.com/PuruVJ/heisenbench/commit/ade9ef296e55f908e4366cf8bec374b7ffe29b27) Thanks [@PuruVJ](https://github.com/PuruVJ)! - Breaking: results name cases by bench file: diff rows gain `file`; `unstable`, `failed`, `missing`, `time_led`, the time result's `missing` and mutate's `failed_cases` list `{ file, name }`; odds moved onto case rows; `measure` keys include the file.
+
+- [#95](https://github.com/PuruVJ/heisenbench/pull/95) [`61fd8b3`](https://github.com/PuruVJ/heisenbench/commit/61fd8b311c9f4c1c0eee5e2d2db75016b2786377) Thanks [@PuruVJ](https://github.com/PuruVJ)! - New `gate()` and `heisenbench gate`: the measurement-source gate in one call. It counts benches, takes stock of `unmeasured.sources`, records during `tests.command`, replays, and compares with the base commit; `--strict` also fails on old gaps, stale exemptions and bad cases.
+
+- [#92](https://github.com/PuruVJ/heisenbench/pull/92) [`15ac594`](https://github.com/PuruVJ/heisenbench/commit/15ac5944ba6e3d99d8728b131969ed2292f09736) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `heisenbench unmeasured` splits the exemptions it did not use: `stale_exemptions` in its JSON becomes `exemptions.measured` (no longer needed), `exemptions.unmatched` (names no function) and `exemptions.unknown` (its file could not be read).
+
+- [#118](https://github.com/PuruVJ/heisenbench/pull/118) [`b9921c8`](https://github.com/PuruVJ/heisenbench/commit/b9921c890ea0cc4487ae8a65a39672fc380d2415) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `heisenbench gate` leaves files inside a git submodule out of both trees, so they no longer read as new, and the report's new `skipped_submodules` names each one.
+
+- [#125](https://github.com/PuruVJ/heisenbench/pull/125) [`1448874`](https://github.com/PuruVJ/heisenbench/commit/14488748c9f683f432c17f444a21a4c75360f52a) Thanks [@PuruVJ](https://github.com/PuruVJ)! - New `pr()` and `heisenbench pr --base <ref>`: counts a change in one call. It writes and installs the base tree, counts each bench file on both sides at once with limits and a budget, and writes `result.json` and a capped `section.md`.
+
+- [#86](https://github.com/PuruVJ/heisenbench/pull/86) [`ed89368`](https://github.com/PuruVJ/heisenbench/commit/ed893686d48c48851762f0b740b5696ba471fcea) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `run` and `diff` from the package root count and compare from code in a child process, with typed events, `HeisenbenchError` codes and aborts that kill the whole tree; `heisenbench run` now kills processes a bench leaves running when it ends.
+
+### Patch Changes
+
+- [#120](https://github.com/PuruVJ/heisenbench/pull/120) [`86aebba`](https://github.com/PuruVJ/heisenbench/commit/86aebbad1fafc91254009280ba3a2ce6bd80d460) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `heisenbench affected` now marks a bench `unknown` when a file it imports exports a require function, `process` or `node:module` as a declaration, or reaches one through TypeScript (`export = <any>req`, `import cr = M.createRequire`).
+
+- [#103](https://github.com/PuruVJ/heisenbench/pull/103) [`4304fa0`](https://github.com/PuruVJ/heisenbench/commit/4304fa0a6177cd925c574938a4f03a9804bc4e01) Thanks [@PuruVJ](https://github.com/PuruVJ)! - The audit's `explained_by` now names the constant or the engine whenever the case-wide check drops a finding, instead of sometimes staying null with no reason given.
+
+- [#76](https://github.com/PuruVJ/heisenbench/pull/76) [`1780ef3`](https://github.com/PuruVJ/heisenbench/commit/1780ef3c7f80ba63488d7e370f42fd5e07d2fb18) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `heisenbench audit` keeps a price finding when one timing round was bent by other work on the machine: a round only a per-call cost or a slower engine explains no longer clears the case.
+
+- [#102](https://github.com/PuruVJ/heisenbench/pull/102) [`679ca73`](https://github.com/PuruVJ/heisenbench/commit/679ca73e58b59e38797ddff1fc18c65a61851858) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `heisenbench unmeasured` no longer lets an exemption that names only a file exempt that file's functions; it is listed as naming no function. Two exemptions with the same id now stop the gate with an error naming the id.
+
+- [#121](https://github.com/PuruVJ/heisenbench/pull/121) [`a7e4d54`](https://github.com/PuruVJ/heisenbench/commit/a7e4d54d2296b8560af2930f6da975b6dcd73947) Thanks [@PuruVJ](https://github.com/PuruVJ)! - A bench that writes a stray line on fd 3 no longer leaves a report that looks clean: with `isolate: 'file'` that file is a load error and the rest are kept; without it, `out` stays as before.
+
+- [#87](https://github.com/PuruVJ/heisenbench/pull/87) [`94cafca`](https://github.com/PuruVJ/heisenbench/commit/94cafca72e2745dd78308deaf28fc1f2cb2b80db) Thanks [@PuruVJ](https://github.com/PuruVJ)! - When a supervised command outlives its supervisor and kills its own tree, it no longer sends signals to the finished `ps` calls it used to read the process table.
+
+- [#131](https://github.com/PuruVJ/heisenbench/pull/131) [`0b97031`](https://github.com/PuruVJ/heisenbench/commit/0b970319dda8b67ed465fb4ae341591bcc110ff3) Thanks [@PuruVJ](https://github.com/PuruVJ)! - Two bench files with a case of the same name now stay apart: `run --append` and `isolate: 'file'` keep both, and the app summary, worst-case search diff, growth ranking and `mutate` compare each case with its own file's.
+
+- [#136](https://github.com/PuruVJ/heisenbench/pull/136) [`5eeb29e`](https://github.com/PuruVJ/heisenbench/commit/5eeb29e22682ef54bd10111ab5687761757f905c) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `run` without isolate now writes its report when the old `--out` file cannot be read; after a bad fd 3 line it leaves `out` as it is and warns it may hold an untrusted report.
+
+- [#113](https://github.com/PuruVJ/heisenbench/pull/113) [`c3d77cd`](https://github.com/PuruVJ/heisenbench/commit/c3d77cde6b5f93316a454a32dbd25ce1d23d744e) Thanks [@PuruVJ](https://github.com/PuruVJ)! - `heisenbench verify` judges its planted time cases on CPU per call, read from a clock the planted code owns, so a loaded machine no longer makes a fourfold slowdown pass as "same".
+
 ## 0.5.1
 
 ### Patch Changes
