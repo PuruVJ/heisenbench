@@ -801,6 +801,13 @@ test(
 			'fd3-dies.bench.ts': FD3 + `process.kill(process.pid, 'SIGKILL');\n`
 		});
 		const locked = join(dir, 'locked.json');
+		// takes out away, writes on the channel, then dies before any report is written
+		writeFileSync(
+			join(dir, 'fd3-takes.bench.ts'),
+			`import { unlinkSync } from 'node:fs';\nunlinkSync(${JSON.stringify(locked)});\n` +
+				FD3 +
+				`process.kill(process.pid, 'SIGKILL');\n`
+		);
 		writeFileSync(locked, 'old\n');
 		chmodSync(locked, 0o000);
 		// the child wrote its report over out: that report is taken away, and stderr says why
@@ -813,6 +820,37 @@ test(
 		assert.match(r1.err, /heisenbench run: locked\.json could not be kept before this run/);
 		assert.doesNotMatch(r1.err, /EACCES|is left as it was/);
 		assert.equal(existsSync(locked), false, 'no report that looks clean at out');
+		// with --measure the child writes out twice, and the second file can get the inode the
+		// first rename freed (ext4, XFS): a report that looks clean is still never left
+		for (const layer of ['bytes', 'leaks', 'bytes', 'leaks']) {
+			writeFileSync(locked, 'old\n');
+			chmodSync(locked, 0o000);
+			const r = cli(
+				[
+					'run',
+					'a.bench.ts',
+					'fd3.bench.ts',
+					'--sha',
+					'f',
+					'--measure',
+					layer,
+					'--out',
+					'locked.json'
+				],
+				dir
+			);
+			assert.equal(r.code, 1, `${layer}: ${r.err}`);
+			assert.match(r.err, /heisenbench run: locked\.json could not be kept before this run/, layer);
+			assert.equal(existsSync(locked), false, `${layer}: no report that looks clean at out`);
+		}
+		// out is gone when the run looks: nothing is said to be removed, nor left as it was
+		writeFileSync(locked, 'old\n');
+		chmodSync(locked, 0o000);
+		const r4 = cli(['run', 'fd3-takes.bench.ts', '--sha', 'f', '--out', 'locked.json'], dir);
+		assert.notEqual(r4.code, 0, r4.err);
+		assert.match(r4.err, /heisenbench run: locked\.json could not be kept before this run/);
+		assert.doesNotMatch(r4.err, /is removed|is left as it was/);
+		assert.equal(existsSync(locked), false);
 		// the child wrote nothing: out is the same file it was, never removed
 		writeFileSync(locked, 'old\n');
 		chmodSync(locked, 0o000);
