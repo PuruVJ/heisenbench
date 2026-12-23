@@ -407,6 +407,10 @@ function cli_outcome(
 const KEPT_NOT =
 	"is left as it was before this run: its process wrote on the channel, and which bench file did is not known (with isolate: 'file' that file is a load error and the rest are kept)";
 
+/** An out that could not be copied before the run, and that is gone when the run looks. */
+const COPY_GONE =
+	"could not be kept before this run (it could not be copied), and nothing is there now: its process wrote on the channel, and which bench file did is not known (with isolate: 'file' that file is a load error and the rest are kept)";
+
 /**
  * An out that could not be copied before the run, and that the child's report then replaced:
  * that report is removed, since the old out cannot be put back.
@@ -470,13 +474,11 @@ function keep_out(out: string, kept: string): () => string {
 	try {
 		copyFileSync(file, kept, constants.COPYFILE_FICLONE);
 	} catch {
-		const { ino } = st;
+		const was = same_file(file);
 		return () => {
-			// write_json renames a new file over it: the same inode means the child wrote nothing
-			// @why (test: api.test.ts › heisenbench run without isolate: after a line on fd 3, an out
-			// it could not keep is never left as a report that looks clean, and nothing it did not
-			// write is removed)
-			if (lstatSync(file, { throwIfNoEntry: false })?.ino === ino) return KEPT_NOT;
+			const now = same_file(file);
+			if (now === null) return COPY_GONE;
+			if (now === was) return KEPT_NOT;
 			rmSync(file, { force: true });
 			return COPY_NOT;
 		};
@@ -485,6 +487,21 @@ function keep_out(out: string, kept: string): () => string {
 		replace_whole(file, (temp) => copyFileSync(kept, temp));
 		return KEPT_NOT;
 	};
+}
+
+/**
+ * What tells one file at `path` from another put there by a rename: its inode and its change
+ * time, in nanoseconds. Null when nothing is there.
+ *
+ * @why The inode alone is fooled: with `--measure` the child writes out twice, and on ext4 the
+ * second file gets the inode the first rename freed; a new file's change time is when it was made
+ * (test: api.test.ts › heisenbench run without isolate: after a line on fd 3, an out it could not
+ * keep is never left as a report that looks clean, and nothing it did not write is removed). The
+ * inode stays for a file system whose clock is too coarse to part the two times.
+ */
+function same_file(path: string): string | null {
+	const st = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+	return st === undefined ? null : `${st.dev}:${st.ino}:${st.ctimeNs}`;
 }
 
 /** Put `target` in place whole or not at all: made beside it by `make`, then renamed over it. */
